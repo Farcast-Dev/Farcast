@@ -1,0 +1,13 @@
+{
+  "name": "@farcast/mcp",
+  "version": "0.1.0",
+  "type": "module",
+  "bin": {
+    "farcast-mcp": "src/index.ts"
+  },
+  "dependencies": {
+    "@farcast/core": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.26.0",
+    "zod": "^3.25.0"
+  }
+}

@@ -1,0 +1,6 @@
+// Static site on Cloudflare Workers assets. `bun run deploy` builds and deploys.
+{
+  "name": "farcast-site",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./dist" }
+}

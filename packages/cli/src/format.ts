@@ -1,0 +1,526 @@
+import {
+  EXIT_CODE,
+  FarcastError,
+  type AdapterStatusResult,
+  type AttemptStatus,
+  type CleanResult,
+  type CompareResult,
+  type DoctorResult,
+  type ExitCode,
+  type GcResult,
+  type LogsResult,
+  type PullResult,
+  type RunWithAttempts,
+  type ShipResult,
+  type StatusResult,
+} from "../../core/src/types.ts";
+import type { FarcastServiceApi } from "../../core/src/service-api.ts";
+import { redactSecrets } from "../../core/src/redact.ts";
+
+export type FollowupResult = Awaited<ReturnType<FarcastServiceApi["followup"]>>;
+export type StopResult = Awaited<ReturnType<FarcastServiceApi["stop"]>>;
+
+export function formatJson(data: unknown): string {
+  return JSON.stringify(data, null, 2);
+}
+
+/**
+ * Formats an ISO timestamp as a compact relative age like `12s`, `5m`, `2h`, `3d`.
+ */
+export function formatRelativeAge(isoTimestamp: string | null | undefined, nowMs: number = Date.now()): string {
+  if (!isoTimestamp) return "-";
+  const ts = Date.parse(isoTimestamp);
+  if (!Number.isFinite(ts)) return "-";
+  const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1000));
+  if (diffSec < 60) return `${diffSec}s`;
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h`;
+  const diffDay = Math.floor(diffHr / 24);
+  return `${diffDay}d`;
+}
+
+export function formatStatusBadge(status: AttemptStatus | AdapterStatusResult["state"]): string {
+  switch (status) {
+    case "done":
+      return "[DONE]";
+    case "running":
+      return "[RUNNING]";
+    case "queued":
+      return "[QUEUED]";
+    case "failed":
+      return "[FAILED]";
+    case "stale":
+      return "[STALE]";
+    case "stopped":
+      return "[STOPPED]";
+    case "unknown":
+      return "[UNKNOWN]";
+  }
+}
+
+export function shortSha(sha: string | null | undefined): string {
+  if (!sha) return "-";
+  return sha.length > 8 ? sha.slice(0, 8) : sha;
+}
+
+// Agent- and vendor-supplied text must not reach the terminal as control sequences
+// (CSI/OSC can rewrite lines, retitle the window or write the clipboard via OSC 52).
+const TERMINAL_CONTROL_RE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
+
+export function neutralizeTerminalControls(text: string): string {
+  return text.replace(/\r\n/g, "\n").replace(
+    TERMINAL_CONTROL_RE,
+    // \uXXXX is also a valid JSON escape, so --json output stays parseable.
+    (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`
+  );
+}
+
+export function truncate(text: string, maxLen: number): string {
+  const singleLine = text.replace(/\s+/g, " ").trim();
+  if (singleLine.length <= maxLen) return singleLine;
+  if (maxLen <= 3) return singleLine.slice(0, maxLen);
+  return `${singleLine.slice(0, maxLen - 3)}...`;
+}
+
+export function formatTable(headers: readonly string[], rows: readonly (readonly string[])[]): string {
+  const widths = headers.map((h, col) => {
+    let max = h.length;
+    for (const row of rows) {
+      const cell = row[col] ?? "";
+      if (cell.length > max) max = cell.length;
+    }
+    return max;
+  });
+
+  const formatRow = (cells: readonly string[]): string =>
+    cells
+      .map((cell, col) => {
+        const w = widths[col] ?? cell.length;
+        return col === cells.length - 1 ? cell : cell.padEnd(w);
+      })
+      .join("  ");
+
+  const lines: string[] = [
+    formatRow(headers),
+    widths.map((w) => "-".repeat(w)).join("  "),
+  ];
+  for (const row of rows) {
+    lines.push(formatRow(row));
+  }
+  return lines.join("\n");
+}
+
+export function formatStartResult(run: RunWithAttempts, options: { copied?: boolean } = {}): string {
+  const lines: string[] = [
+    `Started run ${run.id}`,
+    `  Repo:    ${run.repo} (base: ${run.baseBranch})`,
+    `  Handoff: ${run.handoffMode}`,
+    `  Task:    ${truncate(run.task, 100)}`,
+    "",
+  ];
+
+  const rows = run.attempts.map((a) => [
+    a.id,
+    a.agent,
+    formatStatusBadge(a.status),
+    a.handoffBranch,
+    a.sessionId ?? "-",
+    a.link ?? "-",
+  ]);
+
+  lines.push(formatTable(["ATTEMPT", "AGENT", "STATUS", "BRANCH", "SESSION", "LINK"], rows));
+
+  for (const a of run.attempts) {
+    if (!a.pendingCommand) continue;
+    lines.push(
+      "",
+      `${a.agent} cloud session is waiting for you to start the session${options.copied ? " (command copied to your clipboard)" : ""}:`,
+      "",
+      `  ${a.pendingCommand}`,
+      "",
+      "Run it in a terminal. Farcast picks up the result from the handoff branch on its own;",
+      `\`farcast attach ${run.id} <session-url>\` is optional and adds the link and follow-ups.`
+    );
+  }
+  return lines.join("\n");
+}
+
+export function formatAttachResult(run: RunWithAttempts): string {
+  const attached = run.attempts.filter((a) => a.agent === "claude" && a.sessionId);
+  const lines: string[] = [`Attached run ${run.id}`];
+  for (const a of attached) {
+    lines.push(`  ${a.agent} ${a.id}: ${formatStatusBadge(a.status)} session ${a.sessionId}${a.link ? ` (${a.link})` : ""}`);
+  }
+  lines.push("", `Follow progress with: farcast status ${run.id}`);
+  return lines.join("\n");
+}
+
+export function formatListResult(runs: readonly RunWithAttempts[], nowMs: number = Date.now()): string {
+  if (runs.length === 0) {
+    return "No runs found.";
+  }
+
+  const rows = runs.map((run) => {
+    const attemptSummary =
+      run.attempts.length === 0
+        ? "-"
+        : run.attempts.map((a) => `${a.agent}:${formatStatusBadge(a.status)}`).join(" ");
+    return [
+      run.id,
+      formatRelativeAge(run.createdAt, nowMs),
+      run.repo,
+      attemptSummary,
+      truncate(run.task, 50),
+    ];
+  });
+
+  return formatTable(["RUN", "AGE", "REPO", "ATTEMPTS", "TASK"], rows);
+}
+
+export function formatStatusResult(result: StatusResult, nowMs: number = Date.now()): string {
+  if (result.runs.length === 0) {
+    return "No matching runs.";
+  }
+
+  const sections: string[] = [];
+
+  for (const entry of result.runs) {
+    const header = `Run ${entry.run.id}  ${entry.run.repo}@${entry.run.baseBranch}  (${formatRelativeAge(entry.run.createdAt, nowMs)} ago)`;
+    const taskLine = `  Task: ${truncate(entry.run.task, 100)}`;
+
+    const rows = entry.attempts.map((report) => {
+      const a = report.attempt;
+      const changedLabel = report.changed ? `${report.previousStatus} -> ${a.status}` : "-";
+      const detail = report.message ?? a.error ?? a.link ?? "-";
+      return [
+        a.agent,
+        a.id,
+        formatStatusBadge(a.status),
+        changedLabel,
+        formatRelativeAge(a.updatedAt, nowMs),
+        shortSha(report.resultSha ?? a.resultSha),
+        truncate(detail, 60),
+      ];
+    });
+
+    const table =
+      rows.length === 0
+        ? "  (no attempts)"
+        : formatTable(["AGENT", "ATTEMPT", "STATUS", "CHANGED", "AGE", "SHA", "DETAIL"], rows);
+
+    sections.push([header, taskLine, table].join("\n"));
+  }
+
+  return sections.join("\n\n");
+}
+
+export function formatFollowupResult(result: FollowupResult): string {
+  const lines: string[] = [`Follow-up sent for run ${result.runId}:`];
+  if (result.attempts.length === 0) {
+    lines.push("  (no attempts updated)");
+    return lines.join("\n");
+  }
+
+  const rows = result.attempts.map((a) => [a.agent, a.attemptId, a.message, a.link ?? "-"]);
+  lines.push(formatTable(["AGENT", "ATTEMPT", "MESSAGE", "LINK"], rows));
+  return lines.join("\n");
+}
+
+export function formatStopResult(result: StopResult): string {
+  const lines: string[] = [`Stop requested for run ${result.runId}:`];
+  if (result.attempts.length === 0) {
+    lines.push("  (no attempts stopped)");
+    return lines.join("\n");
+  }
+
+  const rows = result.attempts.map((a) => [
+    a.agent,
+    a.attemptId,
+    a.stopped ? "[STOPPED]" : "[FAILED]",
+    a.message,
+  ]);
+  lines.push(formatTable(["AGENT", "ATTEMPT", "RESULT", "MESSAGE"], rows));
+  return lines.join("\n");
+}
+
+export function formatPullResult(result: PullResult): string {
+  if (result.pulled.length === 0) {
+    return `No attempts pulled for run ${result.runId}.`;
+  }
+
+  const lines: string[] = [`Pulled ${result.pulled.length} attempt(s) for run ${result.runId}:`];
+  const rows = result.pulled.map((item) => [
+    item.agent,
+    item.attemptId,
+    shortSha(item.resultSha),
+    item.branch,
+    item.worktreePath,
+  ]);
+  lines.push(formatTable(["AGENT", "ATTEMPT", "SHA", "BRANCH", "WORKTREE"], rows));
+  return lines.join("\n");
+}
+
+export function formatWaitResult(result: StatusResult, nowMs: number = Date.now()): string {
+  return formatStatusResult(result, nowMs);
+}
+
+export function formatCompareResult(result: CompareResult): string {
+  const lines: string[] = [
+    `Compare run ${result.run.id} (${result.run.repo}@${result.run.baseBranch})`,
+    `  Task: ${truncate(result.run.task, 100)}`,
+    "",
+  ];
+
+  if (result.entries.length === 0) {
+    lines.push("No attempts available to compare.");
+    return lines.join("\n");
+  }
+
+  const summaryRows = result.entries.map((entry) => [
+    entry.agent,
+    formatStatusBadge(entry.status),
+    shortSha(entry.resultSha),
+    String(entry.filesChanged),
+    `+${entry.insertions}`,
+    `-${entry.deletions}`,
+    entry.worktreePath ?? "-",
+  ]);
+
+  lines.push(formatTable(["AGENT", "STATUS", "SHA", "FILES", "+INS", "-DEL", "WORKTREE"], summaryRows));
+
+  for (const entry of result.entries) {
+    lines.push("");
+    lines.push(`--- ${entry.agent} (${entry.attemptId}) ${formatStatusBadge(entry.status)} ---`);
+    if (entry.error) {
+      lines.push(`  Error: ${entry.error}`);
+    }
+    if (entry.link) {
+      lines.push(`  Link:  ${entry.link}`);
+    }
+    if (entry.statSummary) {
+      lines.push(`  Stat:  ${entry.statSummary}`);
+    }
+    if (entry.files.length > 0) {
+      for (const f of entry.files) {
+        lines.push(`    ${f.path} (+${f.insertions}/-${f.deletions})`);
+      }
+    }
+  }
+
+  return lines.join("\n");
+}
+
+export function formatShipResult(result: ShipResult): string {
+  return [
+    `Shipped run ${result.runId}`,
+    `  Agent:   ${result.agent} (${result.attemptId})`,
+    `  Branch:  ${result.branch}`,
+    `  Draft:   ${result.draft ? "yes" : "no"}`,
+    `  PR URL:  ${result.prUrl}`,
+  ].join("\n");
+}
+
+export function formatCleanResult(result: CleanResult): string {
+  const lines: string[] = [`Cleaned run ${result.runId}:`];
+  if (result.cleanedAttempts.length === 0) {
+    lines.push("  (no attempts cleaned)");
+    return lines.join("\n");
+  }
+
+  const rows = result.cleanedAttempts.map((item) => [
+    item.agent,
+    item.attemptId,
+    item.artifactsDeleted ? "deleted" : "skipped",
+    String(item.tokensRevoked),
+    item.worktreeRemoved ? "removed" : "skipped",
+  ]);
+  lines.push(formatTable(["AGENT", "ATTEMPT", "ARTIFACTS", "TOKENS REVOKED", "WORKTREE"], rows));
+  for (const item of result.cleanedAttempts) {
+    if (item.warning) lines.push(`WARNING ${item.agent} (${item.attemptId}): ${item.warning}`);
+  }
+  return lines.join("\n");
+}
+
+export function formatLogsResult(result: LogsResult): string {
+  const lines: string[] = [
+    `Logs for run ${result.run.id} (${result.run.repo}@${result.run.baseBranch})`,
+    `  Task: ${truncate(result.run.task, 100)}`,
+  ];
+
+  if (result.attempts.length === 0) {
+    lines.push("", "No attempts found.");
+    return lines.join("\n");
+  }
+
+  for (const attempt of result.attempts) {
+    lines.push("");
+    lines.push(`=== ${attempt.agent} (${attempt.attemptId}) ${formatStatusBadge(attempt.status)} ===`);
+    if (attempt.events.length === 0) {
+      lines.push("  (no events)");
+    } else {
+      for (const ev of attempt.events) {
+        lines.push(`  ${ev.time} [${ev.kind}] ${ev.message}`);
+      }
+    }
+    if (attempt.lastOutput) {
+      lines.push("  Last output:");
+      for (const outLine of attempt.lastOutput.split("\n")) {
+        lines.push(`    ${outLine}`);
+      }
+    }
+  }
+
+  return lines.join("\n");
+}
+
+function formatBoolCheck(value: boolean | null | undefined): string {
+  if (value === true) return "yes";
+  if (value === false) return "no";
+  return "n/a";
+}
+
+export function formatDoctorResult(result: DoctorResult): string {
+  const lines: string[] = [
+    `Farcast Doctor: ${result.ok ? "[OK]" : "[ISSUES FOUND]"}`,
+    `  Checked at: ${result.checkedAt}`,
+    `  Bun:        ${result.environment.bunVersion} (${result.environment.platform})`,
+    `  Home:       ${result.environment.farcastHome}`,
+    `  Worktrees:  ${result.environment.worktreesDir}`,
+    `  DB:         ${result.environment.dbPath}`,
+    "",
+    "Checks:",
+  ];
+
+  for (const check of result.checks) {
+    const badge = check.ok ? "[PASS]" : check.required ? "[FAIL]" : "[WARN]";
+    lines.push(`  ${badge} ${check.name}: ${check.detail}`);
+  }
+
+  lines.push("", "Adapters:");
+  if (result.adapters.length === 0) {
+    lines.push("  (none configured)");
+  } else {
+    const adapterRows = result.adapters.map((a) => [
+      a.agent,
+      a.installed ? "yes" : "no",
+      a.version ?? "-",
+      formatBoolCheck(a.authenticated),
+      formatBoolCheck(a.cloudSupported),
+      a.notes.length > 0 ? a.notes.join("; ") : "-",
+    ]);
+    lines.push(formatTable(["AGENT", "INSTALLED", "VERSION", "AUTH", "CLOUD", "NOTES"], adapterRows));
+  }
+
+  return lines.join("\n");
+}
+
+export function formatGcResult(result: GcResult): string {
+  const modeLabel = result.dryRun ? "GC dry-run" : "GC complete";
+  const lines: string[] = [
+    `${modeLabel} (max-age-days: ${result.maxAgeDays})`,
+    `  Artifacts repos deleted: ${result.deletedArtifactsRepos.length}`,
+    `  Worktrees removed:       ${result.removedWorktrees.length}`,
+    `  Attempts marked stale:   ${result.markedStaleAttempts.length}`,
+    `  Errors:                  ${result.errors.length}`,
+  ];
+
+  if (result.deletedArtifactsRepos.length > 0) {
+    lines.push("", "  Deleted artifacts repos:");
+    for (const repo of result.deletedArtifactsRepos) {
+      lines.push(`    - ${repo}`);
+    }
+  }
+
+  if (result.removedWorktrees.length > 0) {
+    lines.push("", "  Removed worktrees:");
+    for (const wt of result.removedWorktrees) {
+      lines.push(`    - ${wt}`);
+    }
+  }
+
+  if (result.markedStaleAttempts.length > 0) {
+    lines.push("", "  Marked stale attempts:");
+    for (const id of result.markedStaleAttempts) {
+      lines.push(`    - ${id}`);
+    }
+  }
+
+  if (result.errors.length > 0) {
+    lines.push("", "  Errors:");
+    for (const err of result.errors) {
+      lines.push(`    - ${redactSecrets(err)}`);
+    }
+  }
+
+  return lines.join("\n");
+}
+
+export interface UiStartResult {
+  url: string;
+  host: string;
+  port: number;
+}
+
+export function formatUiResult(result: UiStartResult): string {
+  return `Farcast Monitor UI running at ${result.url}\nPress Ctrl+C to stop.`;
+}
+
+export interface FormattedError {
+  text: string;
+  exitCode: ExitCode;
+}
+
+export function formatError(err: unknown, json: boolean): FormattedError {
+  if (err instanceof FarcastError) {
+    const message = redactSecrets(err.message);
+    const cliCommand = err.cliReproducer ? redactSecrets(err.cliReproducer) : undefined;
+
+    if (json) {
+      const payload = {
+        error: {
+          code: err.code,
+          exitCode: err.exitCode,
+          message,
+          ...(cliCommand ? { cliCommand } : {}),
+          ...(err.details ? { details: err.details } : {}),
+        },
+      };
+      return {
+        text: formatJson(payload),
+        exitCode: err.exitCode,
+      };
+    }
+
+    const lines = [`Error [${err.code}]: ${message}`];
+    if (cliCommand) {
+      lines.push(`Reproduce: ${cliCommand}`);
+    }
+    return {
+      text: lines.join("\n"),
+      exitCode: err.exitCode,
+    };
+  }
+
+  const rawMessage = err instanceof Error ? err.message : String(err);
+  const message = redactSecrets(rawMessage);
+
+  if (json) {
+    return {
+      text: formatJson({
+        error: {
+          code: "INTERNAL_ERROR",
+          exitCode: EXIT_CODE.FAILED,
+          message,
+        },
+      }),
+      exitCode: EXIT_CODE.FAILED,
+    };
+  }
+
+  return {
+    text: `Error [INTERNAL_ERROR]: ${message}`,
+    exitCode: EXIT_CODE.FAILED,
+  };
+}

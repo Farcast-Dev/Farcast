@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0b1120" media="(prefers-color-scheme: dark)" />
+    <script>
+      // Hide the hero headline until its fold-in animation runs (see styles.css).
+      document.documentElement.classList.add("js")
+      // Apply the saved theme, or the system's, before the first paint.
+      try {
+        const saved = localStorage.getItem("theme")
+        if (saved === "dark" || (!saved && matchMedia("(prefers-color-scheme: dark)").matches)) {
+          document.documentElement.classList.add("dark")
+        }
+      } catch {}
+    </script>
+    <title>Farcast: Send tasks. Keep logins.</title>
+    <meta
+      name="description"
+      content="Run Claude Code, Codex and Antigravity in parallel. Each agent works in its own cloud. Your logins stay on your machine."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Farcast" />
+    <meta property="og:title" content="Farcast: Send tasks. Keep logins." />
+    <meta property="og:description" content="Run Claude Code, Codex and Antigravity in parallel. Each agent works in its own cloud. Your logins stay on your machine." />
+    <meta property="og:url" content="__ORIGIN__/" />
+    <meta property="og:image" content="__ORIGIN__/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Farcast: Send tasks. Keep logins." />
+    <meta name="twitter:description" content="Run Claude Code, Codex and Antigravity in parallel. Each agent works in its own cloud. Your logins stay on your machine." />
+    <meta name="twitter:image" content="__ORIGIN__/og.png" />
+    <link rel="canonical" href="__ORIGIN__/" />
+    <!-- The hero dish is a CSS mask, which the browser would only request after the CSS loads. -->
+    <link rel="preload" as="image" href="/dish-900.webp" media="(max-width: 47.99rem)" fetchpriority="high" crossorigin="anonymous" />
+    <link rel="preload" as="image" href="/dish.webp" media="(min-width: 48rem)" fetchpriority="high" crossorigin="anonymous" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "Farcast",
+        "description": "Run Claude Code, Codex and Antigravity in parallel. Each agent works in its own cloud. Your logins stay on your machine.",
+        "url": "__ORIGIN__/",
+        "image": "__ORIGIN__/og.png",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "Linux, macOS",
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+        "license": "https://github.com/Farcast-Dev/Farcast/blob/main/LICENSE"
+      }
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

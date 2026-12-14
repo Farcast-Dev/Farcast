@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Farcast · Remote agents</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M6 12H15.5L29.5 32L15.5 52H6L20 32Z' fill='%23687E9C'/%3E%3Cpath d='M23 12H58L52.4 20H28.6ZM34.2 28H54.6L49 36H34.2L37 32ZM28.6 44H49.6L44 52H23Z' fill='%233572F6'/%3E%3C/svg%3E"
+    />
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem("farcast-theme");
+          var dark = stored ? stored === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+          document.documentElement.classList.toggle("dark", dark);
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="relative bg-background text-foreground antialiased">
+    <div id="root" class="isolate relative flex min-h-svh flex-col"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

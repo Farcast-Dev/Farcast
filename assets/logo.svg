@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="Farcast">
+  <title>Farcast</title>
+  <path d="M 6 12 H 15.5 L 29.5 32 L 15.5 52 H 6 L 20 32 Z" fill="#687E9C"/>
+  <path d="M 23 12 H 58 L 52.4 20 H 28.6 Z" fill="#3572F6"/>
+  <path d="M 34.2 28 H 54.6 L 49 36 H 34.2 L 37 32 Z" fill="#3572F6"/>
+  <path d="M 28.6 44 H 49.6 L 44 52 H 23 Z" fill="#3572F6"/>
+</svg>

@@ -1,0 +1,25 @@
+{
+  "name": "farcast",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Farcast CLI and MCP server for orchestrating cloud coding agents (Claude, Codex, agy) via Cloudflare Artifacts",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "bun x tsc --noEmit",
+    "cli": "bun run packages/cli/src/index.ts",
+    "mcp": "bun run packages/mcp/src/index.ts",
+    "ui": "bun run packages/cli/src/index.ts ui",
+    "ui:dev": "bun run --cwd packages/ui dev",
+    "build:ui": "bun run --cwd packages/ui build",
+    "build:cli": "bun build --compile packages/cli/src/index.ts --outfile dist/farcast",
+    "build:mcp": "bun build --compile packages/mcp/src/index.ts --outfile dist/farcast-mcp",
+    "build": "bun run build:ui && bun run build:cli && bun run build:mcp"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5.9.3"
+  }
+}

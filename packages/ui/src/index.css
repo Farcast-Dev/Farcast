@@ -1,0 +1,237 @@
+@import "tailwindcss";
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --font-sans: var(--font-sans);
+  --font-heading: var(--font-sans);
+  --font-mono: var(--font-mono);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-brand: var(--brand);
+  --color-brand-soft: var(--brand-soft);
+  --color-brand-border: var(--brand-border);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+  --animate-skeleton: skeleton 2s -1s infinite linear;
+
+  @keyframes skeleton {
+    to {
+      background-position: -200% 0;
+    }
+  }
+}
+
+@font-face {
+  font-family: "Inter Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("@fontsource-variable/inter/files/inter-latin-wght-normal.woff2") format("woff2-variations");
+}
+
+@font-face {
+  font-family: "JetBrains Mono Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 800;
+  src: url("@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2") format("woff2-variations");
+}
+
+/* The landing page's palette (site/src/styles.css): the logo's blue as the one accent, slate grays, navy dark. */
+:root {
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --radius: 0.5rem;
+  --brand: #3572f6;
+  --brand-soft: #e8f0fe;
+  --brand-border: rgba(53, 114, 246, 0.3);
+  --background: #ffffff;
+  --foreground: #0b1120;
+  --card: #ffffff;
+  --card-foreground: #0b1120;
+  --popover: #ffffff;
+  --popover-foreground: #0b1120;
+  --primary: var(--brand);
+  --primary-foreground: #ffffff;
+  --secondary: #f1f5f9;
+  --secondary-foreground: #0b1120;
+  --muted: #f1f5f9;
+  --muted-foreground: #687e9c;
+  --accent: #f1f5f9;
+  --accent-foreground: #0b1120;
+  --destructive: #ef4444;
+  --destructive-foreground: #cf222e;
+  --info: var(--brand);
+  --info-foreground: #1f5ae0;
+  --success: #22c55e;
+  --success-foreground: #1a7f37;
+  --warning: #f59e0b;
+  --warning-foreground: #b45309;
+  --border: #e2e8f0;
+  --input: #cbd5e1;
+  --ring: var(--brand);
+  --stage-dot: rgba(15, 23, 42, 0.07);
+  color-scheme: light;
+}
+
+.dark {
+  --brand: #4a83f7;
+  --brand-soft: #16264a;
+  --brand-border: rgba(74, 131, 247, 0.4);
+  --background: #0b1120;
+  --foreground: #f8fafc;
+  --card: #0f172a;
+  --card-foreground: #f8fafc;
+  --popover: #0f172a;
+  --popover-foreground: #f8fafc;
+  --primary-foreground: #ffffff;
+  --secondary: #162036;
+  --secondary-foreground: #eef1f6;
+  --muted: #162036;
+  --muted-foreground: #8494ad;
+  --accent: #162036;
+  --accent-foreground: #eef1f6;
+  --destructive: #f87171;
+  --destructive-foreground: #f87171;
+  --info-foreground: #7aa5fa;
+  --success: #4ade80;
+  --success-foreground: #4ade80;
+  --warning: #fbbf24;
+  --warning-foreground: #fbbf24;
+  --border: #1f2a40;
+  --input: #2f3b54;
+  --stage-dot: rgba(248, 250, 252, 0.06);
+  color-scheme: dark;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground font-sans;
+    position: relative;
+  }
+  #root {
+    isolation: isolate;
+  }
+}
+
+/* Farcast Network Stage & Micro-animations */
+.farcast-stage {
+  background:
+    radial-gradient(ellipse at 50% 0%, color-mix(in srgb, var(--brand) 9%, transparent), transparent 58%),
+    radial-gradient(var(--stage-dot) 1px, transparent 1px) 0 0 / 17px 17px,
+    var(--card);
+}
+
+.farcast-hub {
+  background: linear-gradient(108deg, color-mix(in srgb, var(--brand) 10%, var(--card)), var(--card));
+  border-color: var(--brand-border);
+  box-shadow: 0 4px 28px color-mix(in srgb, var(--brand) 10%, transparent);
+}
+
+.farcast-route {
+  stroke: currentColor;
+  stroke-width: 1.45;
+  fill: none;
+  vector-effect: non-scaling-stroke;
+  opacity: 0.36;
+}
+
+.farcast-signal {
+  stroke-dasharray: 5 95;
+  opacity: 1;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  animation: farcast-flow 2.8s linear infinite;
+}
+
+.farcast-inbound {
+  animation-direction: reverse;
+}
+
+@keyframes farcast-flow {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: -100;
+  }
+}
+
+.farcast-wave {
+  height: 16px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.farcast-wave i {
+  width: 2px;
+  background: var(--success-foreground);
+  border-radius: 2px;
+  display: block;
+  animation: farcast-beat 0.95s ease-in-out alternate infinite;
+}
+
+@keyframes farcast-beat {
+  to {
+    transform: scaleY(0.3);
+  }
+}
+
+.farcast-pulse-dot {
+  animation: farcast-pulse 2.2s ease-in-out infinite;
+}
+
+@keyframes farcast-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.55;
+    transform: scale(0.9);
+  }
+}
+
+.farcast-paused * {
+  animation-play-state: paused !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .farcast-signal,
+  .farcast-wave i,
+  .farcast-pulse-dot {
+    animation: none !important;
+  }
+}

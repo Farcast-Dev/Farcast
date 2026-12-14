@@ -1,0 +1,246 @@
+@import "tailwindcss";
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/jetbrains-mono";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Colors from the Farcast logo: blue #3572f6 for the one accent, slate #687e9c tinting the grays. */
+@theme {
+  --container-landing: clamp(80rem, 88vw + 4rem, 96rem);
+  --color-brand: #3572f6;
+  --color-brand-deep: #1f5ae0;
+  --color-brand-soft: #e8f0fe;
+  --color-on-brand: #ffffff;
+
+  --color-white: #ffffff;
+  --color-neutral-50: #f8fafc;
+  --color-neutral-100: #f1f5f9;
+  --color-neutral-200: #e2e8f0;
+  --color-neutral-300: #cbd5e1;
+  --color-neutral-400: #94a3b8;
+  --color-neutral-500: #687e9c;
+  --color-neutral-600: #475569;
+  --color-neutral-700: #334155;
+  --color-neutral-800: #1e293b;
+  --color-neutral-900: #0f172a;
+  --color-neutral-950: #0b1120;
+
+  --color-diff-add: #e7f6ec;
+  --color-diff-add-ink: #1a7f37;
+  --color-diff-remove: #ffebe9;
+  --color-diff-remove-ink: #cf222e;
+
+  --text-display: 14rem;
+  --text-display--line-height: 1;
+}
+
+/*
+ * coss/ui tokens, written in terms of the ramp above so they follow it into the dark theme. The page's one
+ * accent, the brand blue, is coss's primary.
+ */
+@theme inline {
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-heading: var(--font-sans);
+  --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --color-background: var(--color-white);
+  --color-foreground: var(--color-neutral-950);
+  --color-card: var(--color-white);
+  --color-card-foreground: var(--color-neutral-950);
+  --color-popover: var(--color-white);
+  --color-popover-foreground: var(--color-neutral-950);
+  --color-primary: #1f5ae0;
+  --color-primary-foreground: var(--color-on-brand);
+  --color-secondary: var(--color-neutral-100);
+  --color-secondary-foreground: var(--color-neutral-950);
+  --color-muted: var(--color-neutral-100);
+  --color-muted-foreground: var(--color-neutral-500);
+  --color-accent: var(--color-neutral-100);
+  --color-accent-foreground: var(--color-neutral-950);
+  --color-destructive: var(--color-diff-remove-ink);
+  --color-destructive-foreground: var(--color-diff-remove-ink);
+  --color-border: var(--color-neutral-200);
+  --color-input: var(--color-neutral-300);
+  --color-ring: var(--color-brand);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+}
+
+:root {
+  --radius: 0.5rem;
+}
+
+/*
+ * Dark theme. The components are written for a light page (bg-white, text-neutral-950), so dark flips the
+ * gray ramp: "white" becomes the page's navy and neutral-950 the lightest text. The footer is already dark
+ * in the light theme and keeps the light theme's values.
+ */
+.dark {
+  color-scheme: dark;
+  --color-brand: #4a83f7;
+  --color-brand-deep: #7aa5fa;
+  --color-brand-soft: #16264a;
+
+  --color-white: #0b1120;
+  --color-neutral-50: #0f172a;
+  --color-neutral-100: #162036;
+  --color-neutral-200: #1f2a40;
+  --color-neutral-300: #2f3b54;
+  --color-neutral-400: #5a6780;
+  --color-neutral-500: #8494ad;
+  --color-neutral-600: #a3b0c4;
+  --color-neutral-700: #c3ccda;
+  --color-neutral-800: #dbe1ea;
+  --color-neutral-900: #eef1f6;
+  --color-neutral-950: #f8fafc;
+
+  --color-diff-add: #10291b;
+  --color-diff-add-ink: #4ade80;
+  --color-diff-remove: #2d1518;
+  --color-diff-remove-ink: #f87171;
+}
+
+.dark footer {
+  --color-brand: #3572f6;
+  --color-white: #ffffff;
+  --color-neutral-800: #1e293b;
+  --color-neutral-950: #060a14;
+}
+
+@utility font-inter {
+  font-family: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+}
+
+@utility font-code {
+  font-family: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* coss/ui components draw plain `border`; Tailwind's default would be currentColor. */
+@layer base {
+  *,
+  ::before,
+  ::after {
+    border-color: var(--color-border);
+  }
+}
+
+html {
+  background: var(--color-white);
+  scroll-behavior: smooth;
+}
+
+body {
+  -webkit-font-smoothing: antialiased;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
+
+/* The terms page renders docs/terms-of-service.md; these style its Markdown HTML. */
+.terms-prose {
+  @apply text-[15px] leading-7 text-neutral-600;
+
+  & h2 {
+    @apply mt-14 mb-5 scroll-mt-24 border-b border-neutral-200 pb-3 text-2xl font-semibold tracking-tight text-neutral-950 sm:text-3xl;
+  }
+  & h3 {
+    @apply mt-8 mb-3 scroll-mt-24 text-lg font-semibold text-neutral-900;
+  }
+  & > :first-child {
+    @apply mt-0;
+  }
+  & p,
+  & ul,
+  & ol,
+  & blockquote {
+    @apply my-4;
+  }
+  & ul {
+    @apply list-disc pl-5;
+  }
+  & ol {
+    @apply list-decimal pl-5;
+  }
+  & li {
+    @apply my-1.5 pl-1 marker:text-neutral-400;
+  }
+  & strong {
+    @apply font-semibold text-neutral-900;
+  }
+  & a {
+    @apply text-brand underline decoration-brand/30 underline-offset-4 hover:decoration-brand;
+  }
+  & code {
+    @apply rounded bg-neutral-100 px-1.5 py-0.5 font-code text-[0.85em] text-neutral-800;
+  }
+  & blockquote {
+    @apply rounded-lg border border-neutral-200 bg-neutral-50 px-4 py-3 text-sm;
+  }
+  & blockquote p {
+    @apply my-0;
+  }
+  & table {
+    @apply my-6 block w-full overflow-x-auto text-sm;
+  }
+  & th {
+    @apply border-b border-neutral-200 px-3 py-2 text-left font-medium text-neutral-900;
+  }
+  & td {
+    @apply border-b border-neutral-100 px-3 py-2 align-top;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hero-copy > :not(h1) {
+    animation: hero-enter 420ms cubic-bezier(.22, 1, .36, 1) both;
+  }
+
+  /* The prerendered headline would show, then blank when FoldText starts. */
+  .js .hero-copy .fold-text-piece {
+    opacity: 0;
+  }
+}
+
+@keyframes hero-enter {
+  from { opacity: 0; transform: translateY(8px); }
+}
+
+.dark .hero-dish {
+  mask-image: url("/dish-silhouette.webp");
+  background: linear-gradient(160deg, #dceaff 12%, #80afff 52%, #3055a2 88%);
+}
+
+.dark .hero-dish::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: url("/dish-900.webp") center bottom / contain no-repeat;
+  filter: invert(1);
+  mix-blend-mode: multiply;
+}
+
+@media (min-width: 48rem) {
+  .dark .hero-dish::before {
+    background-image: url("/dish.webp");
+  }
+}
+
+.hero-copy .fold-text {
+  line-height: inherit;
+  letter-spacing: inherit;
+}
+
+.hero-copy .fold-text-word:last-child .fold-text-segment:last-child {
+  color: var(--color-brand);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #faq [data-slot="accordion-panel"] {
+    transition: none;
+  }
+}

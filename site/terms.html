@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0b1120" media="(prefers-color-scheme: dark)" />
+    <script>
+      // Apply the saved theme, or the system's, before the first paint.
+      try {
+        const saved = localStorage.getItem("theme")
+        if (saved === "dark" || (!saved && matchMedia("(prefers-color-scheme: dark)").matches)) {
+          document.documentElement.classList.add("dark")
+        }
+      } catch {}
+    </script>
+    <title>Terms of Service Compliance · Farcast</title>
+    <meta
+      name="description"
+      content="Why Farcast, used as described, stays within the terms of Anthropic, OpenAI, Google, Cloudflare and GitHub."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Farcast" />
+    <meta property="og:title" content="Farcast: terms of service compliance" />
+    <meta property="og:description" content="How Farcast stays within the terms of each provider it drives." />
+    <meta property="og:url" content="__ORIGIN__/terms" />
+    <meta property="og:image" content="__ORIGIN__/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Farcast: terms of service compliance" />
+    <meta name="twitter:description" content="How Farcast stays within the terms of each provider it drives." />
+    <meta name="twitter:image" content="__ORIGIN__/og.png" />
+    <link rel="canonical" href="__ORIGIN__/terms" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/terms.tsx"></script>
+  </body>
+</html>

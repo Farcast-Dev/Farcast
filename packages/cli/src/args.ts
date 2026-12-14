@@ -1,0 +1,890 @@
+import pkg from "../package.json";
+import {
+  EXIT_CODE,
+  FarcastError,
+  type AgentName,
+  type AgentSelection,
+  type AttachOptions,
+  type AttemptStatus,
+  type CleanOptions,
+  type FollowupOptions,
+  type GcOptions,
+  type HandoffMode,
+  type ListOptions,
+  type LogsOptions,
+  type PullOptions,
+  type ShipOptions,
+  type StartOptions,
+  type StatusOptions,
+  type StopOptions,
+  type WaitOptions,
+} from "../../core/src/types.ts";
+import { redactSecrets } from "../../core/src/redact.ts";
+
+export const CLI_VERSION: string = typeof pkg.version === "string" ? pkg.version : "0.1.0";
+
+export const VALID_AGENTS: readonly AgentName[] = ["claude", "codex", "agy"] as const;
+export const VALID_AGENT_SELECTIONS: readonly AgentSelection[] = ["claude", "codex", "agy", "all"] as const;
+export const VALID_HANDOFF_MODES: readonly HandoffMode[] = ["artifacts", "github"] as const;
+export const VALID_STATUSES: readonly AttemptStatus[] = [
+  "queued",
+  "running",
+  "done",
+  "failed",
+  "stale",
+  "stopped",
+] as const;
+
+export const COMMAND_NAMES = [
+  "start",
+  "list",
+  "status",
+  "followup",
+  "attach",
+  "stop",
+  "pull",
+  "wait",
+  "compare",
+  "ship",
+  "clean",
+  "logs",
+  "doctor",
+  "gc",
+  "ui",
+] as const;
+
+export type CommandName = (typeof COMMAND_NAMES)[number];
+
+export interface UiOptions {
+  port: number;
+  host: string;
+  open: boolean;
+}
+
+export type ParsedCommand =
+  | { kind: "command"; command: "start"; options: StartOptions; json: boolean }
+  | { kind: "command"; command: "list"; options: ListOptions; json: boolean }
+  | { kind: "command"; command: "status"; options: StatusOptions; json: boolean }
+  | { kind: "command"; command: "followup"; options: FollowupOptions; json: boolean }
+  | { kind: "command"; command: "attach"; options: AttachOptions; json: boolean }
+  | { kind: "command"; command: "stop"; options: StopOptions; json: boolean }
+  | { kind: "command"; command: "pull"; options: PullOptions; json: boolean }
+  | { kind: "command"; command: "wait"; options: WaitOptions; json: boolean }
+  | { kind: "command"; command: "compare"; options: { runId: string }; json: boolean }
+  | { kind: "command"; command: "ship"; options: ShipOptions; json: boolean }
+  | { kind: "command"; command: "clean"; options: CleanOptions; json: boolean }
+  | { kind: "command"; command: "logs"; options: LogsOptions; json: boolean }
+  | { kind: "command"; command: "doctor"; options: Record<string, never>; json: boolean }
+  | { kind: "command"; command: "gc"; options: GcOptions; json: boolean }
+  | { kind: "command"; command: "ui"; options: UiOptions; json: boolean };
+
+export type ParsedCli =
+  | { kind: "help"; command?: CommandName; json: boolean }
+  | { kind: "version"; json: boolean }
+  | ParsedCommand;
+
+export const HELP_TEXT = `farcast - Orchestrate cloud coding agents (claude, codex, agy) via Cloudflare Artifacts
+
+Usage:
+  farcast <command> [options]
+
+Global flags:
+  --json                 Output machine-readable JSON
+  -h, --help             Show this help message
+  -v, --version          Show CLI version
+
+Commands:
+  start      Launch a new run on one or all agents
+             farcast start --agent <claude|codex|agy|all> --repo <github-repo> [options] "<task>"
+             Options: --base <branch> --handoff <github|artifacts> (default: github) --env <codex-env>
+                      --project <agy-project> --agy-model <model> --timeout <sec> --task "<task>"
+
+  list       List tracked runs
+             farcast list [--agent <claude|codex|agy>] [--status <status>] [--limit <n>]
+
+  status     Poll and show status for one or all active runs
+             farcast status [<run>] [--changed] [--stale-timeout <sec>]
+
+  followup   Send a follow-up message to an active attempt
+             farcast followup <run> "<message>" [--agent <claude|codex|agy>]
+
+  attach     Optional: link the Claude cloud session you started (for its link and follow-ups)
+             farcast attach <run> <session-id-or-url> [--agent claude]
+
+  stop       Stop a running attempt or all attempts in a run
+             farcast stop <run> [--agent <claude|codex|agy>]
+
+  pull       Fetch completed attempt results into local git worktrees
+             farcast pull <run> [--agent <claude|codex|agy>]
+
+  wait       Wait until a run's attempt(s) reach a terminal state
+             farcast wait <run> [--timeout <sec>] [--interval <sec>] [--agent <claude|codex|agy>]
+
+  compare    Show a side-by-side diff summary across attempts in a run
+             farcast compare <run>
+
+  ship       Push a winning attempt branch and open a GitHub PR
+             farcast ship <run> [--agent <claude|codex|agy>] [--title <t>] [--body <b>]
+                          [--branch <name>] [--no-draft]
+
+  clean      Delete Cloudflare Artifacts repo, revoke tokens, and remove local worktrees
+             farcast clean <run> [--agent <claude|codex|agy>] [--rotate-agy-secret]
+
+  logs       Show attempt events and recent captured output
+             farcast logs <run> [--agent <claude|codex|agy>] [--limit <n>]
+
+  doctor     Verify local environment, Cloudflare Artifacts, GitHub, and agent CLIs
+             farcast doctor
+
+  gc         Garbage-collect stale artifacts repos, worktrees, and runs
+             farcast gc [--max-age-days <n>] [--dry-run]
+
+  ui         Start the live Farcast monitor web UI
+             farcast ui [--port <port>] [--host <host>] [--open]
+
+Exit codes:
+  0  Success
+  1  Command or runtime failure
+  2  Usage / argument error
+  3  Run or attempt not found
+  4  Service, adapter, or auth unavailable`;
+
+function usageError(message: string, details?: Record<string, unknown>): never {
+  throw new FarcastError("USAGE_ERROR", message, {
+    exitCode: EXIT_CODE.USAGE,
+    details,
+  });
+}
+
+function isCommandName(value: string): value is CommandName {
+  return (COMMAND_NAMES as readonly string[]).includes(value);
+}
+
+/**
+ * Checks raw argv for `--json` prior to any `--` end-of-flags separator.
+ * Used to format parse/usage errors as JSON when the caller requested `--json`.
+ */
+export function hasJsonFlag(argv: readonly string[]): boolean {
+  for (const token of argv) {
+    if (token === "--") return false;
+    if (token === "--json") return true;
+  }
+  return false;
+}
+
+interface FlagSpec {
+  type: "string" | "boolean";
+}
+
+interface ParsedTokens {
+  flags: Map<string, string | boolean>;
+  positionals: string[];
+  json: boolean;
+  help: boolean;
+  version: boolean;
+}
+
+function parseTokens(argv: readonly string[], flagSpecs: Record<string, FlagSpec>): ParsedTokens {
+  const flags = new Map<string, string | boolean>();
+  const positionals: string[] = [];
+  let json = false;
+  let help = false;
+  let version = false;
+  let afterDoubleDash = false;
+
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i]!;
+
+    if (afterDoubleDash) {
+      positionals.push(token);
+      continue;
+    }
+
+    if (token === "--") {
+      afterDoubleDash = true;
+      continue;
+    }
+
+    if (token === "--json") {
+      json = true;
+      continue;
+    }
+    if (token === "--help" || token === "-h") {
+      help = true;
+      continue;
+    }
+    if (token === "--version" || token === "-v") {
+      version = true;
+      continue;
+    }
+
+    if (token.startsWith("--")) {
+      const eqIdx = token.indexOf("=");
+      const flagName = eqIdx === -1 ? token : token.slice(0, eqIdx);
+      const inlineValue = eqIdx === -1 ? undefined : token.slice(eqIdx + 1);
+
+      const spec = flagSpecs[flagName];
+      if (!spec) {
+        usageError(`Unknown flag: ${flagName}`);
+      }
+
+      if (spec.type === "boolean") {
+        if (inlineValue !== undefined) {
+          usageError(`Flag ${flagName} does not accept a value`);
+        }
+        flags.set(flagName, true);
+      } else {
+        let value: string;
+        if (inlineValue !== undefined) {
+          value = inlineValue;
+        } else {
+          if (i + 1 >= argv.length) {
+            usageError(`Missing value for flag ${flagName}`);
+          }
+          value = argv[++i]!;
+        }
+        flags.set(flagName, value);
+      }
+      continue;
+    }
+
+    if (token.startsWith("-") && token.length > 1) {
+      usageError(`Unknown flag: ${token}`);
+    }
+
+    positionals.push(token);
+  }
+
+  return { flags, positionals, json, help, version };
+}
+
+function getStringFlag(flags: Map<string, string | boolean>, name: string): string | undefined {
+  const val = flags.get(name);
+  return typeof val === "string" ? val : undefined;
+}
+
+function getBooleanFlag(flags: Map<string, string | boolean>, name: string): boolean {
+  return flags.get(name) === true;
+}
+
+function parseAgent(value: string, flagName = "--agent"): AgentName {
+  if ((VALID_AGENTS as readonly string[]).includes(value)) {
+    return value as AgentName;
+  }
+  usageError(`Invalid value for ${flagName}: "${value}". Expected one of: ${VALID_AGENTS.join(", ")}`);
+}
+
+function parseAgentSelection(value: string, flagName = "--agent"): AgentSelection {
+  if ((VALID_AGENT_SELECTIONS as readonly string[]).includes(value)) {
+    return value as AgentSelection;
+  }
+  usageError(
+    `Invalid value for ${flagName}: "${value}". Expected one of: ${VALID_AGENT_SELECTIONS.join(", ")}`
+  );
+}
+
+function parseHandoffMode(value: string): HandoffMode {
+  if ((VALID_HANDOFF_MODES as readonly string[]).includes(value)) {
+    return value as HandoffMode;
+  }
+  usageError(`Invalid value for --handoff: "${value}". Expected one of: ${VALID_HANDOFF_MODES.join(", ")}`);
+}
+
+function parseStatus(value: string): AttemptStatus {
+  if ((VALID_STATUSES as readonly string[]).includes(value)) {
+    return value as AttemptStatus;
+  }
+  usageError(`Invalid value for --status: "${value}". Expected one of: ${VALID_STATUSES.join(", ")}`);
+}
+
+function parsePositiveNumber(value: string, flagName: string): number {
+  if (value.trim() === "") {
+    usageError(`Invalid value for ${flagName}: "${value}". Expected a positive number`);
+  }
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) {
+    usageError(`Invalid value for ${flagName}: "${value}". Expected a positive number`);
+  }
+  return num;
+}
+
+function parseNonNegativeNumber(value: string, flagName: string): number {
+  if (value.trim() === "") {
+    usageError(`Invalid value for ${flagName}: "${value}". Expected a non-negative number`);
+  }
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 0) {
+    usageError(`Invalid value for ${flagName}: "${value}". Expected a non-negative number`);
+  }
+  return num;
+}
+
+function parsePositiveInteger(value: string, flagName: string): number {
+  const num = parsePositiveNumber(value, flagName);
+  if (!Number.isInteger(num)) {
+    usageError(`Invalid value for ${flagName}: "${value}". Expected a positive integer`);
+  }
+  return num;
+}
+
+function parsePort(value: string, flagName = "--port"): number {
+  const num = parsePositiveInteger(value, flagName);
+  if (num < 1 || num > 65535) {
+    usageError(`Invalid value for ${flagName}: "${value}". Expected an integer between 1 and 65535`);
+  }
+  return num;
+}
+
+function requireNonEmpty(value: string | undefined, label: string): string {
+  if (!value || value.trim().length === 0) {
+    usageError(`Missing required ${label}`);
+  }
+  return value;
+}
+
+function assertMaxPositionals(positionals: readonly string[], max: number, command: CommandName): void {
+  if (positionals.length > max) {
+    usageError(
+      `Too many positional arguments for "${command}": unexpected "${positionals.slice(max).join(" ")}"`
+    );
+  }
+}
+
+export function parseCliArgs(argv: readonly string[]): ParsedCli {
+  // Scan leading global flags before the command token
+  let json = false;
+  let help = false;
+  let version = false;
+  let cmdIndex = -1;
+
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i]!;
+    if (token === "--") {
+      if (i + 1 < argv.length) {
+        cmdIndex = i + 1;
+      }
+      break;
+    }
+    if (token === "--json") {
+      json = true;
+      continue;
+    }
+    if (token === "--help" || token === "-h") {
+      help = true;
+      continue;
+    }
+    if (token === "--version" || token === "-v") {
+      version = true;
+      continue;
+    }
+    if (token.startsWith("-")) {
+      usageError(`Unknown global flag: ${token}`);
+    }
+    cmdIndex = i;
+    break;
+  }
+
+  if (version && cmdIndex === -1) {
+    return { kind: "version", json };
+  }
+  if (help && cmdIndex === -1) {
+    return { kind: "help", json };
+  }
+  if (cmdIndex === -1) {
+    return { kind: "help", json };
+  }
+
+  const commandToken = argv[cmdIndex]!;
+  const rest = argv.slice(cmdIndex + 1);
+
+  if (commandToken === "help") {
+    const target = rest[0];
+    if (target && isCommandName(target)) {
+      return { kind: "help", command: target, json: json || hasJsonFlag(rest) };
+    }
+    return { kind: "help", json: json || hasJsonFlag(rest) };
+  }
+
+  if (!isCommandName(commandToken)) {
+    usageError(`Unknown command: "${commandToken}". Run "farcast --help" to see available commands.`);
+  }
+
+  const command: CommandName = commandToken;
+
+  // Check if --help or --version appears anywhere in rest before `--`
+  for (const token of rest) {
+    if (token === "--") break;
+    if (token === "--help" || token === "-h") {
+      return { kind: "help", command, json: json || hasJsonFlag(rest) };
+    }
+  }
+  if (help) {
+    return { kind: "help", command, json: json || hasJsonFlag(rest) };
+  }
+
+  switch (command) {
+    case "start": {
+      const parsed = parseTokens(rest, {
+        "--agent": { type: "string" },
+        "--repo": { type: "string" },
+        "--base": { type: "string" },
+        "--handoff": { type: "string" },
+        "--env": { type: "string" },
+        "--project": { type: "string" },
+        "--agy-model": { type: "string" },
+        "--timeout": { type: "string" },
+        "--task": { type: "string" },
+      });
+      const finalJson = json || parsed.json;
+      if (parsed.help) return { kind: "help", command, json: finalJson };
+
+      const agentRaw = getStringFlag(parsed.flags, "--agent");
+      if (agentRaw === undefined) {
+        usageError(`Missing required flag --agent for "start"`);
+      }
+      const agent = parseAgentSelection(agentRaw);
+
+      const repoRaw = getStringFlag(parsed.flags, "--repo");
+      if (!repoRaw || repoRaw.trim().length === 0) {
+        usageError(`Missing required flag --repo for "start"`);
+      }
+      if (repoRaw.startsWith("-")) {
+        usageError(`Invalid value for --repo: "${repoRaw}"`);
+      }
+
+      const taskFlag = getStringFlag(parsed.flags, "--task");
+      assertMaxPositionals(parsed.positionals, 1, command);
+      const positionalTask = parsed.positionals[0];
+
+      if (taskFlag !== undefined && positionalTask !== undefined) {
+        usageError(`Provide the task either as a positional argument or via --task, not both`);
+      }
+      const task = requireNonEmpty(taskFlag ?? positionalTask, `task argument (or --task) for "start"`);
+
+      const base = getStringFlag(parsed.flags, "--base");
+      const handoffRaw = getStringFlag(parsed.flags, "--handoff");
+      const handoff = handoffRaw !== undefined ? parseHandoffMode(handoffRaw) : undefined;
+      const env = getStringFlag(parsed.flags, "--env");
+      const project = getStringFlag(parsed.flags, "--project");
+      const agyModel = getStringFlag(parsed.flags, "--agy-model");
+      const timeoutRaw = getStringFlag(parsed.flags, "--timeout");
+      const timeoutSeconds =
+        timeoutRaw !== undefined ? parsePositiveNumber(timeoutRaw, "--timeout") : undefined;
+
+      const options: StartOptions = {
+        agent,
+        repo: repoRaw,
+        task,
+        ...(base !== undefined ? { base } : {}),
+        ...(handoff !== undefined ? { handoff } : {}),
+        ...(env !== undefined ? { env } : {}),
+        ...(project !== undefined ? { project } : {}),
+        ...(agyModel !== undefined ? { agyModel } : {}),
+        ...(timeoutSeconds !== undefined ? { timeoutSeconds } : {}),
+      };
+
+      return { kind: "command", command, options, json: finalJson };
+    }
+
+    case "list": {
+      const parsed = parseTokens(rest, {
+        "--agent": { type: "string" },
+        "--status": { type: "string" },
+        "--limit": { type: "string" },
+      });
+      const finalJson = json || parsed.json;
+      if (parsed.help) return { kind: "help", command, json: finalJson };
+      assertMaxPositionals(parsed.positionals, 0, command);
+
+      const agentRaw = getStringFlag(parsed.flags, "--agent");
+      const statusRaw = getStringFlag(parsed.flags, "--status");
+      const limitRaw = getStringFlag(parsed.flags, "--limit");
+
+      const options: ListOptions = {
+        ...(agentRaw !== undefined ? { agent: parseAgent(agentRaw) } : {}),
+        ...(statusRaw !== undefined ? { status: parseStatus(statusRaw) } : {}),
+        ...(limitRaw !== undefined ? { limit: parsePositiveInteger(limitRaw, "--limit") } : {}),
+      };
+
+      return { kind: "command", command, options, json: finalJson };
+    }
+
+    case "status": {
+      const parsed = parseTokens(rest, {
+        "--changed": { type: "boolean" },
+        "--stale-timeout": { type: "string" },
+      });
+      const finalJson = json || parsed.json;
+      if (parsed.help) return { kind: "help", command, json: finalJson };
+      assertMaxPositionals(parsed.positionals, 1, command);
+
+      const runId = parsed.positionals[0];
+      const changed = getBooleanFlag(parsed.flags, "--changed");
+      const staleRaw = getStringFlag(parsed.flags, "--stale-timeout");
+
+      const options: StatusOptions = {
+        ...(runId !== undefined ? { runId } : {}),
+        ...(changed ? { changed: true } : {}),
+        ...(staleRaw !== undefined
+          ? { staleTimeoutSeconds: parsePositiveNumber(staleRaw, "--stale-timeout") }
+          : {}),
+      };
+
+      return { kind: "command", command, options, json: finalJson };
+    }
+
+    case "followup": {
+      const parsed = parseTokens(rest, {
+        "--agent": { type: "string" },
+      });
+      const finalJson = json || parsed.json;
+      if (parsed.help) return { kind: "help", command, json: finalJson };
+      assertMaxPositionals(parsed.positionals, 2, command);
+
+      const runId = requireNonEmpty(parsed.positionals[0], `<run> argument for "followup"`);
+      const message = requireNonEmpty(parsed.positionals[1], `<message> argument for "followup"`);
+      const agentRaw = getStringFlag(parsed.flags, "--agent");
+
+      const options: FollowupOptions = {
+        runId,
+        message,
+        ...(agentRaw !== undefined ? { agent: parseAgent(agentRaw) } : {}),
+      };
+
+      return { kind: "command", command, options, json: finalJson };
+    }
+
+    case "attach": {
+      const parsed = parseTokens(rest, {
+        "--agent": { type: "string" },
+      });
+      const finalJson = json || parsed.json;
+      if (parsed.help) return { kind: "help", command, json: finalJson };
+      assertMaxPositionals(parsed.positionals, 2, command);
+
+      const runId = requireNonEmpty(parsed.positionals[0], `<run> argument for "attach"`);
+      const session = requireNonEmpty(parsed.positionals[1], `<session-id-or-url> argument for "attach"`);
+      const agentRaw = getStringFlag(parsed.flags, "--agent");
+
+      const options: AttachOptions = {
+        runId,
+        session,
+        ...(agentRaw !== undefined ? { agent: parseAgent(agentRaw) } : {}),
+      };
+
+      return { kind: "command", command, options, json: finalJson };
+    }
+
+    case "stop": {
+      const parsed = parseTokens(rest, {
+        "--agent": { type: "string" },
+      });
+      const finalJson = json || parsed.json;
+      if (parsed.help) return { kind: "help", command, json: finalJson };
+      assertMaxPositionals(parsed.positionals, 1, command);
+
+      const runId = requireNonEmpty(parsed.positionals[0], `<run> argument for "stop"`);
+      const agentRaw = getStringFlag(parsed.flags, "--agent");
+
+      const options: StopOptions = {
+        runId,
+        ...(agentRaw !== undefined ? { agent: parseAgent(agentRaw) } : {}),
+      };
+
+      return { kind: "command", command, options, json: finalJson };
+    }
+
+    case "pull": {
+      const parsed = parseTokens(rest, {
+        "--agent": { type: "string" },
+      });
+      const finalJson = json || parsed.json;
+      if (parsed.help) return { kind: "help", command, json: finalJson };
+      assertMaxPositionals(parsed.positionals, 1, command);
+
+      const runId = requireNonEmpty(parsed.positionals[0], `<run> argument for "pull"`);
+      const agentRaw = getStringFlag(parsed.flags, "--agent");
+
+      const options: PullOptions = {
+        runId,
+        ...(agentRaw !== undefined ? { agent: parseAgent(agentRaw) } : {}),
+      };
+
+      return { kind: "command", command, options, json: finalJson };
+    }
+
+    case "wait": {
+      const parsed = parseTokens(rest, {
+        "--timeout": { type: "string" },
+        "--interval": { type: "string" },
+        "--agent": { type: "string" },
+      });
+      const finalJson = json || parsed.json;
+      if (parsed.help) return { kind: "help", command, json: finalJson };
+      assertMaxPositionals(parsed.positionals, 1, command);
+
+      const runId = requireNonEmpty(parsed.positionals[0], `<run> argument for "wait"`);
+      const timeoutRaw = getStringFlag(parsed.flags, "--timeout");
+      const intervalRaw = getStringFlag(parsed.flags, "--interval");
+      const agentRaw = getStringFlag(parsed.flags, "--agent");
+
+      const options: WaitOptions = {
+        runId,
+        ...(timeoutRaw !== undefined
+          ? { timeoutSeconds: parsePositiveNumber(timeoutRaw, "--timeout") }
+          : {}),
+        ...(intervalRaw !== undefined
+          ? { intervalSeconds: parsePositiveNumber(intervalRaw, "--interval") }
+          : {}),
+        ...(agentRaw !== undefined ? { agent: parseAgent(agentRaw) } : {}),
+      };
+
+      return { kind: "command", command, options, json: finalJson };
+    }
+
+    case "compare": {
+      const parsed = parseTokens(rest, {});
+      const finalJson = json || parsed.json;
+      if (parsed.help) return { kind: "help", command, json: finalJson };
+      assertMaxPositionals(parsed.positionals, 1, command);
+
+      const runId = requireNonEmpty(parsed.positionals[0], `<run> argument for "compare"`);
+
+      return { kind: "command", command, options: { runId }, json: finalJson };
+    }
+
+    case "ship": {
+      const parsed = parseTokens(rest, {
+        "--agent": { type: "string" },
+        "--title": { type: "string" },
+        "--body": { type: "string" },
+        "--branch": { type: "string" },
+        "--no-draft": { type: "boolean" },
+        "--draft": { type: "boolean" },
+      });
+      const finalJson = json || parsed.json;
+      if (parsed.help) return { kind: "help", command, json: finalJson };
+      assertMaxPositionals(parsed.positionals, 1, command);
+
+      const runId = requireNonEmpty(parsed.positionals[0], `<run> argument for "ship"`);
+      const agentRaw = getStringFlag(parsed.flags, "--agent");
+      const title = getStringFlag(parsed.flags, "--title");
+      const body = getStringFlag(parsed.flags, "--body");
+      const branch = getStringFlag(parsed.flags, "--branch");
+      const noDraft = getBooleanFlag(parsed.flags, "--no-draft");
+      const forceDraft = getBooleanFlag(parsed.flags, "--draft");
+
+      if (noDraft && forceDraft) {
+        usageError(`Cannot specify both --draft and --no-draft`);
+      }
+
+      const options: ShipOptions = {
+        runId,
+        ...(agentRaw !== undefined ? { agent: parseAgent(agentRaw) } : {}),
+        ...(title !== undefined ? { title } : {}),
+        ...(body !== undefined ? { body } : {}),
+        ...(branch !== undefined ? { branch } : {}),
+        ...(noDraft ? { draft: false } : forceDraft ? { draft: true } : {}),
+      };
+
+      return { kind: "command", command, options, json: finalJson };
+    }
+
+    case "clean": {
+      const parsed = parseTokens(rest, {
+        "--agent": { type: "string" },
+        "--rotate-agy-secret": { type: "boolean" },
+      });
+      const finalJson = json || parsed.json;
+      if (parsed.help) return { kind: "help", command, json: finalJson };
+      assertMaxPositionals(parsed.positionals, 1, command);
+
+      const runId = requireNonEmpty(parsed.positionals[0], `<run> argument for "clean"`);
+      const agentRaw = getStringFlag(parsed.flags, "--agent");
+      const rotateAgySecret = getBooleanFlag(parsed.flags, "--rotate-agy-secret");
+
+      const options: CleanOptions = {
+        runId,
+        ...(agentRaw !== undefined ? { agent: parseAgent(agentRaw) } : {}),
+        ...(rotateAgySecret ? { rotateAgySecret: true } : {}),
+      };
+
+      return { kind: "command", command, options, json: finalJson };
+    }
+
+    case "logs": {
+      const parsed = parseTokens(rest, {
+        "--agent": { type: "string" },
+        "--limit": { type: "string" },
+      });
+      const finalJson = json || parsed.json;
+      if (parsed.help) return { kind: "help", command, json: finalJson };
+      assertMaxPositionals(parsed.positionals, 1, command);
+
+      const runId = requireNonEmpty(parsed.positionals[0], `<run> argument for "logs"`);
+      const agentRaw = getStringFlag(parsed.flags, "--agent");
+      const limitRaw = getStringFlag(parsed.flags, "--limit");
+
+      const options: LogsOptions = {
+        runId,
+        ...(agentRaw !== undefined ? { agent: parseAgent(agentRaw) } : {}),
+        ...(limitRaw !== undefined ? { limit: parsePositiveInteger(limitRaw, "--limit") } : {}),
+      };
+
+      return { kind: "command", command, options, json: finalJson };
+    }
+
+    case "doctor": {
+      const parsed = parseTokens(rest, {});
+      const finalJson = json || parsed.json;
+      if (parsed.help) return { kind: "help", command, json: finalJson };
+      assertMaxPositionals(parsed.positionals, 0, command);
+
+      return { kind: "command", command, options: {}, json: finalJson };
+    }
+
+    case "gc": {
+      const parsed = parseTokens(rest, {
+        "--max-age-days": { type: "string" },
+        "--dry-run": { type: "boolean" },
+      });
+      const finalJson = json || parsed.json;
+      if (parsed.help) return { kind: "help", command, json: finalJson };
+      assertMaxPositionals(parsed.positionals, 0, command);
+
+      const maxAgeRaw = getStringFlag(parsed.flags, "--max-age-days");
+      const dryRun = getBooleanFlag(parsed.flags, "--dry-run");
+
+      const options: GcOptions = {
+        ...(maxAgeRaw !== undefined
+          ? { maxAgeDays: parseNonNegativeNumber(maxAgeRaw, "--max-age-days") }
+          : {}),
+        ...(dryRun ? { dryRun: true } : {}),
+      };
+
+      return { kind: "command", command, options, json: finalJson };
+    }
+
+    case "ui": {
+      const parsed = parseTokens(rest, {
+        "--port": { type: "string" },
+        "--host": { type: "string" },
+        "--open": { type: "boolean" },
+      });
+      const finalJson = json || parsed.json;
+      if (parsed.help) return { kind: "help", command, json: finalJson };
+      assertMaxPositionals(parsed.positionals, 0, command);
+
+      const portRaw = getStringFlag(parsed.flags, "--port");
+      const hostRaw = getStringFlag(parsed.flags, "--host");
+      const open = getBooleanFlag(parsed.flags, "--open");
+
+      const port = portRaw !== undefined ? parsePort(portRaw, "--port") : 4319;
+      if (hostRaw !== undefined && hostRaw.trim().length === 0) {
+        usageError(`Invalid value for --host: "${hostRaw}". Expected a non-empty hostname or IP`);
+      }
+      const host = hostRaw?.trim() || "127.0.0.1";
+
+      const options: UiOptions = {
+        port,
+        host,
+        open,
+      };
+
+      return { kind: "command", command, options, json: finalJson };
+    }
+  }
+}
+
+function shellQuote(value: string): string {
+  if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(value)) {
+    return value;
+  }
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+function toKebabFlag(key: string): string {
+  return `--${key.replace(/([A-Z])/g, "-$1").toLowerCase()}`;
+}
+
+/**
+ * Builds a copy-pasteable `farcast ...` CLI reproducer string from a command
+ * name and either an argv array or a structured options record.
+ * Automatically redacts any embedded secret patterns.
+ */
+export function buildCliReproducer(
+  command: string,
+  args?: readonly string[] | Record<string, unknown>
+): string {
+  const parts: string[] = ["farcast", command];
+
+  if (Array.isArray(args)) {
+    for (const token of args) {
+      parts.push(shellQuote(token));
+    }
+    return redactSecrets(parts.join(" "));
+  }
+
+  if (args && typeof args === "object") {
+    const record = args as Record<string, unknown>;
+    const positionalTail: string[] = [];
+
+    // Leading positional runId for run-scoped commands
+    if (typeof record.runId === "string" && record.runId.length > 0) {
+      parts.push(shellQuote(record.runId));
+    }
+
+    // Second positional message for followup
+    if (command === "followup" && typeof record.message === "string" && record.message.length > 0) {
+      parts.push(shellQuote(record.message));
+    }
+
+    // Second positional session for attach
+    if (command === "attach" && typeof record.session === "string" && record.session.length > 0) {
+      parts.push(shellQuote(record.session));
+    }
+
+    for (const [key, value] of Object.entries(record)) {
+      if (value === undefined || value === null) continue;
+      if (key === "runId") continue;
+      if (command === "followup" && key === "message") continue;
+      if (command === "attach" && key === "session") continue;
+
+      if (command === "start" && key === "task" && typeof value === "string") {
+        positionalTail.push(shellQuote(value));
+        continue;
+      }
+
+      if (key === "draft") {
+        if (value === false) {
+          parts.push("--no-draft");
+        }
+        continue;
+      }
+
+      if (key === "timeoutSeconds") {
+        parts.push("--timeout", shellQuote(String(value)));
+        continue;
+      }
+      if (key === "intervalSeconds") {
+        parts.push("--interval", shellQuote(String(value)));
+        continue;
+      }
+      if (key === "staleTimeoutSeconds") {
+        parts.push("--stale-timeout", shellQuote(String(value)));
+        continue;
+      }
+
+      const flag = toKebabFlag(key);
+      if (typeof value === "boolean") {
+        if (value) parts.push(flag);
+      } else {
+        parts.push(flag, shellQuote(String(value)));
+      }
+    }
+
+    parts.push(...positionalTail);
+  }
+
+  return redactSecrets(parts.join(" "));
+}

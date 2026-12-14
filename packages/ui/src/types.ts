@@ -1,0 +1,130 @@
+export type InvocationSource = "cli" | "mcp";
+export type InvocationStatus = "running" | "ok" | "error";
+
+export interface InvocationRecord {
+  id: number;
+  time: string;
+  source: InvocationSource;
+  action: string;
+  runId: string | null;
+  argsSummary: string;
+  status: InvocationStatus;
+  exitCode: number | null;
+  durationMs: number | null;
+  message: string | null;
+}
+
+export type MonitorAgentStatus =
+  | "running"
+  | "ready"
+  | "pulled"
+  | "failed"
+  | "queued"
+  | "stale"
+  | "stopped";
+
+export interface MonitorAgentItem {
+  id: string;
+  runId: string;
+  agent: "Claude" | "Codex" | "Antigravity";
+  agentKey: "claude" | "codex" | "agy";
+  task: string;
+  repo: string;
+  branch: string;
+  handoffMode: "artifacts" | "github";
+  status: MonitorAgentStatus;
+  rawStatus: string;
+  /** Claude attempt whose session is not linked yet; it completes from the handoff branch either way. */
+  awaitingAttach: boolean;
+  step: string;
+  startedAt: number;
+  finishedAt?: number;
+  sessionId: string | null;
+  link: string | null;
+  artifactsRepo: string | null;
+  resultSha: string | null;
+  worktreePath: string | null;
+  prUrl: string | null;
+  error: string | null;
+}
+
+export interface MonitorEventItem {
+  id: string;
+  runId: string | null;
+  at: number;
+  source: "agent" | "cli" | "mcp" | "t3";
+  actor: string;
+  kind: string;
+  text: string;
+  status?: InvocationStatus;
+  durationMs?: number | null;
+}
+
+export interface MonitorRunSummary {
+  id: string;
+  task: string;
+  repo: string;
+  baseBranch: string;
+  handoffMode: "artifacts" | "github";
+  createdAt: string;
+  updatedAt: string;
+  counts: Record<MonitorAgentStatus, number>;
+  agentCount: number;
+}
+
+export interface MonitorSnapshot {
+  thread: string;
+  activeRunId: string | null;
+  runs: MonitorRunSummary[];
+  agents: MonitorAgentItem[];
+  events: MonitorEventItem[];
+  invocations: InvocationRecord[];
+  updatedAt: number;
+  dbPath: string;
+}
+
+export interface RunDetailsApiResponse {
+  run: {
+    id: string;
+    task: string;
+    repo: string;
+    baseBranch: string;
+    handoffMode: "artifacts" | "github";
+    createdAt: string;
+    updatedAt: string;
+    attempts: Array<{
+      id: string;
+      agent: string;
+      status: string;
+      sessionId: string | null;
+      link: string | null;
+      artifactsRepo: string | null;
+      resultSha: string | null;
+      worktreePath: string | null;
+      prUrl: string | null;
+      error: string | null;
+    }>;
+    events: Array<{
+      id: number;
+      attemptId: string;
+      time: string;
+      kind: string;
+      message: string;
+    }>;
+  };
+  logs: {
+    attempts: Array<{
+      attemptId: string;
+      agent: string;
+      status: string;
+      events: Array<{
+        id: number;
+        attemptId: string;
+        time: string;
+        kind: string;
+        message: string;
+      }>;
+      lastOutput: string | null;
+    }>;
+  };
+}

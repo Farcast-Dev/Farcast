@@ -1,0 +1,57 @@
+import type {
+  AttachOptions,
+  CleanOptions,
+  CleanResult,
+  CompareResult,
+  DoctorResult,
+  FollowupOptions,
+  GcOptions,
+  GcResult,
+  ListOptions,
+  LogsOptions,
+  LogsResult,
+  MonitorSnapshot,
+  PullOptions,
+  PullResult,
+  RecordInvocationInput,
+  RunWithAttempts,
+  RunWithDetails,
+  ShipOptions,
+  ShipResult,
+  StartOptions,
+  StatusOptions,
+  StatusResult,
+  StopOptions,
+  WaitOptions,
+} from "./types.ts";
+
+/**
+ * Shared service contract implemented by FarcastService and consumed identically
+ * by both the `farcast` CLI and the `farcast-mcp` stdio MCP server.
+ */
+export interface FarcastServiceApi {
+  start(options: StartOptions): Promise<RunWithAttempts>;
+  list(options?: ListOptions): Promise<RunWithAttempts[]>;
+  getRunDetails(runId: string): Promise<RunWithDetails>;
+  status(options?: StatusOptions): Promise<StatusResult>;
+  followup(options: FollowupOptions): Promise<{
+    runId: string;
+    attempts: Array<{ attemptId: string; agent: string; message: string; link: string | null }>;
+  }>;
+  attach(options: AttachOptions): Promise<RunWithAttempts>;
+  stop(options: StopOptions): Promise<{
+    runId: string;
+    attempts: Array<{ attemptId: string; agent: string; stopped: boolean; message: string }>;
+  }>;
+  pull(options: PullOptions): Promise<PullResult>;
+  wait(options: WaitOptions): Promise<StatusResult>;
+  compare(runId: string): Promise<CompareResult>;
+  ship(options: ShipOptions): Promise<ShipResult>;
+  clean(options: CleanOptions): Promise<CleanResult>;
+  logs(options: LogsOptions): Promise<LogsResult>;
+  doctor(): Promise<DoctorResult>;
+  gc(options?: GcOptions): Promise<GcResult>;
+  recordInvocation?(input: RecordInvocationInput): void;
+  getMonitorSnapshot?(runId?: string): Promise<MonitorSnapshot>;
+  close(): void;
+}

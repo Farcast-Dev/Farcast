@@ -1,0 +1,83 @@
+const SECRET_PATTERNS: Array<{ pattern: RegExp; replacement: string }> = [
+  // Cloudflare Artifacts repo tokens (art_v1_... / art_v2_... with optional ?expires=...)
+  {
+    pattern: /\bart_v\d+_[A-Za-z0-9_-]+(?:\?expires=\d+)?/g,
+    replacement: "[REDACTED_ARTIFACTS_TOKEN]",
+  },
+  // HTTP Basic auth credentials inside URLs (https://user:secret@host/...)
+  {
+    pattern: /(https?:\/\/[^/\s:@]+:)([^/\s@]+)(@)/gi,
+    replacement: "$1[REDACTED]$3",
+  },
+  // Authorization: Bearer <token>
+  {
+    pattern: /(Authorization:\s*Bearer\s+)([^\s"'`]+)/gi,
+    replacement: "$1[REDACTED_TOKEN]",
+  },
+  // GitHub tokens (ghp_, gho_, ghu_, ghs_, ghr_, github_pat_)
+  {
+    pattern: /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g,
+    replacement: "[REDACTED_GH_TOKEN]",
+  },
+  // Anthropic API keys and Claude OAuth access/refresh tokens (sk-ant-api03-..., sk-ant-oat01-..., sk-ant-ort01-...)
+  {
+    pattern: /\bsk-ant-[A-Za-z0-9_-]{20,}/g,
+    replacement: "[REDACTED_ANTHROPIC_TOKEN]",
+  },
+  // Common env assignments containing tokens or API keys
+  {
+    pattern:
+      /\b((?:CLOUDFLARE_API_TOKEN|ARTIFACTS_TOKEN|CF_API_TOKEN|GITHUB_TOKEN|GH_TOKEN|ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|CLAUDE_CODE_OAUTH_TOKEN|OPENAI_API_KEY|GEMINI_API_KEY)\s*=\s*)(["']?)([^\s"'`]+)\2/g,
+    replacement: "$1$2[REDACTED]$2",
+  },
+];
+
+/**
+ * Masks tokens and credentials from logs, SQLite events, tmux captures,
+ * agy log copies, and error messages. Never throws.
+ */
+export function redactSecrets(input: string, extraSecrets: readonly (string | null | undefined)[] = []): string {
+  if (!input) return input;
+  let output = input;
+
+  for (const secret of extraSecrets) {
+    if (!secret || secret.length < 6) continue;
+    // Strip ?expires=... variant as well so raw password half is also masked
+    const baseSecret = secret.split("?expires=")[0] ?? secret;
+    output = output.split(secret).join("[REDACTED]");
+    if (baseSecret && baseSecret !== secret && baseSecret.length >= 6) {
+      output = output.split(baseSecret).join("[REDACTED]");
+    }
+  }
+
+  for (const { pattern, replacement } of SECRET_PATTERNS) {
+    output = output.replace(pattern, replacement);
+  }
+
+  return output;
+}
+
+/**
+ * Builds an authenticated HTTPS remote URL for Cloudflare Artifacts Basic auth
+ * using the secret portion before `?expires=`, without logging or persisting it.
+ */
+export function buildArtifactsBasicAuthUrl(remoteUrl: string, token: string): string {
+  const secret = stripTokenExpiry(token);
+  const parsed = new URL(remoteUrl);
+  parsed.username = "x";
+  parsed.password = secret;
+  return parsed.toString();
+}
+
+export function stripTokenExpiry(token: string): string {
+  const idx = token.indexOf("?expires=");
+  return idx === -1 ? token : token.slice(0, idx);
+}
+
+export function parseTokenExpiry(token: string): string | null {
+  const match = token.match(/\?expires=(\d+)/);
+  if (!match?.[1]) return null;
+  const seconds = Number(match[1]);
+  if (!Number.isFinite(seconds)) return null;
+  return new Date(seconds * 1000).toISOString();
+}

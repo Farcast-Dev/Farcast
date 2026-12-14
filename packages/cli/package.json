@@ -1,0 +1,12 @@
+{
+  "name": "@farcast/cli",
+  "version": "0.1.0",
+  "type": "module",
+  "bin": {
+    "farcast": "src/index.ts"
+  },
+  "dependencies": {
+    "@farcast/core": "workspace:*",
+    "@farcast/ui": "workspace:*"
+  }
+}
