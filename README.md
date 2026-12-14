@@ -629,7 +629,3 @@ This repository includes curated agent skills under `.agents/skills/` (tracked i
 - `using-git-worktrees` — Safe bare-cache and detached worktree management
 
 ---
-
-## License
-
-[MIT](LICENSE)
