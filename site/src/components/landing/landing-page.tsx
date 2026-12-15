@@ -1,3 +1,4 @@
+import { CloudStats } from "./cloud-stats";
 import { cn } from "@/lib/utils";
 import { LandingFaq } from "./faq";
 import { LandingFooter } from "./footer";
@@ -26,6 +27,7 @@ export function LandingPage({ content, className }: LandingPageProps) {
       <main>
         <LandingHero content={content} />
         <LogoCloud logos={content.logos} />
+        <CloudStats />
         <FeatureBento bento={content.bento} />
         <LandingFaq faq={content.faq} />
       </main>

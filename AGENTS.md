@@ -85,7 +85,8 @@ The most common defect in this repo is a change that works on one surface and dr
 ## Where code lives
 
 - `packages/core/` (`@farcast/core`) — zero-dependency core: `config.ts`, `db.ts` (`bun:sqlite` + invocation telemetry), `keyring.ts`, `redact.ts`, `prompt.ts`, `exec.ts`, `git.ts` (bare cache + detached worktrees + `gh` ship), `artifacts.ts` (HTTP API + GitHub handoff), `artifacts-cf-cli.ts` (`cf` CLI fallback), `adapters/{claude,codex,agy}.ts`, `service.ts`, `service-api.ts`, `types.ts`.
-- `packages/cli/` (`@farcast/cli`) — `args.ts`, `commands.ts`, `format.ts`, `index.ts` (15 CLI commands + `--json` + exit codes).
+- `packages/modal/` (`@farcast/modal`) implements the optional `ComputeProvider` for CLI-only `farcast exec`. Keep SDK authentication local, snapshot filtering in `packages/core/src/compute.ts`, and command bodies out of telemetry. Never run a remote command locally on failure.
+- `packages/cli/` (`@farcast/cli`) — `args.ts`, `commands.ts`, `format.ts`, `index.ts` (16 CLI commands + `--json` + exit codes).
 - `packages/mcp/` (`@farcast/mcp`) — `server.ts`, `index.ts` (stdio JSON-RPC server exposing 13 tools + 2 resources + exact CLI reproducers).
 - `packages/ui/` (`@farcast/ui`) — `server.ts` (Bun HTTP + SSE `/api/stream`), `types.ts`, `demo.ts`, React 19 + Base UI + Tailwind v4 + `coss/ui` components under `src/components/`.
 - `.github/workflows/` — `ci.yml` (typecheck, test, build, binary smoke test) and `release.yml` (tag check, cross-compile, GitHub Release).

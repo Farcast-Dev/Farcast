@@ -17,17 +17,22 @@ export const farcastMore: Pick<
           {
             question: "Do I have to copy my login tokens into a sandbox?",
             answer:
-              "No. Sign in locally with claude, codex or agy. Farcast uses each official CLI to launch work in the provider’s cloud without copying your subscription credentials into a third-party sandbox.",
+              "No. Sign in locally with your provider. For Claude, set up a scheduled task with an API trigger for automatic launches, or start the cloud session yourself.",
           },
           {
             question: "Which agents does it run?",
             answer:
-              "Claude Code Cloud (claude), OpenAI Codex Cloud (codex) and Antigravity remote agents (agy). Farcast drives each vendor's own command-line tool, signed in with your account.",
+              "Claude Code Cloud (claude), OpenAI Codex Cloud (codex) and Antigravity remote agents (agy). You need access to each cloud service you choose.",
+          },
+          {
+            question: "Can remote Claude run build checks on Modal?",
+            answer:
+              "Remote Claude runs in Anthropic’s cloud. Once it pushes a commit, run farcast pull on your machine, then use farcast exec --repo with the worktree path to build and test on Modal. Your Modal login stays local. You can send Claude a summary of failures with farcast followup.",
           },
           {
             question: "Do the agents get my GitHub or Cloudflare credentials?",
             answer:
-              "With the default Cloudflare Artifacts handoff, agents get an expiring token for one temporary repo. Farcast keeps your GitHub login and Cloudflare API token on your machine.",
+              "By default, agents push through their provider’s GitHub connection. With Cloudflare Artifacts, each gets an expiring token for one temporary repo. Farcast keeps your GitHub login and Cloudflare API token on your machine.",
           },
         ],
       },
@@ -37,12 +42,12 @@ export const farcastMore: Pick<
           {
             question: "Do I need a Cloudflare account?",
             answer:
-              "For the default handoff, yes: results come back through Cloudflare Artifacts, and your cf CLI login is enough. Without one, pass --handoff github and agents push to a branch on GitHub instead.",
+              "No. GitHub is the default. You only need Cloudflare if you choose --handoff artifacts.",
           },
           {
             question: "Does it work with private repositories?",
             answer:
-              "Yes. Artifacts can't import a private repo, so Farcast creates an empty one and pushes your base branch from your machine with your own git credentials.",
+              "Yes. Give each provider access to your private GitHub repository. If you choose Artifacts, Farcast pushes the base branch from your machine.",
           },
           {
             question: "Does it merge anything on its own?",
@@ -57,7 +62,7 @@ export const farcastMore: Pick<
           {
             question: "Can I stop an attempt that's going wrong?",
             answer:
-              "farcast stop cancels Claude attempts in the cloud. The Codex and Antigravity CLIs have no remote cancel, so Farcast marks those attempts stopped locally and you cancel them on the vendor's site.",
+              "Run farcast stop to stop tracking the attempt locally. Cancel the cloud session on the provider’s site.",
           },
           {
             question: "Which systems does it run on?",
@@ -81,6 +86,7 @@ export const farcastMore: Pick<
         title: "Product",
         links: [
           { label: "How it works", href: "#features" },
+          { label: "Cloud compute", href: "#compute" },
           { label: "FAQ", href: "#faq" },
         ],
       },

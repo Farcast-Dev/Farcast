@@ -24,10 +24,11 @@ const SECRET_PATTERNS: Array<{ pattern: RegExp; replacement: string }> = [
     pattern: /\bsk-ant-[A-Za-z0-9_-]{20,}/g,
     replacement: "[REDACTED_ANTHROPIC_TOKEN]",
   },
+  { pattern: /\b(?:ak|as)-[A-Za-z0-9_-]{20,}/g, replacement: "[REDACTED_MODAL_TOKEN]" },
   // Common env assignments containing tokens or API keys
   {
     pattern:
-      /\b((?:CLOUDFLARE_API_TOKEN|ARTIFACTS_TOKEN|CF_API_TOKEN|GITHUB_TOKEN|GH_TOKEN|ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|CLAUDE_CODE_OAUTH_TOKEN|OPENAI_API_KEY|GEMINI_API_KEY)\s*=\s*)(["']?)([^\s"'`]+)\2/g,
+      /\b((?:MODAL_TOKEN_ID|MODAL_TOKEN_SECRET|CLOUDFLARE_API_TOKEN|ARTIFACTS_TOKEN|CF_API_TOKEN|GITHUB_TOKEN|GH_TOKEN|ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|CLAUDE_CODE_OAUTH_TOKEN|OPENAI_API_KEY|GEMINI_API_KEY)\s*=\s*)(["']?)([^\s"'`]+)\2/g,
     replacement: "$1$2[REDACTED]$2",
   },
 ];

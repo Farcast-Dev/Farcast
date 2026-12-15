@@ -1,3 +1,4 @@
+import type { ComputeConfig } from "./compute.ts";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -21,6 +22,7 @@ export interface FarcastConfig {
   defaultAgyModel?: string;
   /** Claude Code scheduled task (`trig_...`) with an API trigger that Farcast fires to start Claude attempts. */
   claudeRoutineId?: string;
+  compute?: ComputeConfig;
 }
 
 export const DEFAULT_CONFIG_VALUES = {
@@ -50,6 +52,7 @@ interface StoredConfigFile {
   defaultAgyProject?: string;
   defaultAgyModel?: string;
   claudeRoutineId?: string;
+  compute?: ComputeConfig;
 }
 
 export function expandHomeDir(inputPath: string, homeDir: string = os.homedir()): string {
@@ -108,6 +111,7 @@ function readConfigFileSafe(configPath: string): StoredConfigFile {
       defaultCodexEnv: readOptionalString(obj.defaultCodexEnv),
       defaultAgyProject: readOptionalString(obj.defaultAgyProject),
       defaultAgyModel: readOptionalString(obj.defaultAgyModel),
+      compute: obj.compute as ComputeConfig | undefined,
       claudeRoutineId: readOptionalString(obj.claudeRoutineId),
     };
   } catch {
@@ -217,6 +221,7 @@ export function loadConfig(
     ...(defaultCodexEnv ? { defaultCodexEnv } : {}),
     ...(defaultAgyProject ? { defaultAgyProject } : {}),
     ...(defaultAgyModel ? { defaultAgyModel } : {}),
+    compute: overrides.compute ?? fileConfig.compute,
     ...(claudeRoutineId ? { claudeRoutineId } : {}),
   };
 }
@@ -249,6 +254,7 @@ export function saveConfig(config: FarcastConfig): void {
     ...(config.defaultCodexEnv ? { defaultCodexEnv: config.defaultCodexEnv } : {}),
     ...(config.defaultAgyProject ? { defaultAgyProject: config.defaultAgyProject } : {}),
     ...(config.defaultAgyModel ? { defaultAgyModel: config.defaultAgyModel } : {}),
+    compute: config.compute,
     ...(config.claudeRoutineId ? { claudeRoutineId: config.claudeRoutineId } : {}),
   };
 

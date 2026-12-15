@@ -524,3 +524,14 @@ export function formatError(err: unknown, json: boolean): FormattedError {
     exitCode: EXIT_CODE.FAILED,
   };
 }
+
+export function formatExecResult({ plan, steps, dryRun }: import("../../core/src/compute.ts").ExecResult): string {
+  return [
+    `Modal ${dryRun ? "preview" : "execution"} · ${plan.image} · ${plan.cpu.min}–${plan.cpu.max} vCPU · ${plan.memoryGiB.min}–${plan.memoryGiB.max} GiB · ${plan.timeoutSeconds}s`,
+    ...(plan.setup ? [`Image setup: ${plan.setup}`] : []),
+    `HTTPS: ${plan.domains.join(", ") || "blocked"}`,
+    `Excluded (${plan.excluded.length}): ${plan.excluded.join(", ") || "none"}`,
+    `Files: ${plan.files.length}`,
+    ...(dryRun ? plan.files : steps.map((s, i) => `Step ${i + 1}: exit ${s.exitCode} (${s.durationMs} ms)`)),
+  ].join("\n");
+}

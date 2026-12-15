@@ -11,18 +11,19 @@ export const farcastContent: LandingContent = {
     ],
   },
   nav: [
+    { label: "Cloud compute", href: "#compute" },
     { label: "FAQ", href: "#faq" },
   ],
   login: { label: "GitHub", href: REPO_URL },
   action: { label: "Install Farcast", href: `${REPO_URL}#quick-install` },
   hero: {
-    title: "Send tasks.",
-    subtitle: "Keep logins",
+    title: "You already paid for the cloud.",
+    subtitle: "Use it",
     description:
-      "Run Claude Code, Codex and Antigravity in parallel. Each agent works in its own cloud. Your logins stay on your machine.",
+      "Farcast is free. Run Claude Code, Codex and Antigravity side by side using the cloud access included in your plans. Compare the diffs and ship your pick.",
     install: "curl -fsSL https://github.com/Farcast-Dev/Farcast/releases/latest/download/install.sh | sh",
     secondary: { label: "How it works", href: "#features" },
-    note: "MIT licensed · macOS and Linux",
+    note: "Free · MIT licensed · macOS and Linux",
   },
   logos: {
     title: "Works with the agents and tools you already use",
@@ -30,6 +31,7 @@ export const farcastContent: LandingContent = {
       { name: "Claude Code", icon: "/logos/claude-icon.svg" },
       { name: "Codex", icon: "/logos/codex-icon-light.svg", darkIcon: "/logos/codex-icon-dark.svg" },
       { name: "Antigravity", icon: "/logos/antigravity-icon.svg" },
+      { name: "Modal", icon: "/logos/modal.svg" },
       { name: "Cloudflare", icon: "/logos/cloudflare.svg" },
       { name: "GitHub", icon: "/logos/github-icon-light.svg", darkIcon: "/logos/github-icon-dark.svg" },
       { name: "MCP", icon: "/logos/mcp-icon-light.svg", darkIcon: "/logos/mcp-icon-dark.svg" },
@@ -38,10 +40,10 @@ export const farcastContent: LandingContent = {
   bento: {
     title: "What leaves your machine?",
     description:
-      "Farcast runs the official Claude Code, Codex and Antigravity CLIs locally. Each provider runs your task in its own cloud and sends back Git commits.",
+      "Each provider runs your task in its own cloud. By default, results come back on separate GitHub branches. Your logins stay on your machine.",
     guardrails: {
       title: "One temporary repo per agent",
-      body: "By default, Farcast gives each agent a copy of your code in Cloudflare Artifacts. The agent gets an expiring write token scoped to that repo. Your GitHub login stays local.",
+      body: "Choose --handoff artifacts to give each agent a temporary Cloudflare repository. The agent gets an expiring write token scoped to that repo. Your GitHub login stays local.",
     },
     review: {
       title: "Send a follow-up to any attempt",
