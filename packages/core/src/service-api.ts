@@ -30,6 +30,7 @@ import type {
  * by both the `farcast` CLI and the `farcast-mcp` stdio MCP server.
  */
 export interface FarcastServiceApi {
+  exec?(options: import("./compute.ts").ExecOptions, log?: (line: string) => void): Promise<import("./compute.ts").ExecResult>;
   start(options: StartOptions): Promise<RunWithAttempts>;
   list(options?: ListOptions): Promise<RunWithAttempts[]>;
   getRunDetails(runId: string): Promise<RunWithDetails>;

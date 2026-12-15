@@ -43,7 +43,7 @@ const html = `<!doctype html>
 </style>
 <div class="dish"></div>
 <div class="brand"><img src="${svg("public/favicon.svg")}" alt="">Farcast</div>
-<h1>Send tasks.<br><span>Keep logins.</span></h1>
+<h1>You already paid<br>for the cloud.<br><span>Use it.</span></h1>
 <div class="agents">${agents.map(([name, src]) => `<div class="agent"><img src="${src}" alt="">${name}</div>`).join("")}</div>`
 
 const browser = await chromium.launch({ channel: "chrome" })

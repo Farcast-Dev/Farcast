@@ -21,6 +21,7 @@ import {
   formatCompareResult,
   formatDoctorResult,
   formatError,
+  formatExecResult,
   formatFollowupResult,
   formatGcResult,
   formatJson,
@@ -232,6 +233,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<ExitCode> {
     parsedCommand = parsed;
     commandStartedAtMs = clock();
     let runId = extractInitialRunId(parsed);
+    let exitCode: ExitCode = EXIT_CODE.OK;
     let summaryMessage: string | null = null;
 
     switch (parsed.command) {
@@ -328,6 +330,15 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<ExitCode> {
         break;
       }
 
+      case "exec": {
+        if (!deps.service.exec) throw new FarcastError("UNAVAILABLE", "Remote execution unavailable");
+        const result = await deps.service.exec(parsed.options, writeErr);
+        const failed = result.steps.some(step => step.exitCode !== 0);
+        if (failed) exitCode = EXIT_CODE.FAILED;
+        summaryMessage = result.dryRun ? "Modal dry run" : `Modal ran ${result.steps.length} steps`;
+        writeOut(redactSecrets(parsed.json ? formatJson(result) : formatExecResult(result)));
+        break;
+      }
       case "doctor": {
         const result = await deps.service.doctor();
         summaryMessage = result.ok ? "Doctor checks passed" : "Doctor found issues";
@@ -351,13 +362,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<ExitCode> {
         parsed.command,
         parsed.options as Record<string, unknown>
       ),
-      status: "ok",
-      exitCode: EXIT_CODE.OK,
+      status: exitCode ? "error" : "ok",
+      exitCode,
       durationMs: Math.max(0, clock() - commandStartedAtMs),
       message: summaryMessage,
     });
 
-    return EXIT_CODE.OK;
+    return exitCode;
   } catch (err: unknown) {
     const formatted = formatError(err, jsonMode);
     if (parsedCommand) {

@@ -8,11 +8,11 @@
 
 # Farcast
 
-**Run three coding agents without handing over your login.** Your Claude, Codex and Antigravity sign-ins stay where you made them; each agent gets only an expiring token for a throwaway repo.
+**Run coding agents in parallel and check their work before you ship.** Farcast gives you a local CLI (`farcast`), an MCP server (`farcast-mcp`) and a live monitor (`farcast ui`) for Claude Code, Codex Cloud and Antigravity Remote Agents.
 
-**Farcast** is a local CLI (`farcast`) and stdio MCP server (`farcast-mcp`) for orchestrating coding agents — **Claude Code** (`claude`, cloud sessions you start), **OpenAI Codex Cloud** (`codex`), and **Antigravity Remote Agents** (`agy`) — through an isolated **Cloudflare Artifacts** Git handoff layer.
+Each agent returns its commits through a GitHub branch by default or a temporary Cloudflare Artifacts repository with `--handoff artifacts`. Pull the results into separate worktrees, compare diffs and open a pull request for your pick.
 
-Launch a task on one agent or fan out across all three in parallel (`--agent all`), pull completed commits into safe local worktrees, compare diffs side by side, ship the winning attempt as a GitHub pull request, and tear down every ephemeral repo and token when done.
+<img src="site/public/logos/modal.svg" width="20" height="20" alt="Modal" align="absmiddle"> **[Build checks with Modal](#remote-builds-with-modal)** · Run builds, tests, type checks and lint in a disposable sandbox with `farcast exec`. Start from your own working tree or an agent’s pulled changes. Your Modal login stays local.
 
 ### Agent support at a glance
 
@@ -178,6 +178,54 @@ cp dist/farcast dist/farcast-mcp ~/.local/bin/
 ```
 
 ---
+
+## Remote builds with Modal
+
+**Can remote Claude use Modal?** You can check Claude’s commits on Modal from your machine. Claude runs in Anthropic’s cloud and cannot invoke your local `farcast exec` or access your Modal login. Checks are manual. A local Claude Code session with shell access can run the CLI for you.
+
+After Claude pushes a result, run these commands locally. Replace the example run ID and use the path from the **WORKTREE** column.
+
+```sh
+farcast pull abc123 --agent claude
+worktree="/path/from/WORKTREE"
+farcast exec --repo "$worktree" --dry-run
+# After reviewing the file list, run the project's checks.
+farcast exec --repo "$worktree" -- "bun install --frozen-lockfile" "bun run build" "bun test"
+```
+
+If a check fails, send Claude a sanitized summary with `farcast followup`. Pull the new commit and rerun the checks. The same workflow works for Codex and Antigravity.
+
+### Setup and standalone checks
+
+`farcast exec` runs commands in one disposable Linux VM using your own [Modal account](https://modal.com/pricing). It works independently of cloud agents, GitHub and Cloudflare. You need local Git and tar. Sign in once with the official `modal setup` command or configure the SDK locally with `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`. The compiled CLI includes the JS SDK. `farcast doctor` checks local credential availability offline.
+
+```sh
+farcast exec --dry-run
+farcast exec -- "bun install --frozen-lockfile" "bun test"
+farcast exec --repo . --workdir apps/web -- "pnpm build"
+farcast exec --cpu 8 --memory 32GiB --timeout 600 --json -- "uv sync --frozen" "uv run pytest"
+```
+
+**Review the dry run before uploading private code.** Farcast sends the current directory (or `--repo`) with tracked changes and non-ignored untracked files. It excludes symlinks, hard links and common sensitive paths including `.env*`, key files and credential directories. Filename filters cannot detect embedded secrets or customer data. Only use approved repositories. Never put credentials in commands. Farcast does not forward the host environment, Git metadata or Modal credentials.
+
+Farcast detects Bun, Node (npm, pnpm or Yarn), and Python with uv. Bun uses Node slim with Bun installed during image preparation. Use `--image` for a trusted Debian-based image with your toolchain preinstalled. Image preparation uses the network. Sandbox outbound TLS is restricted to detected package registries plus any exact hosts supplied with repeated `--allow HOST` flags. Commands share files but run in separate shells. Files disappear when the sandbox terminates.
+
+Defaults are 4–16 vCPUs, 16–32 GiB and 900 seconds. CPU and memory flags set fixed allocations. Larger reservations can increase charges. Optional defaults in `~/.farcast/config.json` look like this.
+
+```json
+{
+  "compute": {
+    "provider": "modal",
+    "cpu": { "min": 4, "max": 16 },
+    "memoryGiB": { "min": 16, "max": 32 },
+    "network": "registry-only",
+    "timeoutSeconds": 900,
+    "keepGoing": false
+  }
+}
+```
+
+Execution stops at the first failure unless you pass `--keep-going`. Logs stream to stderr. With `--json`, stdout contains `plan`, `dryRun` and ordered `steps` with each remote `exitCode` and `durationMs`. CLI exit codes are 0 for success, 1 for failed steps, 2 for usage errors and 4 for Modal availability errors. No local fallback runs your commands. Override the default image builder with `MODAL_IMAGE_BUILDER_VERSION` if needed.
 
 ## One-Time Setup
 
@@ -355,6 +403,7 @@ farcast doctor --json
 | `status` | `farcast status [<run>] [--changed] [--stale-timeout <sec>]` | Check one run or all active runs. The handoff branch is checked first; a pushed result marks the attempt `done` without asking the agent CLI (`--changed` filters to state transitions) |
 | `followup` | `farcast followup <run> "<message>" [--agent <claude\|codex\|agy>]` | Send a follow-up prompt to an active attempt (or all attempts in a run). Messages may not start with `-`. The attempt is done again only when the agent pushes a newer commit. |
 | `stop` | `farcast stop <run> [--agent <claude\|codex\|agy>]` | Stop a running attempt or all attempts in a run |
+| `exec` | `farcast exec [--repo DIR] [--dry-run] -- "command" ...` | Run [build checks on Modal](#remote-builds-with-modal) from a local checkout (CLI only) |
 | `pull` | `farcast pull <run> [--agent <claude\|codex\|agy>]` | Fetch completed commit(s) into isolated local detached Git worktree(s) |
 | `wait` | `farcast wait <run> [--timeout <sec>] [--interval <sec>] [--agent <claude\|codex\|agy>]` | Block until the run's attempt(s) reach a terminal state. Watches only for the pushed result (one `git ls-remote`), every 15s backing off to every 2 min (`--interval` fixes the rate); asks agent CLIs at most every 10 min, and never once the result is pushed |
 | `compare` | `farcast compare <run>` | Show a side-by-side diff summary (files changed, insertions, deletions) across attempts |

@@ -1,0 +1,8 @@
+{
+  "name": "@farcast/modal",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": { "modal": "0.12.0" }
+}

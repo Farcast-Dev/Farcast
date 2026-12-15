@@ -13,6 +13,7 @@ import {
   type HandoffProvider,
 } from "./artifacts.ts";
 import { CfCliArtifactsClient } from "./artifacts-cf-cli.ts";
+import { executeCompute, type ComputeProvider, type ExecOptions } from "./compute.ts";
 import { ensureFarcastDirs, loadConfig, type FarcastConfig } from "./config.ts";
 import { FarcastDb } from "./db.ts";
 import { BunCommandRunner, type CommandRunner } from "./exec.ts";
@@ -78,6 +79,7 @@ const WAIT_MAX_INTERVAL_MS = 120_000;
 const WAIT_AGENT_CHECK_INTERVAL_MS = 600_000;
 
 export interface FarcastServiceDependencies {
+  compute?: ComputeProvider;
   config?: Partial<FarcastConfig>;
   db?: FarcastDb;
   runner?: CommandRunner;
@@ -183,6 +185,7 @@ function staleWorktreeMessage(attempt: AttemptRecord): string {
 export class FarcastService implements FarcastServiceApi {
   readonly config: FarcastConfig;
   readonly db: FarcastDb;
+  private readonly compute?: ComputeProvider;
   private readonly runner: CommandRunner;
   private readonly secretStore: SecretStore;
   private readonly adapters: Record<AgentName, AgentAdapter>;
@@ -198,6 +201,7 @@ export class FarcastService implements FarcastServiceApi {
   constructor(deps: FarcastServiceDependencies = {}) {
     this.config = loadConfig(deps.config);
     ensureFarcastDirs(this.config);
+    this.compute = deps.compute;
     this.runner = deps.runner ?? new BunCommandRunner();
     this.secretStore = deps.secretStore ?? new SystemKeyringStore(this.runner);
     this.db = deps.db ?? new FarcastDb(this.config.dbPath);
@@ -1295,6 +1299,10 @@ export class FarcastService implements FarcastServiceApi {
     return { run, attempts };
   }
 
+  exec(options: ExecOptions, log?: (line: string) => void) {
+    return executeCompute(options, this.config.compute ?? {}, this.runner, this.compute, log);
+  }
+
   async doctor(): Promise<DoctorResult> {
     const checks: DoctorCheckItem[] = [];
 
@@ -1425,6 +1433,12 @@ export class FarcastService implements FarcastServiceApi {
         detail: "skipped (not configured; only needed for --handoff artifacts)",
         required: false,
       });
+    }
+
+    if (this.compute) {
+      const ok = this.compute.configured();
+      checks.push({ name: "modal", required: false, ok,
+        detail: ok ? "Local credentials configured (offline check)" : "Optional. Run modal setup to use farcast exec" });
     }
 
     // 6. Agent adapters

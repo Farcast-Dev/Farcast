@@ -48,6 +48,7 @@ export const COMMAND_NAMES = [
   "ship",
   "clean",
   "logs",
+  "exec",
   "doctor",
   "gc",
   "ui",
@@ -74,6 +75,7 @@ export type ParsedCommand =
   | { kind: "command"; command: "ship"; options: ShipOptions; json: boolean }
   | { kind: "command"; command: "clean"; options: CleanOptions; json: boolean }
   | { kind: "command"; command: "logs"; options: LogsOptions; json: boolean }
+  | { kind: "command"; command: "exec"; options: import("../../core/src/compute.ts").ExecOptions; json: boolean }
   | { kind: "command"; command: "doctor"; options: Record<string, never>; json: boolean }
   | { kind: "command"; command: "gc"; options: GcOptions; json: boolean }
   | { kind: "command"; command: "ui"; options: UiOptions; json: boolean };
@@ -133,6 +135,12 @@ Commands:
   logs       Show attempt events and recent captured output
              farcast logs <run> [--agent <claude|codex|agy>] [--limit <n>]
 
+  exec       Run shell commands in a disposable Modal sandbox (modal setup)
+             farcast exec [--repo DIR] [--workdir DIR] [--dry-run] [--keep-going]
+               [--image IMAGE] [--allow HOST]... [--cpu VCPU] [--memory GiB]
+               [--timeout SECONDS] [--json] -- "command" ["command"...]
+             Uploads eligible working files, including untracked files. Review --dry-run first.
+
   doctor     Verify local environment, Cloudflare Artifacts, GitHub, and agent CLIs
              farcast doctor
 
@@ -173,6 +181,7 @@ export function hasJsonFlag(argv: readonly string[]): boolean {
 }
 
 interface FlagSpec {
+  collect?: string[];
   type: "string" | "boolean";
 }
 
@@ -243,6 +252,7 @@ function parseTokens(argv: readonly string[], flagSpecs: Record<string, FlagSpec
           }
           value = argv[++i]!;
         }
+        spec.collect?.push(value);
         flags.set(flagName, value);
       }
       continue;
@@ -734,6 +744,31 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
       return { kind: "command", command, options, json: finalJson };
     }
 
+    case "exec": {
+      const split = rest.indexOf("--");
+      const allow: string[] = [];
+      const string = { type: "string" } as const;
+      const parsed = parseTokens(split < 0 ? rest : rest.slice(0, split), {
+        "--repo": string, "--workdir": string, "--image": string,
+        "--cpu": string, "--memory": string, "--timeout": string,
+        "--allow": { ...string, collect: allow },
+        "--dry-run": { type: "boolean" }, "--keep-going": { type: "boolean" },
+      });
+      const { flags } = parsed;
+      if ([...flags.values(), ...allow].some(v => typeof v === "string" && (!v.trim() || v.startsWith("--"))))
+        usageError("Missing exec option value");
+      const value = (name: string) => getStringFlag(flags, name);
+      const number = (name: string) => flags.has(name) ? Number(value(name)) : undefined;
+      const commands = split < 0 ? [] : rest.slice(split + 1);
+      if (parsed.positionals.length || (!commands.length && !flags.has("--dry-run")))
+        usageError("Use farcast exec [options] -- \"command\"");
+      return { kind: "command", command, json: json || parsed.json, options: {
+        repo: value("--repo"), workdir: value("--workdir"), image: value("--image"),
+        cpu: number("--cpu"), memoryGiB: flags.has("--memory") ? Number(value("--memory")?.replace(/GiB$/i, "")) : undefined,
+        timeoutSeconds: number("--timeout"), allow, commands,
+        dryRun: flags.has("--dry-run"), keepGoing: flags.has("--keep-going") || undefined,
+      }};
+    }
     case "doctor": {
       const parsed = parseTokens(rest, {});
       const finalJson = json || parsed.json;
@@ -816,6 +851,7 @@ export function buildCliReproducer(
   command: string,
   args?: readonly string[] | Record<string, unknown>
 ): string {
+  if (command === "exec") return "farcast exec [commands omitted]";
   const parts: string[] = ["farcast", command];
 
   if (Array.isArray(args)) {
