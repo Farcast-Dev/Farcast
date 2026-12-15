@@ -9,7 +9,7 @@ export const farcastMore: Pick<
   faq: {
     title: "Questions before you install",
     description: "Find out which accounts you need, where your code goes and how to bring changes back.",
-    docs: { label: "Read the setup guide", href: `${REPO_URL}#quick-install` },
+    docs: { label: "Read the setup guide", href: `${REPO_URL}/blob/main/setup.md` },
     categories: [
       {
         category: "Agents & logins",
@@ -95,7 +95,7 @@ export const farcastMore: Pick<
         links: [
           { label: "Install", href: `${REPO_URL}#quick-install` },
           { label: "CLI reference", href: `${REPO_URL}#cli-reference` },
-          { label: "Setup check", href: `${REPO_URL}#3-verify-your-setup-with-farcast-doctor` },
+          { label: "Setup check", href: `${REPO_URL}/blob/main/setup.md#4-verify-your-setup` },
         ],
       },
       {

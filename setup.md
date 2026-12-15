@@ -1,0 +1,396 @@
+# Set up Farcast
+
+Use GitHub to return commits, Codex Cloud for your first run and a Claude routine for automatic Claude launches. If you only use one agent, skip the other agent’s step.
+
+## 1. Install Farcast and connect GitHub
+
+You need Git 2.31+ and Linux (glibc) or macOS on x64 or arm64. Farcast releases are public, so you can install without signing in to GitHub. Run the installer for both `farcast` and `farcast-mcp`.
+
+```bash
+curl -fsSL https://github.com/Farcast-Dev/Farcast/releases/latest/download/install.sh | sh
+```
+
+The installer detects your OS and CPU, downloads the matching release archive, verifies its SHA-256 checksum against the release's `checksums.txt` (it warns and skips this if no checksum tool is installed), and installs both binaries into `~/.local/bin` (no `sudo`). If that directory isn't on your `PATH`, it prints the line to add for bash, zsh or fish.
+
+Prefer npm? With Node 18 or later, this installs the same two binaries:
+
+```bash
+npm install -g farcast
+```
+
+See [installation options](#installation-options) for pinned versions, custom paths and source builds.
+
+From a local clone of your GitHub repository, check that `origin` points to the repo you want to use. Sign in with the [GitHub CLI](https://cli.github.com/) and let Git use it over HTTPS. Opening pull requests requires `gh`. Reading results from private repos and deleting handoff branches need Git access to GitHub over HTTPS, which `gh auth setup-git` provides. Without that access, `farcast wait` on a private repo never sees the result.
+
+```sh
+farcast --version
+git remote get-url origin
+gh auth login
+gh auth setup-git
+```
+
+**GitHub is the default handoff.** Each agent pushes to a separate branch through its own GitHub connection. Give each provider access to the target repo and protect your default branch. Your local `gh` login only covers your own machine.
+
+### Agent Skill
+
+For best results, install the [Farcast skill](skills/farcast/SKILL.md) in your local coding agent. It explains how to launch and compare runs, check changes on Modal, and ask before opening a PR or cleaning up. If you only use the CLI yourself, skip this step.
+
+```bash
+npx skills add Farcast-Dev/Farcast --skill farcast
+```
+
+Or copy `skills/farcast/` into your agent's skills folder (e.g. `~/.claude/skills/farcast/`).
+
+## 2. Connect Codex Cloud
+
+Install the [Codex CLI](https://developers.openai.com/codex/cli/) and connect the repo to Codex on GitHub with push access. Farcast uses `codex exec --cloud` (verified with CLI 0.177.4).
+
+```sh
+codex login
+codex exec --help
+```
+
+Check that the help lists `--cloud`. If it doesn’t, update Codex and check which `codex` your shell runs. **Leave `--env` unset.** You can go straight to [verification](#4-verify-your-setup) for a Codex-only setup.
+
+## 3. Connect Claude through a routine
+
+Install [Claude Code](https://code.claude.com/docs/en/overview), run `claude auth login` and install the Claude GitHub App on the target repo. At [Claude Code on the web](https://claude.ai/code), choose or create a cloud environment.
+
+1. Create a [routine](https://claude.ai/code/routines) (Claude now also calls these cloud scheduled tasks) named `farcast`. Select the environment, a model and only the repos you want Claude to work on. Remove unused connectors.
+2. Paste these instructions into the routine.
+
+   > Carry out the Farcast task in the routine-fire-payload block exactly as written, including its FARCAST HANDOFF CONTRACT. Work only in the repository it names.
+
+3. Select [API as the trigger](https://code.claude.com/docs/en/routines#add-an-api-trigger) and create the routine. Copy the token while it’s visible. The routine ID is the `trig_...` part of the URL.
+4. Set the routine ID directly in your terminal. Replace `trig_REPLACE_ME` with the ID from the URL. Keep the trigger token separate.
+
+   ```sh
+   export FARCAST_CLAUDE_ROUTINE='trig_REPLACE_ME'
+   ```
+
+   This applies to Farcast commands launched from this shell. To keep it across sessions, add the line to `~/.bashrc` or `~/.zshrc`. In fish, run `set -Ux FARCAST_CLAUDE_ROUTINE trig_REPLACE_ME` once.
+
+   For apps that start outside your shell, such as an MCP host, you can instead save the ID in `~/.farcast/config.json`. Create the directory if needed and merge this field into any existing configuration. The environment variable takes precedence.
+
+   ```json
+   { "claudeRoutineId": "trig_REPLACE_ME" }
+   ```
+
+Store the **routine trigger token** in your OS keyring. Run the command for your system and paste the token at the prompt.
+
+```sh
+# Linux with Secret Service and secret-tool
+secret-tool store --label="Farcast Claude routine" service farcast account claude_routine_token
+```
+
+```sh
+# macOS Keychain
+security add-generic-password -U -s farcast -a claude_routine_token -w
+```
+
+The trigger token can start only this routine. Keep it out of the configuration file. If you use a secret manager, supply `FARCAST_CLAUDE_ROUTINE_TOKEN` to the Farcast process.
+
+## 4. Verify your setup
+
+```sh
+farcast doctor
+```
+
+Check Git and the agents you configured. For automatic Claude launches, look for `claude-routine`. If it’s missing, check the routine ID. If it reports a missing token, check the keyring or the environment of the process running Farcast. You can skip Cloudflare, Modal and Antigravity checks for this workflow.
+
+Try one small task from your clone. Replace `owner/repo` with the GitHub repository and add `--base <branch>` if your base differs from `main`. This starts a real cloud task and asks the agent to push a commit to a handoff branch.
+
+```sh
+farcast start --agent codex --repo owner/repo "Fix one typo in the README"
+```
+
+To test Claude, use `--agent claude` instead. A working routine returns a running attempt with a session link. If it stays queued with a command to paste, check the [manual launch instructions](#manual-claude-launch).
+
+Use the run ID printed by `start` in place of `abc123`. When the agent pushes, `wait` reports completion and `pull` prints the local worktree path.
+
+```sh
+farcast wait abc123
+farcast pull abc123
+farcast compare abc123
+```
+
+[Back to the CLI reference](README.md#cli-reference)
+
+## Optional setup
+
+[Modal](#modal) · [Antigravity (experimental)](#experimental-antigravity) · [Installation options](#installation-options) · [Configuration](#configuration) · [MCP clients](#mcp-clients) · [Cloudflare Artifacts](#cloudflare-artifacts)
+
+### Modal
+
+`farcast exec` runs commands in one disposable Linux VM using your own [Modal account](https://modal.com/pricing). It works independently of cloud agents, GitHub and Cloudflare. You need local Git and tar. Install the Modal CLI (`pip install modal`) and sign in once with `modal setup`, or configure the SDK locally with `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`. The compiled CLI includes the JS SDK. `farcast doctor` checks local credential availability offline.
+
+**`farcast exec` needs v0.2.0 or later.** If it reports an unknown command, update Farcast.
+
+```sh
+farcast exec --dry-run
+farcast exec -- "bun install --frozen-lockfile" "bun test"
+farcast exec --repo . --workdir apps/web -- "pnpm install --frozen-lockfile" "pnpm build"
+farcast exec --cpu 8 --memory 32GiB --timeout 600 --json -- "uv sync --frozen" "uv run pytest"
+```
+
+**Review the dry run before uploading private code.** Farcast sends the current directory (or `--repo`) with tracked changes and non-ignored untracked files. It excludes symlinks, hard links and common sensitive paths including `.env*`, key files and credential directories. Filename filters cannot detect embedded secrets or customer data. Only use approved repositories. Never put credentials in commands. Farcast does not forward the host environment, Git metadata or Modal credentials.
+
+Farcast detects Bun, Node (npm, pnpm or Yarn), and Python with uv. Bun uses Node slim with Bun installed during image preparation. Use `--image` for a trusted Debian-based image with your toolchain preinstalled. Image preparation uses the network. Sandbox outbound TLS is restricted to detected package registries plus any exact hosts supplied with repeated `--allow HOST` flags. Commands share files but run in separate shells. Files disappear when the sandbox terminates.
+
+Defaults are 4–16 vCPUs, 16–32 GiB and 900 seconds. CPU and memory flags set fixed allocations. Larger reservations can increase charges. Optional defaults in `~/.farcast/config.json` look like this.
+
+```json
+{
+  "compute": {
+    "provider": "modal",
+    "cpu": { "min": 4, "max": 16 },
+    "memoryGiB": { "min": 16, "max": 32 },
+    "network": "registry-only",
+    "timeoutSeconds": 900,
+    "keepGoing": false
+  }
+}
+```
+
+See [remote builds](README.md#remote-builds-with-modal) for checking a pulled worktree.
+
+### Experimental Antigravity
+
+Antigravity Remote Agents (`agy`) support is **experimental**. Runs can be slow. To cancel a remote conversation, stop it in the Antigravity app.
+
+- Install `agy` and `tmux` 3.0+. Grant the remote project GitHub push access for the default handoff.
+- Sign in once with `agy` (a personal Google account on Google AI Pro or Ultra; Remote Agents is not offered on Workspace accounts). Remote conversations run in Google's cloud, not in your local folder: attach the repo to the remote project (`/projects` in `agy --remote-agent`, or on antigravity.google.com) and pick it with `--project` / `FARCAST_AGY_PROJECT`.
+- agy has no headless mode for remote agents, so Farcast runs its interactive CLI in a detached `tmux` session and never types into it. `farcast status` reports folder-trust prompts. To answer those or check for any other question, run `tmux attach -t farcast-agy-<attempt>`.
+- Limits: remote conversations have no web link of their own, so Farcast shows the conversation ID (resume it with `agy --remote-agent -r <id>`) instead of a link; `stop` ends only the local CLI, because agy has no command to cancel a remote conversation.
+- **Use the default GitHub handoff.** With `--handoff artifacts`, Farcast never puts the write token in the `agy` prompt and expects an `ARTIFACTS_TOKEN` network secret in your `agy` project instead. Artifacts tokens cover a single repo and Farcast creates a new repo for each attempt, so a secret saved in advance cannot authorize the push.
+
+### Manual Claude launch
+
+Without a routine, set the default cloud environment with `/remote-env` in Claude Code. This setting applies to all CLI cloud sessions. Paste the command printed by `farcast start` into your own terminal from the matching clone. Farcast watches the handoff branch for completion. For a session link and follow-ups, run `farcast attach <run> <session-id-or-url>` before the result arrives. It works only while the attempt is `queued`. With Artifacts, start before the write token expires (two hours by default).
+
+### Codex environment override
+
+To use a saved environment for a single run, pass `--env <full-environment-id>`. For a persistent override, see [configuration](#configuration).
+
+### Installation options
+
+Options (flags after `sh -s --`, or environment variables):
+
+```bash
+# Pin a version (v0.2.0 or 0.2.0; default: latest)
+curl -fsSL https://github.com/Farcast-Dev/Farcast/releases/latest/download/install.sh | sh -s -- --version v0.2.0
+
+# Install somewhere else
+curl -fsSL https://github.com/Farcast-Dev/Farcast/releases/latest/download/install.sh | sh -s -- --dir ~/bin
+
+# Same via environment variables
+curl -fsSL https://github.com/Farcast-Dev/Farcast/releases/latest/download/install.sh | FARCAST_VERSION=0.2.0 FARCAST_INSTALL_DIR=~/bin sh
+```
+
+| Flag | Environment variable | Default |
+| --- | --- | --- |
+| `--version <tag>` | `FARCAST_VERSION` | `latest` |
+| `--dir <path>` | `FARCAST_INSTALL_DIR` | `~/.local/bin` |
+| `--repo <owner/name>` | `FARCAST_REPO` | `Farcast-Dev/Farcast` |
+
+**Supported platforms:** Linux (glibc) and macOS, on x64 and arm64. On Apple Silicon the native arm64 build is installed even from a Rosetta shell. musl-based distros (e.g. Alpine) and native Windows aren't supported: use a glibc distro/container or WSL, or build [from source](#from-source).
+
+**Uninstall:**
+
+```bash
+rm ~/.local/bin/farcast ~/.local/bin/farcast-mcp
+
+# If you installed with npm
+npm uninstall -g farcast
+```
+
+### From Source
+
+Install [Bun](https://bun.sh) 1.3 (the version CI uses) first.
+
+```bash
+git clone https://github.com/Farcast-Dev/Farcast.git
+cd Farcast
+bun install --frozen-lockfile
+bun run build:ui
+
+# Run CLI from source
+bun run cli -- --help
+
+# Run stdio MCP server from source
+bun run mcp
+```
+
+### Standalone Single Binaries (`bun build --compile`)
+
+Compile self-contained native executables with no runtime Bun dependency:
+
+```bash
+bun run build
+```
+
+This produces:
+
+- `dist/farcast` — standalone CLI binary
+- `dist/farcast-mcp` — standalone stdio MCP server binary
+
+Optionally install them onto your `PATH`:
+
+```bash
+mkdir -p ~/.local/bin
+cp dist/farcast dist/farcast-mcp ~/.local/bin/
+```
+
+### Configuration
+
+Farcast reads optional defaults from `~/.farcast/config.json` (or `$FARCAST_HOME/config.json`):
+
+```json
+{
+  "cloudflareAccountId": "<optional-account-id>",
+  "cloudflareNamespace": "farcast",
+  "worktreesDir": "~/Hircentive/.farcast/worktrees",
+  "defaultStaleTimeoutSeconds": 7200,
+  "defaultWriteTokenTtlSeconds": 7200,
+  "defaultReadTokenTtlSeconds": 3600,
+  "agyTokenTtlSeconds": 86400,
+  "gcMaxAgeDays": 7,
+  "defaultAgyProject": "<optional-agy-project>",
+  "defaultAgyModel": "<optional-agy-model>",
+  "claudeRoutineId": "trig_<id>"
+}
+```
+
+> **Note:** Never put `CLOUDFLARE_API_TOKEN` inside `config.json`. Farcast only reads the API token from the OS keyring or environment.
+
+Supported environment overrides:
+
+| Environment Variable | Default | Purpose |
+| --- | --- | --- |
+| `FARCAST_HOME` | `~/.farcast` | Root directory for `config.json`, `farcast.db`, `logs/`, and `repos/` |
+| `FARCAST_WORKTREES_DIR` | `~/Hircentive/.farcast/worktrees` | Directory where pulled attempt worktrees are checked out |
+| `CLOUDFLARE_ACCOUNT_ID` / `CF_ACCOUNT_ID` | — | Cloudflare account ID. `CF_ACCOUNT_ID` is used only when `config.json` has no account ID |
+| `CLOUDFLARE_API_TOKEN` / `CF_API_TOKEN` | — | Cloudflare API token (prefer OS keyring) |
+| `CLOUDFLARE_ARTIFACTS_NAMESPACE` | `farcast` | Cloudflare Artifacts namespace |
+| `CLOUDFLARE_API_BASE_URL` | `https://api.cloudflare.com/client/v4` | Custom Cloudflare API base URL |
+| `FARCAST_CODEX_ENV` | — | Optional saved Codex Cloud environment ID (config key `defaultCodexEnv`). Override it for one run with `--env`. |
+| `FARCAST_CF_PROFILE` | — | Named `cf auth` profile for the `cf` CLI login fallback |
+| `FARCAST_CF_CLI_BIN` | `cf` | Path to the `cf` binary |
+| `FARCAST_CF_CLI` | on | Set to `0` to disable the `cf` CLI login fallback |
+| `FARCAST_AGY_PROJECT` | — | Default Antigravity project (`--project`) |
+| `FARCAST_AGY_MODEL` | — | Default agy model (`--agy-model`), an ID from `agy models` such as `gemini-4-neon-low`. The effort level is part of the ID; Farcast does not pass agy’s separate `--effort` flag. Unset uses agy's own default |
+| `FARCAST_CLAUDE_ROUTINE` | — | Claude Code scheduled task (`trig_...`) with an API trigger; Farcast fires it to start Claude attempts automatically |
+| `FARCAST_CLAUDE_ROUTINE_TOKEN` | — | That task's API trigger token (prefer the OS keyring account `claude_routine_token`) |
+
+### MCP clients
+
+Use the absolute path printed by `command -v farcast-mcp` in place of the example binary path.
+
+#### T3 Code
+
+Add `farcast` to your T3 Code MCP servers configuration:
+
+```json
+{
+  "mcpServers": {
+    "farcast": {
+      "command": "/path/to/Farcast/dist/farcast-mcp",
+      "args": [],
+      "env": {
+        "FARCAST_HOME": "~/.farcast"
+      }
+    }
+  }
+}
+```
+
+##### T3 Scheduled Task (Background Status Watcher)
+
+Set up a recurring T3 scheduled task every **20 minutes** to monitor in-flight cloud agents and notify you only when attempts change state. The first `--changed` call also reports every attempt not reported before:
+
+- **Schedule:** Every 20 minutes (`*/20 * * * *`)
+- **Prompt / Command:** Run `farcast status --changed` (or call `farcast_status` with `{ "changed": true }`) and summarize any attempts that transitioned to `done`, `failed`, or `stale`, including run IDs and next suggested actions (`farcast pull` / `farcast compare`).
+
+#### Claude Code
+
+```bash
+# Using the compiled binary on PATH:
+claude mcp add farcast -- farcast-mcp
+
+# Or through npm, without a global install:
+claude mcp add farcast -- npx -y -p farcast farcast-mcp
+
+# Or pointing directly to the built binary:
+claude mcp add farcast -- /path/to/Farcast/dist/farcast-mcp
+```
+
+#### Codex CLI
+
+Add to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.farcast]
+command = "/path/to/Farcast/dist/farcast-mcp"
+args = []
+```
+
+#### Antigravity (`agy`)
+
+Add to your Antigravity MCP server configuration:
+
+```json
+{
+  "mcpServers": {
+    "farcast": {
+      "command": "/path/to/Farcast/dist/farcast-mcp",
+      "args": []
+    }
+  }
+}
+```
+
+### Cloudflare Artifacts
+
+Choose `--handoff artifacts` for a temporary repository per attempt. Allow `*.artifacts.cloudflare.net` in the cloud sandbox. For Claude, configure this domain in the routine’s cloud environment.
+
+| | `--handoff github` (default) | `--handoff artifacts` |
+| --- | --- | --- |
+| Setup | Your agents' GitHub connections, plus local Git access for private repos | Cloudflare account + `cf auth login` or API token |
+| Where the agent pushes | `farcast/<attempt-id>` (Claude: `claude/farcast-<attempt-id>`) on your GitHub repo | `result` on a throwaway Artifacts repo |
+| What the agent can write to | Whatever its vendor's GitHub connection allows on your repo | Farcast’s expiring token covers only its own Artifacts repo. Any GitHub access you gave the vendor is unchanged |
+| Repo size | GitHub’s limits | Artifacts’ [repo and push limits](https://developers.cloudflare.com/artifacts/platform/limits/) |
+
+For private repos, Farcast fetches the base branch from GitHub with your Git credentials and pushes it to Artifacts. Push local commits first. Public repos can be imported directly.
+
+#### Easiest: use your `cf` CLI login (no API token)
+
+If the [Cloudflare CLI](https://developers.cloudflare.com/artifacts/api/cli-commands/) (`cf`) is installed and signed in, Farcast uses it automatically whenever no `CLOUDFLARE_API_TOKEN` is stored:
+
+```bash
+cf auth login
+farcast doctor   # cloudflare=cf CLI login
+```
+
+Optional overrides: `FARCAST_CF_PROFILE` (a named `cf auth` profile), `FARCAST_CF_CLI_BIN` (path to `cf`), `FARCAST_CF_CLI=0` (turn the fallback off). A stored API token always takes precedence.
+
+#### API token alternative
+
+Create a Cloudflare API token with Artifacts Read and Edit permissions and obtain your Cloudflare account ID.
+
+Farcast automatically reads secrets from your system keyring under service name `farcast` (accounts `cloudflare_api_token` and `cloudflare_account_id`), with environment variables taking precedence if set:
+
+- **macOS Keychain:**
+  ```bash
+  security add-generic-password -U -s farcast -a cloudflare_account_id -w "<YOUR_ACCOUNT_ID>"
+  security add-generic-password -U -s farcast -a cloudflare_api_token -w "<YOUR_API_TOKEN>"
+  ```
+- **Linux Secret Service (`libsecret-tools` / `secret-tool`):**
+  ```bash
+  printf '%s' "<YOUR_ACCOUNT_ID>" | secret-tool store --label="farcast:cloudflare_account_id" service farcast account cloudflare_account_id
+  printf '%s' "<YOUR_API_TOKEN>" | secret-tool store --label="farcast:cloudflare_api_token" service farcast account cloudflare_api_token
+  ```
+- **Environment variables (fallback / CI / headless VMs):**
+  ```bash
+  export CLOUDFLARE_ACCOUNT_ID="<YOUR_ACCOUNT_ID>"   # or CF_ACCOUNT_ID
+  export CLOUDFLARE_API_TOKEN="<YOUR_API_TOKEN>"     # or CF_API_TOKEN
+  ```

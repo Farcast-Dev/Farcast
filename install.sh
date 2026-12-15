@@ -137,7 +137,7 @@ if [ "$os" = linux ]; then
   if [ "$is_musl" = 1 ]; then
     die "musl libc detected (e.g. Alpine Linux). Farcast release binaries are built for glibc.
        Options: use a glibc-based distro or container (e.g. debian:bookworm-slim),
-       or build from source with Bun: https://github.com/$repo#from-source"
+       or build from source with Bun: https://github.com/$repo/blob/main/setup.md#from-source"
   fi
   if [ "$arch" = x64 ] && [ -r /proc/cpuinfo ]; then
     avx2=0
