@@ -17,8 +17,8 @@ concurrency:
 permissions:
   contents: read
 
-# Third-party actions are pinned to commit SHAs, and only the publish job, which runs
-# no project or dependency code, gets a token that can write releases.
+# Third-party actions are pinned to commit SHAs, and only the publish jobs, which run
+# no project or dependency code, get tokens that can write releases or publish to npm.
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -90,6 +90,24 @@ jobs:
           (cd release && sha256sum farcast-*.tar.gz install.sh > checksums.txt)
           cat release/checksums.txt
 
+      - name: Package npm tarballs
+        run: bun npm/build.ts build npm-packages
+
+      - name: Smoke test npm install
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d)
+          npm install --prefix "$dir" --no-save --omit=optional --ignore-scripts \
+            npm-packages/farcast-[0-9]*.tgz npm-packages/farcast-linux-x64-*.tgz
+          test "$("$dir/node_modules/.bin/farcast" --version)" = "farcast ${TAG#v}"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: npm
+          path: npm-packages/*.tgz
+          if-no-files-found: error
+          retention-days: 7
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release
@@ -121,3 +139,44 @@ jobs:
           else
             gh release create "$TAG" release/* --title "$TAG" --generate-notes --verify-tag
           fi
+
+  # Uses npm trusted publishing, so there is no npm token to store. A package must exist
+  # before it can trust this workflow: publish the first version by hand, then set the
+  # NPM_PUBLISH repository variable to "true".
+  publish-npm:
+    if: vars.NPM_PUBLISH == 'true'
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      id-token: write
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: npm
+          path: npm-packages
+
+      - name: Publish platform packages, then farcast
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          case "$version" in *-*) dist_tag=next ;; *) dist_tag=latest ;; esac
+          publish() {
+            if npm view "$1@$version" version >/dev/null 2>&1; then
+              echo "$1@$version is already on npm, skipping"
+            else
+              npm publish "./npm-packages/$2-$version.tgz" --access public --tag "$dist_tag"
+            fi
+          }
+          for target in linux-x64 linux-arm64 darwin-x64 darwin-arm64; do
+            publish "@farcast/$target" "farcast-$target"
+          done
+          publish farcast farcast

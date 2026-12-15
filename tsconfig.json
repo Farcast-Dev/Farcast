@@ -20,6 +20,6 @@
     },
     "types": ["bun"]
   },
-  "include": ["packages/*/src/**/*.ts", "packages/*/src/**/*.tsx", "packages/*/tests/**/*.ts"],
+  "include": ["packages/*/src/**/*.ts", "packages/*/src/**/*.tsx", "packages/*/tests/**/*.ts", "npm/**/*.ts"],
   "exclude": ["node_modules", "dist", "packages/ui/dist"]
 }
