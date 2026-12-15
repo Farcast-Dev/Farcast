@@ -80,7 +80,7 @@ The most common defect in this repo is a change that works on one surface and dr
 - Never commit, push, tag, or create a PR unless the developer explicitly asks.
 - Use plain-language conventional commit titles: `feat(artifacts): support handoffs from private repositories`, `fix(cli): preserve exit code on json error`.
 - One request is one PR. Never commit plans, scratch files, `.env*`, tokens, or temporary artifacts.
-- Releases are cut only when asked by pushing a `v*` tag; `.github/workflows/release.yml` validates versions, cross-compiles `linux-{x64,arm64}` and `darwin-{x64,arm64}`, and attaches archives, `checksums.txt`, and `install.sh`.
+- Releases are cut only when asked by pushing a `v*` tag; `.github/workflows/release.yml` validates versions, cross-compiles `linux-{x64,arm64}` and `darwin-{x64,arm64}`, and attaches archives, `checksums.txt`, and `install.sh`. When the `NPM_PUBLISH` repository variable is `true`, it also publishes the npm packages through trusted publishing.
 
 ## Where code lives
 
@@ -89,6 +89,7 @@ The most common defect in this repo is a change that works on one surface and dr
 - `packages/cli/` (`@farcast/cli`) — `args.ts`, `commands.ts`, `format.ts`, `index.ts` (16 CLI commands + `--json` + exit codes).
 - `packages/mcp/` (`@farcast/mcp`) — `server.ts`, `index.ts` (stdio JSON-RPC server exposing 13 tools + 2 resources + exact CLI reproducers).
 - `packages/ui/` (`@farcast/ui`) — `server.ts` (Bun HTTP + SSE `/api/stream`), `types.ts`, `demo.ts`, React 19 + Base UI + Tailwind v4 + `coss/ui` components under `src/components/`.
+- `npm/` — `build.ts` generates the npm packages from release binaries (`farcast` plus one `@farcast/<os>-<arch>` per platform), and `launcher.cjs` is the dependency-free Node shim that runs the matching binary.
 - `.github/workflows/` — `ci.yml` (typecheck, test, build, binary smoke test) and `release.yml` (tag check, cross-compile, GitHub Release).
 - `install.sh` — POSIX release installer (SHA-256 verification, private-repo `gh`/token fallback).
 - `.agents/skills/` — curated project skills (`artifacts`, `bun`, `cli-creator`, `mcp-builder`, `security-review`, `tmux`, `using-git-worktrees`). Read the matching `SKILL.md` before deep work in that area.
