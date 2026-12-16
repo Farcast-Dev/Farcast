@@ -41,14 +41,26 @@ export function redactSecrets(input: string, extraSecrets: readonly (string | nu
   if (!input) return input;
   let output = input;
 
+  const candidates = new Set<string>();
   for (const secret of extraSecrets) {
     if (!secret || secret.length < 6) continue;
+    candidates.add(secret);
     // Strip ?expires=... variant as well so raw password half is also masked
     const baseSecret = secret.split("?expires=")[0] ?? secret;
-    output = output.split(secret).join("[REDACTED]");
     if (baseSecret && baseSecret !== secret && baseSecret.length >= 6) {
-      output = output.split(baseSecret).join("[REDACTED]");
+      candidates.add(baseSecret);
     }
+    // Also mask individual lines of multi-line secrets since logs are emitted line-by-line
+    if (/[\r\n]/.test(secret)) {
+      for (const line of secret.split(/\r\n|\n|\r/)) {
+        if (line.length >= 6) candidates.add(line);
+      }
+    }
+  }
+
+  // Replace longest secrets first so a shorter prefix cannot prevent redacting a longer secret
+  for (const secret of [...candidates].sort((a, b) => b.length - a.length)) {
+    output = output.split(secret).join("[REDACTED]");
   }
 
   for (const { pattern, replacement } of SECRET_PATTERNS) {

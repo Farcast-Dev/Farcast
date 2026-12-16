@@ -12,6 +12,7 @@ export interface ComputeConfig {
   timeoutSeconds?: number;
   keepGoing?: boolean;
   network?: "registry-only";
+  invalidReason?: string;
 }
 
 export interface ExecOptions {
@@ -23,6 +24,7 @@ export interface ExecOptions {
   timeoutSeconds?: number;
   keepGoing?: boolean;
   allow?: string[];
+  env?: Record<string, string>;
   dryRun?: boolean;
   commands: string[];
 }
@@ -39,6 +41,7 @@ export interface ComputeProvider {
     archive: string,
     commands: string[],
     log: (line: string) => void,
+    env?: Record<string, string>,
   ): Promise<StepResult[]>;
 }
 
@@ -48,6 +51,60 @@ function invalid(message: string): never {
 
 const sensitive =
   /^(?:\.env.*|.*\.env|\.dev\.vars.*|.*\.(?:pem|key|p12|pfx|jks|keystore|crt|secret|secrets|tfvars|tfstate.*|sqlite3?|db)|id_(?:rsa|ed25519|ecdsa|dsa).*|\.npmrc|\.yarnrc.*|\.pypirc|\.netrc|\.pgpass|\.?credentials.*|.*service[-_]?account.*\.json|\.?secrets?\..*|auth\.json|\.git-credentials|settings\.local\.json|oauth.*\.json|tokens?\.json|hosts\.yml|\.modal\.toml|\.git|\.ssh|\.aws|\.gnupg|\.config|\.kube|\.docker|\.claude|\.codex|\.farcast|\.gcloud|\.azure)$/i;
+
+const RESERVED_ENV_KEYS = new Set([
+  "PATH",
+  "HOME",
+  "SHELL",
+  "USER",
+  "NODE_OPTIONS",
+  "LD_PRELOAD",
+  "LD_LIBRARY_PATH",
+  "COREPACK_ENABLE_DOWNLOAD_PROMPT",
+  "CI",
+  "HUSKY",
+  "DO_NOT_TRACK",
+  "TURBO_TELEMETRY_DISABLED",
+  "NEXT_TELEMETRY_DISABLED",
+  "__PROTO__",
+  "CONSTRUCTOR",
+  "PROTOTYPE",
+]);
+
+const SENSITIVE_ENV_PREFIXES = [
+  "MODAL_",
+  "CLOUDFLARE_",
+  "FARCAST_",
+  "GITHUB_",
+  "GH_",
+  "CLAUDE_",
+  "ANTHROPIC_",
+  "OPENAI_",
+  "AWS_",
+  "GOOGLE_",
+];
+
+function parseEnv(raw: Record<string, string> | undefined): Record<string, string> {
+  const env: Record<string, string> = Object.create(null);
+  if (!raw) return env;
+  for (const [key, value] of Object.entries(raw)) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+      invalid("Invalid environment variable name");
+    }
+    const upper = key.toUpperCase();
+    if (RESERVED_ENV_KEYS.has(upper) || SENSITIVE_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix))) {
+      invalid(`Reserved or sensitive environment variable is not allowed: ${key}`);
+    }
+    if (value.includes("\0")) {
+      invalid(`Environment variable value contains NUL byte: ${key}`);
+    }
+    if (redactSecrets(value) !== value || redactSecrets(`${key}=${value}`) !== `${key}=${value}`) {
+      invalid(`Suspected credential in environment variable: ${key}`);
+    }
+    env[key] = value;
+  }
+  return env;
+}
 
 function range(value: ComputeConfig["cpu"], fixed: number | undefined, min: number, max: number) {
   const limits = fixed !== undefined ? { min: fixed, max: fixed } : (value ?? { min, max });
@@ -102,14 +159,37 @@ function makePlan(
   root: string,
   files: string[],
   excluded: string[],
+  envKeys: string[],
 ) {
+  if (config.invalidReason) invalid(config.invalidReason);
   if (
     (config.provider && config.provider !== "modal") ||
     (config.network && config.network !== "registry-only")
   )
     invalid("Only Modal with registry-only networking is supported");
   const workdir = opts.workdir ?? ".";
-  if (path.isAbsolute(workdir) || workdir.split("/").includes("..")) invalid("Use a repo-relative workdir");
+  const normalizedWorkdir = path.posix.normalize(workdir).replace(/\/+$/, "") || ".";
+  if (
+    !workdir ||
+    workdir.includes("\0") ||
+    workdir.includes("\\") ||
+    path.isAbsolute(workdir) ||
+    workdir.split("/").includes("..") ||
+    normalizedWorkdir === ".." ||
+    normalizedWorkdir.startsWith("../")
+  )
+    invalid("Use a repo-relative workdir");
+  const resolvedWorkdir = path.join(root, workdir);
+  if (!fs.statSync(resolvedWorkdir, { throwIfNoEntry: false })?.isDirectory())
+    invalid("Workdir does not exist or is not a directory");
+  const realWorkdir = fs.realpathSync(resolvedWorkdir);
+  if (realWorkdir !== root && !realWorkdir.startsWith(root + path.sep))
+    invalid("Use a repo-relative workdir");
+  if (normalizedWorkdir !== ".") {
+    const prefix = normalizedWorkdir + "/";
+    if (!files.some((f) => f.startsWith(prefix)))
+      invalid(`Workdir "${normalizedWorkdir}" has no eligible files to upload`);
+  }
   const timeoutSeconds = opts.timeoutSeconds ?? config.timeoutSeconds ?? 900;
   if (!Number.isSafeInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 86400)
     invalid("Timeout must be 1–86400 seconds");
@@ -124,7 +204,8 @@ function makePlan(
     files,
     excluded,
     domains,
-    workdir,
+    envKeys,
+    workdir: normalizedWorkdir,
     timeoutSeconds,
     image: opts.image ?? detected.image,
     setup: opts.image ? "" : detected.setup,
@@ -168,7 +249,9 @@ export async function executeCompute(
       excluded.push(name);
     } else files.push(name);
   }
-  const plan = makePlan(opts, config, root, files, excluded);
+  const env = parseEnv(opts.env);
+  const envValues = Object.values(env);
+  const plan = makePlan(opts, config, root, files, excluded, Object.keys(env));
   if (opts.dryRun) return { plan, dryRun: true, steps: [] };
   if (!provider?.configured())
     throw new FarcastError("UNAVAILABLE", "Configure Modal first with modal setup");
@@ -182,7 +265,25 @@ export async function executeCompute(
       env: { TAR_OPTIONS: undefined },
     });
     if (tar.exitCode) throw new FarcastError("INTERNAL_ERROR", "Source archive creation failed");
-    const steps = await provider.run(plan, archive, opts.commands, (line) => log(redactSecrets(line)));
+    let steps: StepResult[];
+    try {
+      steps = await provider.run(
+        plan,
+        archive,
+        opts.commands,
+        (line) => log(redactSecrets(line, envValues)),
+        env,
+      );
+    } catch (error) {
+      if (error instanceof FarcastError) {
+        const safeMessage = redactSecrets(error.message, envValues);
+        throw safeMessage === error.message ? error : new FarcastError(error.code, safeMessage);
+      }
+      throw new FarcastError(
+        "UNAVAILABLE",
+        redactSecrets(error instanceof Error ? error.message : String(error), envValues),
+      );
+    }
     return { plan, dryRun: false, steps };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

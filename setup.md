@@ -143,7 +143,7 @@ farcast exec --repo . --workdir apps/web -- "pnpm install --frozen-lockfile" "pn
 farcast exec --cpu 8 --memory 32GiB --timeout 600 --json -- "uv sync --frozen" "uv run pytest"
 ```
 
-**Review the dry run before uploading private code.** Farcast sends the current directory (or `--repo`) with tracked changes and non-ignored untracked files. It excludes symlinks, hard links and common sensitive paths including `.env*`, key files and credential directories. Filename filters cannot detect embedded secrets or customer data. Only use approved repositories. Never put credentials in commands. Farcast does not forward the host environment, Git metadata or Modal credentials.
+**Review the dry run before uploading private code.** Farcast sends the current directory (or `--repo`) with tracked changes and non-ignored untracked files. It excludes symlinks, hard links and common sensitive paths including `.env*`, key files and credential directories. Filename filters cannot detect embedded secrets or customer data. Only use approved repositories. Never put credentials in commands. Farcast does not forward the host environment, Git metadata or Modal credentials; pass dummy or non-secret build-time variables with repeated `--env KEY=VALUE` flags.
 
 Farcast detects Bun, Node (npm, pnpm or Yarn), and Python with uv. Bun uses Node slim with Bun installed during image preparation. Use `--image` for a trusted Debian-based image with your toolchain preinstalled. Image preparation uses the network. Sandbox outbound TLS is restricted to detected package registries plus any exact hosts supplied with repeated `--allow HOST` flags. Commands share files but run in separate shells. Files disappear when the sandbox terminates.
 

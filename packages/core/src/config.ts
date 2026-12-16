@@ -1,4 +1,5 @@
 import type { ComputeConfig } from "./compute.ts";
+import { FarcastError } from "./types.ts";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -82,6 +83,99 @@ function readOptionalString(value: unknown): string | undefined {
   return undefined;
 }
 
+function readComputeRange(value: unknown): { min: number; max: number } | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+  const obj = value as Record<string, unknown>;
+  if (
+    typeof obj.min === "number" &&
+    typeof obj.max === "number" &&
+    Number.isSafeInteger(obj.min) &&
+    Number.isSafeInteger(obj.max) &&
+    obj.min > 0 &&
+    obj.min <= obj.max
+  ) {
+    return { min: obj.min, max: obj.max };
+  }
+  return undefined;
+}
+
+const KNOWN_COMPUTE_CONFIG_KEYS = new Set([
+  "provider",
+  "network",
+  "timeoutSeconds",
+  "keepGoing",
+  "cpu",
+  "memoryGiB",
+]);
+
+export function readOptionalComputeConfig(value: unknown): ComputeConfig | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return { invalidReason: "Invalid compute config in config.json: expected an object" };
+  }
+  const obj = value as Record<string, unknown>;
+  for (const key of Object.keys(obj)) {
+    if (!KNOWN_COMPUTE_CONFIG_KEYS.has(key)) {
+      return { invalidReason: `Unknown compute config key in config.json: ${key}` };
+    }
+  }
+  const compute: ComputeConfig = {};
+  if (obj.provider !== undefined) {
+    if (obj.provider === "modal") {
+      compute.provider = "modal";
+    } else {
+      return { invalidReason: 'Invalid compute.provider in config.json: only "modal" is supported' };
+    }
+  }
+  if (obj.network !== undefined) {
+    if (obj.network === "registry-only") {
+      compute.network = "registry-only";
+    } else {
+      return { invalidReason: 'Invalid compute.network in config.json: only "registry-only" is supported' };
+    }
+  }
+  if (obj.timeoutSeconds !== undefined) {
+    if (
+      typeof obj.timeoutSeconds === "number" &&
+      Number.isSafeInteger(obj.timeoutSeconds) &&
+      obj.timeoutSeconds >= 1 &&
+      obj.timeoutSeconds <= 86400
+    ) {
+      compute.timeoutSeconds = obj.timeoutSeconds;
+    } else {
+      return { invalidReason: "Invalid compute.timeoutSeconds in config.json: must be an integer between 1 and 86400" };
+    }
+  }
+  if (obj.keepGoing !== undefined) {
+    if (typeof obj.keepGoing === "boolean") {
+      compute.keepGoing = obj.keepGoing;
+    } else {
+      return { invalidReason: "Invalid compute.keepGoing in config.json: must be a boolean" };
+    }
+  }
+  if (obj.cpu !== undefined) {
+    const cpu = readComputeRange(obj.cpu);
+    if (cpu) {
+      compute.cpu = cpu;
+    } else {
+      return { invalidReason: "Invalid compute.cpu in config.json: expected { min, max } positive integers with min <= max" };
+    }
+  }
+  if (obj.memoryGiB !== undefined) {
+    const memoryGiB = readComputeRange(obj.memoryGiB);
+    if (memoryGiB) {
+      compute.memoryGiB = memoryGiB;
+    } else {
+      return { invalidReason: "Invalid compute.memoryGiB in config.json: expected { min, max } positive integers with min <= max" };
+    }
+  }
+  return Object.keys(compute).length > 0 ? compute : undefined;
+}
+
 function readConfigFileSafe(configPath: string): StoredConfigFile {
   try {
     if (!fs.existsSync(configPath)) return {};
@@ -111,7 +205,7 @@ function readConfigFileSafe(configPath: string): StoredConfigFile {
       defaultCodexEnv: readOptionalString(obj.defaultCodexEnv),
       defaultAgyProject: readOptionalString(obj.defaultAgyProject),
       defaultAgyModel: readOptionalString(obj.defaultAgyModel),
-      compute: obj.compute as ComputeConfig | undefined,
+      compute: readOptionalComputeConfig(obj.compute),
       claudeRoutineId: readOptionalString(obj.claudeRoutineId),
     };
   } catch {
@@ -189,6 +283,8 @@ export function loadConfig(
     readOptionalString(env.FARCAST_CLAUDE_ROUTINE) ??
     fileConfig.claudeRoutineId;
 
+  const compute = overrides.compute ?? fileConfig.compute;
+
   return {
     farcastHome,
     dbPath,
@@ -221,7 +317,7 @@ export function loadConfig(
     ...(defaultCodexEnv ? { defaultCodexEnv } : {}),
     ...(defaultAgyProject ? { defaultAgyProject } : {}),
     ...(defaultAgyModel ? { defaultAgyModel } : {}),
-    compute: overrides.compute ?? fileConfig.compute,
+    ...(compute ? { compute } : {}),
     ...(claudeRoutineId ? { claudeRoutineId } : {}),
   };
 }
@@ -237,6 +333,9 @@ export function ensureFarcastDirs(config: FarcastConfig): void {
 }
 
 export function saveConfig(config: FarcastConfig): void {
+  if (config.compute?.invalidReason) {
+    throw new FarcastError("USAGE_ERROR", config.compute.invalidReason);
+  }
   fs.mkdirSync(config.farcastHome, { recursive: true, mode: 0o700 });
   const persisted: StoredConfigFile = {
     worktreesDir: config.worktreesDir,

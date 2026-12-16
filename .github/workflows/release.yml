@@ -68,9 +68,9 @@ jobs:
           for target in linux-x64 linux-arm64 darwin-x64 darwin-arm64; do
             out="build/$target"
             mkdir -p "$out"
-            bun build --compile --minify --target="bun-$target" \
+            bun build --compile --minify --no-compile-autoload-dotenv --no-compile-autoload-bunfig --target="bun-$target" \
               packages/cli/src/index.ts --outfile "$out/farcast"
-            bun build --compile --minify --target="bun-$target" \
+            bun build --compile --minify --no-compile-autoload-dotenv --no-compile-autoload-bunfig --target="bun-$target" \
               packages/mcp/src/index.ts --outfile "$out/farcast-mcp"
           done
 

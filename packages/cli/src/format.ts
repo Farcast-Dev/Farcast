@@ -526,9 +526,11 @@ export function formatError(err: unknown, json: boolean): FormattedError {
 }
 
 export function formatExecResult({ plan, steps, dryRun }: import("../../core/src/compute.ts").ExecResult): string {
+  const envKeys = plan.envKeys ?? [];
   return [
     `Modal ${dryRun ? "preview" : "execution"} · ${plan.image} · ${plan.cpu.min}–${plan.cpu.max} vCPU · ${plan.memoryGiB.min}–${plan.memoryGiB.max} GiB · ${plan.timeoutSeconds}s`,
     ...(plan.setup ? [`Image setup: ${plan.setup}`] : []),
+    ...(envKeys.length > 0 ? [`Env: ${envKeys.join(", ")}`] : []),
     `HTTPS: ${plan.domains.join(", ") || "blocked"}`,
     `Excluded (${plan.excluded.length}): ${plan.excluded.join(", ") || "none"}`,
     `Files: ${plan.files.length}`,

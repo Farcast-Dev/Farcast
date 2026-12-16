@@ -7,6 +7,76 @@ import { BunCommandRunner } from "../../core/src/exec.ts";
 import { FarcastService } from "../../core/src/service.ts";
 import { buildCliReproducer, parseCliArgs } from "../src/args.ts";
 import { runCli } from "../src/commands.ts";
+import { formatExecResult } from "../src/format.ts";
+
+test("exec --help returns help for exec", () => {
+  expect(parseCliArgs(["exec", "--help"])).toEqual({ kind: "help", command: "exec", json: false });
+  expect(parseCliArgs(["exec", "-h", "--json"])).toEqual({ kind: "help", command: "exec", json: true });
+});
+
+test("exec parses repeatable --env KEY=VALUE and omits values from reproducer and formatted output", () => {
+  const parsed = parseCliArgs([
+    "exec",
+    "--env",
+    "NODE_ENV=test",
+    "--env=API_URL=https://example.test?a=1&b=2",
+    "--env",
+    "EMPTY=",
+    "--dry-run",
+  ]);
+  expect(parsed).toMatchObject({
+    kind: "command",
+    command: "exec",
+    options: {
+      env: {
+        NODE_ENV: "test",
+        API_URL: "https://example.test?a=1&b=2",
+        EMPTY: "",
+      },
+      dryRun: true,
+    },
+  });
+
+  expect(() => parseCliArgs(["exec", "--env", "NOEQUALS", "--dry-run"])).toThrow("Use --env KEY=VALUE");
+  expect(() => parseCliArgs(["exec", "--env", "=value", "--dry-run"])).toThrow("Use --env KEY=VALUE");
+  expect(() => parseCliArgs(["exec", "--env", " =value", "--dry-run"])).toThrow("Use --env KEY=VALUE");
+
+  const reproFromArray = buildCliReproducer("exec", ["--env", "API_KEY=super-secret-value", "--", "true"]);
+  const reproFromObj = buildCliReproducer("exec", {
+    env: { API_KEY: "super-secret-value" },
+    commands: ["echo hi"],
+  });
+  expect(reproFromArray).not.toContain("super-secret-value");
+  expect(reproFromObj).not.toContain("super-secret-value");
+
+  const formatted = formatExecResult({
+    dryRun: true,
+    steps: [],
+    plan: {
+      provider: "modal",
+      files: ["package.json"],
+      excluded: [],
+      domains: ["registry.npmjs.org"],
+      workdir: ".",
+      timeoutSeconds: 900,
+      image: "node:22-slim",
+      setup: "",
+      cpu: { min: 4, max: 16 },
+      memoryGiB: { min: 16, max: 32 },
+      keepGoing: false,
+      envKeys: ["NODE_ENV", "DUMMY_URL"],
+    },
+  });
+  expect(formatted).toContain("Env: NODE_ENV, DUMMY_URL");
+  expect(formatted).not.toContain("secret-val-1");
+  expect(formatted).not.toContain("secret-val-2");
+
+  const protoParsed = parseCliArgs(["exec", "--env", "__proto__=demo", "--dry-run"]);
+  expect(protoParsed.kind).toBe("command");
+  if (protoParsed.kind === "command" && protoParsed.command === "exec") {
+    expect(Object.keys(protoParsed.options.env ?? {})).toEqual(["__proto__"]);
+  }
+});
 
 test("exec separates shell arguments from flags and omits payload from history", () => {
   const parsed = parseCliArgs([
@@ -71,14 +141,24 @@ test("preview excludes links and credentials, and execution archives only eligib
     try {
       let out = "",
         err = "";
-      const code = await runCli(["exec", "--json", "--repo", repo, "--", "false"], {
-        service,
-        stdout: (s) => (out += s),
-        stderr: (s) => (err += s),
-      });
+      const code = await runCli(
+        ["exec", "--json", "--repo", repo, "--env", "DB_PASSWORD=hunter2", "--", "false"],
+        {
+          service,
+          stdout: (s) => (out += s),
+          stderr: (s) => (err += s),
+        },
+      );
       expect(err).not.toContain("dummy-value");
+      expect(out).not.toContain("hunter2");
+      expect(err).not.toContain("hunter2");
       expect(code).toBe(1);
-      expect(JSON.parse(out).steps[0].exitCode).toBe(7);
+      const parsedOut = JSON.parse(out);
+      expect(parsedOut.steps[0].exitCode).toBe(7);
+      expect(parsedOut.plan.envKeys).toEqual(["DB_PASSWORD"]);
+      expect(parsedOut.plan.env).toBeUndefined();
+      const snapshot = service.getMonitorSnapshot();
+      expect(JSON.stringify(snapshot)).not.toContain("hunter2");
       expect(archivePath).toBeTruthy();
       expect(fs.existsSync(archivePath)).toBe(false);
     } finally {

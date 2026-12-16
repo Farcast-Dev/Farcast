@@ -137,8 +137,8 @@ Commands:
 
   exec       Run shell commands in a disposable Modal sandbox (modal setup)
              farcast exec [--repo DIR] [--workdir DIR] [--dry-run] [--keep-going]
-               [--image IMAGE] [--allow HOST]... [--cpu VCPU] [--memory GiB]
-               [--timeout SECONDS] [--json] -- "command" ["command"...]
+               [--image IMAGE] [--allow HOST]... [--env KEY=VALUE]... [--cpu VCPU]
+               [--memory GiB] [--timeout SECONDS] [--json] -- "command" ["command"...]
              Uploads eligible working files, including untracked files. Review --dry-run first.
 
   doctor     Verify local environment, Cloudflare Artifacts, GitHub, and agent CLIs
@@ -747,16 +747,27 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
     case "exec": {
       const split = rest.indexOf("--");
       const allow: string[] = [];
+      const envEntries: string[] = [];
       const string = { type: "string" } as const;
       const parsed = parseTokens(split < 0 ? rest : rest.slice(0, split), {
         "--repo": string, "--workdir": string, "--image": string,
         "--cpu": string, "--memory": string, "--timeout": string,
         "--allow": { ...string, collect: allow },
+        "--env": { ...string, collect: envEntries },
         "--dry-run": { type: "boolean" }, "--keep-going": { type: "boolean" },
       });
+      if (parsed.help) return { kind: "help", command, json: json || parsed.json };
       const { flags } = parsed;
-      if ([...flags.values(), ...allow].some(v => typeof v === "string" && (!v.trim() || v.startsWith("--"))))
+      if ([...flags.values(), ...allow, ...envEntries].some(v => typeof v === "string" && (!v.trim() || v.startsWith("--"))))
         usageError("Missing exec option value");
+      const env: Record<string, string> = Object.create(null);
+      for (const entry of envEntries) {
+        const eq = entry.indexOf("=");
+        if (eq <= 0 || !entry.slice(0, eq).trim()) {
+          usageError("Use --env KEY=VALUE");
+        }
+        env[entry.slice(0, eq)] = entry.slice(eq + 1);
+      }
       const value = (name: string) => getStringFlag(flags, name);
       const number = (name: string) => flags.has(name) ? Number(value(name)) : undefined;
       const commands = split < 0 ? [] : rest.slice(split + 1);
@@ -766,6 +777,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
         repo: value("--repo"), workdir: value("--workdir"), image: value("--image"),
         cpu: number("--cpu"), memoryGiB: flags.has("--memory") ? Number(value("--memory")?.replace(/GiB$/i, "")) : undefined,
         timeoutSeconds: number("--timeout"), allow, commands,
+        ...(envEntries.length > 0 ? { env } : {}),
         dryRun: flags.has("--dry-run"), keepGoing: flags.has("--keep-going") || undefined,
       }};
     }

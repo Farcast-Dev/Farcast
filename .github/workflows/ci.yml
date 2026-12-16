@@ -37,6 +37,18 @@ jobs:
 
       - name: Smoke test binaries
         run: |
+          set -euo pipefail
           ./dist/farcast --help
           ./dist/farcast --version
           test -x ./dist/farcast-mcp
+          bin="$(pwd)/dist/farcast"
+          tmpdir="$(mktemp -d)"
+          trap 'rm -rf "$tmpdir"' EXIT
+          printf 'FARCAST_HOME=/tmp/should-not-be-used\n' > "$tmpdir/.env"
+          printf 'preload = ["./must-not-autoload.ts"]\n' > "$tmpdir/bunfig.toml"
+          out="$(cd "$tmpdir" && "$bin" doctor --json || true)"
+          home="$(printf '%s' "$out" | jq -r '.environment.farcastHome // empty')"
+          if [ -z "$home" ] || [ "$home" = "/tmp/should-not-be-used" ]; then
+            echo "Compiled binary unexpectedly autoloaded .env or bunfig.toml (farcastHome=$home)"
+            exit 1
+          fi
