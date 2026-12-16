@@ -1,6 +1,6 @@
 # Set up Farcast
 
-Use GitHub to return commits, Codex Cloud for your first run and a Claude routine for automatic Claude launches. If you only use one agent, skip the other agent’s step.
+Use GitHub to return commits, Codex Cloud for your first run and `claude --cloud` for Claude. If you only use one agent, skip the other agent’s step.
 
 ## 1. Install Farcast and connect GitHub
 
@@ -52,9 +52,19 @@ codex exec --help
 
 Check that the help lists `--cloud`. If it doesn’t, update Codex and check which `codex` your shell runs. **Leave `--env` unset.** You can go straight to [verification](#4-verify-your-setup) for a Codex-only setup.
 
-## 3. Connect Claude through a routine
+## 3. Connect Claude
 
-Install [Claude Code](https://code.claude.com/docs/en/overview), run `claude auth login` and install the Claude GitHub App on the target repo. At [Claude Code on the web](https://claude.ai/code), choose or create a cloud environment.
+Install [Claude Code](https://code.claude.com/docs/en/overview), run `claude auth login` and install the Claude GitHub App on the target repo. At [Claude Code on the web](https://claude.ai/code), choose or create a cloud environment. Set it as the default with `/remote-env` in Claude Code. This setting applies to all CLI cloud sessions.
+
+**By default, you start each Claude session yourself.** `farcast start` prints a `claude --cloud` command. Paste it into your own terminal from the matching clone. Farcast watches the handoff branch for completion.
+
+For a session link and follow-ups, run `farcast attach <run> <session-id-or-url>` before the result arrives. It works only while the attempt is `queued`. With Artifacts, start before the write token expires (two hours by default).
+
+That’s all you need. Continue to [verification](#4-verify-your-setup), or set up automatic starts.
+
+### Optional: start Claude automatically with a routine
+
+With a routine, Farcast starts Claude for you, including from MCP. **Use your own routine, on your own Claude account, with your own token. Never share them.** Each teammate needs their own. Runs count toward your plan’s limits. See [how this fits Anthropic’s terms](docs/terms-of-service.md#anthropic-claude-code).
 
 1. Create a [routine](https://claude.ai/code/routines) (Claude now also calls these cloud scheduled tasks) named `farcast`. Select the environment, a model and only the repos you want Claude to work on. Remove unused connectors.
 2. Paste these instructions into the routine.
@@ -96,7 +106,7 @@ The trigger token can start only this routine. Keep it out of the configuration 
 farcast doctor
 ```
 
-Check Git and the agents you configured. For automatic Claude launches, look for `claude-routine`. If it’s missing, check the routine ID. If it reports a missing token, check the keyring or the environment of the process running Farcast. You can skip Cloudflare, Modal and Antigravity checks for this workflow.
+Check Git and the agents you configured. If you set up a Claude routine, look for `claude-routine`. If it’s missing, check the routine ID. If it reports a missing token, check the keyring or the environment of the process running Farcast. You can skip Cloudflare, Modal and Antigravity checks for this workflow.
 
 Try one small task from your clone. Replace `owner/repo` with the GitHub repository and add `--base <branch>` if your base differs from `main`. This starts a real cloud task and asks the agent to push a commit to a handoff branch.
 
@@ -104,7 +114,7 @@ Try one small task from your clone. Replace `owner/repo` with the GitHub reposit
 farcast start --agent codex --repo owner/repo "Fix one typo in the README"
 ```
 
-To test Claude, use `--agent claude` instead. A working routine returns a running attempt with a session link. If it stays queued with a command to paste, check the [manual launch instructions](#manual-claude-launch).
+To test Claude, use `--agent claude` instead. The attempt stays queued and Farcast prints a command to paste into your terminal. If you set up a routine, you get a running attempt with a session link instead.
 
 Use the run ID printed by `start` in place of `abc123`. When the agent pushes, `wait` reports completion and `pull` prints the local worktree path.
 
@@ -163,10 +173,6 @@ Antigravity Remote Agents (`agy`) support is **experimental**. Runs can be slow.
 - agy has no headless mode for remote agents, so Farcast runs its interactive CLI in a detached `tmux` session and never types into it. `farcast status` reports folder-trust prompts. To answer those or check for any other question, run `tmux attach -t farcast-agy-<attempt>`.
 - Limits: remote conversations have no web link of their own, so Farcast shows the conversation ID (resume it with `agy --remote-agent -r <id>`) instead of a link; `stop` ends only the local CLI, because agy has no command to cancel a remote conversation.
 - **Use the default GitHub handoff.** With `--handoff artifacts`, Farcast never puts the write token in the `agy` prompt and expects an `ARTIFACTS_TOKEN` network secret in your `agy` project instead. Artifacts tokens cover a single repo and Farcast creates a new repo for each attempt, so a secret saved in advance cannot authorize the push.
-
-### Manual Claude launch
-
-Without a routine, set the default cloud environment with `/remote-env` in Claude Code. This setting applies to all CLI cloud sessions. Paste the command printed by `farcast start` into your own terminal from the matching clone. Farcast watches the handoff branch for completion. For a session link and follow-ups, run `farcast attach <run> <session-id-or-url>` before the result arrives. It works only while the attempt is `queued`. With Artifacts, start before the write token expires (two hours by default).
 
 ### Codex environment override
 

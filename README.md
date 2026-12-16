@@ -26,7 +26,7 @@ npm install -g farcast
 
 1. [Install Farcast and connect GitHub](setup.md#1-install-farcast-and-connect-github). Agents return commits on separate GitHub branches by default.
 2. [Connect Codex Cloud](setup.md#2-connect-codex-cloud). Sign in and skip `--env`.
-3. [Create a Claude routine](setup.md#3-connect-claude-through-a-routine) so Farcast can start Claude automatically.
+3. [Connect Claude](setup.md#3-connect-claude). Farcast prints a `claude --cloud` command for you to run. For automatic starts, you can connect your own routine.
 4. [Verify your setup](setup.md#4-verify-your-setup) with `farcast doctor` and a first run.
 
 **For best results, [install the Farcast skill](setup.md#agent-skill) in your local coding agent.** It guides the agent through running tasks, reviewing changes and checking builds on Modal.
@@ -88,7 +88,7 @@ Execution stops at the first failure unless you pass `--keep-going`. Logs stream
 
 | Command | Usage & Key Options | Description |
 | --- | --- | --- |
-| `start` | `farcast start --agent <claude\|codex\|agy\|all> --repo <repo> [--base <branch>] [--handoff <github\|artifacts>] [--env <codex-env>] [--project <agy-project>] [--agy-model <model>] ("<task>" \| --task "<task>")` | Stage handoff repo(s) and launch one or all agents. Returns after launch (Codex can take up to 60 seconds); use `wait` for results. Claude starts automatically through its scheduled task; without one, Farcast prints a `claude --cloud` command for you to run |
+| `start` | `farcast start --agent <claude\|codex\|agy\|all> --repo <repo> [--base <branch>] [--handoff <github\|artifacts>] [--env <codex-env>] [--project <agy-project>] [--agy-model <model>] ("<task>" \| --task "<task>")` | Stage handoff repo(s) and launch one or all agents. Returns after launch (Codex can take up to 60 seconds); use `wait` for results. For Claude, Farcast prints a `claude --cloud` command for you to run, or starts it automatically if you connected your own routine |
 | `attach` | `farcast attach <run> <session-id-or-url>` | Optional: link a Claude cloud session you started yourself (`session_…`/`cse_…` ID or `https://claude.ai/code/…` URL) to its attempt, for its link and follow-ups. Works only while the attempt is still `queued` |
 | `list` | `farcast list [--agent <claude\|codex\|agy>] [--status <queued\|running\|done\|failed\|stale\|stopped>] [--limit <n>]` | List tracked runs and their attempts |
 | `status` | `farcast status [<run>] [--changed] [--stale-timeout <sec>]` | Check one run or all tracked runs. The handoff branch is checked first; a pushed result marks the attempt `done` without asking the agent CLI (`--changed` filters to state transitions) |
