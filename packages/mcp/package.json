@@ -1,6 +1,6 @@
 {
   "name": "@farcast/mcp",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "type": "module",
   "bin": {
     "farcast-mcp": "src/index.ts"
