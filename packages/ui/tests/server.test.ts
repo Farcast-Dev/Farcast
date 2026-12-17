@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { FarcastService } from "@farcast/core";
+import { FarcastError, FarcastService, type StatusOptions } from "@farcast/core";
 import { startFarcastUiServer, type FarcastUiServerHandle } from "../src/server.ts";
 import type { MonitorSnapshot } from "../src/types.ts";
 
@@ -85,6 +85,9 @@ describe("startFarcastUiServer", () => {
     });
     service.db.addEvent(attempt.id, "launched", "Launched Claude remote session");
     service.db.addEvent(attempt.id, "status", "Running integration tests");
+    service.db.updateAttempt(attempt.id, {
+      execVerdict: { passed: true, exitCode: 0, durationMs: 900, headSha: null, checkedAt: nowIso },
+    });
 
     service.recordInvocation({
       source: "mcp",
@@ -127,6 +130,7 @@ describe("startFarcastUiServer", () => {
     expect(snapshot.agents[0]?.agent).toBe("Claude");
     expect(snapshot.agents[0]?.status).toBe("running");
     expect(snapshot.agents[0]?.awaitingAttach).toBe(false);
+    expect(snapshot.agents[0]?.execVerdict).toMatchObject({ passed: true, exitCode: 0 });
     expect(snapshot.invocations.length).toBe(1);
     expect(snapshot.invocations[0]?.action).toBe("farcast_start");
 
@@ -360,6 +364,103 @@ describe("access token", () => {
       headers: { Cookie: `farcast_ui_${handle.port}=old-token` },
     });
     expect(stale.status).toBe(200);
+  });
+});
+
+describe("POST /api/refresh", () => {
+  function seedRun(service: FarcastService, id: string): void {
+    const nowIso = new Date().toISOString();
+    service.db.createRun({
+      id,
+      task: "t",
+      repo: "acme/demo",
+      baseBranch: "main",
+      handoffMode: "github",
+      groupId: `grp-${id}`,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+  }
+
+  test("is token-protected, POST-only, checks one run with resultOnly, and is rate limited per run", async () => {
+    const service = createTestService();
+    seedRun(service, "r1");
+    seedRun(service, "r2");
+    const calls: StatusOptions[] = [];
+    const fake = Object.create(service) as FarcastService;
+    fake.status = async (options: StatusOptions = {}) => {
+      calls.push(options);
+      return { runs: [] };
+    };
+    const handle = startFarcastUiServer({ service: fake, port: 0, html: "<html>ok</html>" });
+    handles.push(handle);
+    const auth = { Authorization: `Bearer ${handle.accessToken}` };
+
+    expect((await fetch(`${handle.url}/api/refresh?run=r1`, { method: "POST" })).status).toBe(401);
+    expect(
+      (await fetch(`${handle.url}/api/refresh?run=r1`, { method: "POST", headers: { Authorization: "Bearer wrong" } })).status
+    ).toBe(401);
+    // A URL token does not authorize a state-changing request.
+    expect((await fetch(`${handle.url}/api/refresh?run=r1&token=${handle.accessToken}`, { method: "POST" })).status).toBe(401);
+    expect((await fetch(`${handle.url}/api/refresh?run=r1`, { headers: auth })).status).toBe(405);
+    expect((await fetch(`${handle.url}/api/status`, { method: "POST", headers: auth })).status).toBe(405);
+    expect(
+      (await fetch(`${handle.url}/api/refresh?run=r1`, { method: "POST", headers: { ...auth, Origin: "http://evil.example" } })).status
+    ).toBe(403);
+    expect((await fetch(`${handle.url}/api/refresh`, { method: "POST", headers: auth })).status).toBe(400);
+    expect(calls).toEqual([]);
+
+    const ok = await fetch(`${handle.url}/api/refresh?run=r1`, { method: "POST", headers: auth });
+    expect(ok.status).toBe(200);
+    expect(calls).toEqual([{ runId: "r1", resultOnly: true }]);
+
+    const limited = await fetch(`${handle.url}/api/refresh?run=r1`, { method: "POST", headers: auth });
+    expect(limited.status).toBe(429);
+    expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(0);
+    expect(calls).toHaveLength(1);
+
+    // Unknown and ambiguous IDs are 404 without reaching status.
+    expect((await fetch(`${handle.url}/api/refresh?run=missing`, { method: "POST", headers: auth })).status).toBe(404);
+    expect((await fetch(`${handle.url}/api/refresh?run=r`, { method: "POST", headers: auth })).status).toBe(404);
+    expect(calls).toHaveLength(1);
+
+    // Other runs have their own limit.
+    expect((await fetch(`${handle.url}/api/refresh?run=r2`, { method: "POST", headers: auth })).status).toBe(200);
+    expect(calls).toHaveLength(2);
+  });
+
+  test("keys the rate limit on the canonical run ID, prunes old entries, and accepts the session cookie", async () => {
+    const service = createTestService();
+    seedRun(service, "abc123def");
+    const calls: StatusOptions[] = [];
+    const fake = Object.create(service) as FarcastService;
+    fake.status = async (options: StatusOptions = {}) => {
+      calls.push(options);
+      return { runs: [] };
+    };
+    const handle = startFarcastUiServer({ service: fake, port: 0, html: "<html>ok</html>", refreshMinIntervalMs: 200 });
+    handles.push(handle);
+    const redirect = await fetch(handle.openUrl, { redirect: "manual" });
+    const cookie = (redirect.headers.get("set-cookie") ?? "").split(";")[0]!;
+    const headers = { Cookie: cookie };
+
+    expect((await fetch(`${handle.url}/api/refresh?run=abc`, { method: "POST", headers })).status).toBe(200);
+    expect(calls).toEqual([{ runId: "abc123def", resultOnly: true }]);
+    for (const alias of ["abc1", "abc123", "abc123def"]) {
+      expect((await fetch(`${handle.url}/api/refresh?run=${alias}`, { method: "POST", headers })).status).toBe(429);
+    }
+    expect(calls).toHaveLength(1);
+
+    await Bun.sleep(250);
+    expect((await fetch(`${handle.url}/api/refresh?run=abc12`, { method: "POST", headers })).status).toBe(200);
+    expect(calls).toHaveLength(2);
+  });
+
+  test("is refused when the monitor runs without an access token", async () => {
+    const service = createTestService();
+    const handle = startFarcastUiServer({ service, port: 0, html: "<html>ok</html>", accessToken: null });
+    handles.push(handle);
+    expect((await fetch(`${handle.url}/api/refresh?run=r1`, { method: "POST" })).status).toBe(403);
   });
 });
 

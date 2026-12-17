@@ -168,3 +168,57 @@ test("preview excludes links and credentials, and execution archives only eligib
     fs.rmSync(repo, { recursive: true, force: true });
   }
 });
+
+test("exec --run parses run selection, rejects --repo, and keeps commands out of the reproducer", () => {
+  expect(parseCliArgs(["exec", "--run", "abc1", "--agent", "codex", "--", "bun test"])).toMatchObject({
+    kind: "command",
+    command: "exec",
+    options: { runId: "abc1", agent: "codex", commands: ["bun test"] },
+  });
+  expect(() => parseCliArgs(["exec", "--run", "abc1", "--repo", ".", "--", "true"])).toThrow("mutually exclusive");
+  expect(() => parseCliArgs(["exec", "--agent", "codex", "--", "true"])).toThrow("--agent requires --run");
+  expect(() => parseCliArgs(["exec", "--run", "abc1", "--agent", "bogus", "--", "true"])).toThrow();
+  const repro = buildCliReproducer("exec", { runId: "abc1", agent: "codex", commands: ["echo private"] });
+  expect(repro).toBe("farcast exec --run abc1 --agent codex [commands omitted]");
+});
+
+test("compare --file parses and is reproduced", () => {
+  expect(parseCliArgs(["compare", "run-1", "--file", "src/a.ts"])).toEqual({
+    kind: "command",
+    command: "compare",
+    options: { runId: "run-1", file: "src/a.ts" },
+    json: false,
+  });
+  expect(() => parseCliArgs(["compare", "run-1", "--file", " "])).toThrow();
+  expect(buildCliReproducer("compare", { runId: "run-1", file: "src/a.ts" })).toBe(
+    "farcast compare run-1 --file src/a.ts"
+  );
+});
+
+test("exec --run prints per-attempt verdicts, records the run, and exits 1 on any failure", async () => {
+  const invocations: Array<{ runId: string | null; argsSummary: string }> = [];
+  const verdict = { passed: false, exitCode: 2, durationMs: 2500, headSha: "abcdef1234567890", checkedAt: "x" };
+  const service = {
+    exec: async () => ({
+      runId: "run-full-id",
+      attempts: [
+        { attemptId: "a1", agent: "claude" as const, worktreePath: null, outcome: "skipped" as const, reason: "Not pulled; run farcast pull first" },
+        { attemptId: "a2", agent: "codex" as const, worktreePath: "/wt/codex", outcome: "failed" as const, verdict },
+      ],
+    }),
+    recordInvocation: (input: { runId: string | null; argsSummary: string }) => invocations.push(input),
+  } as unknown as import("../../core/src/service-api.ts").FarcastServiceApi;
+  let out = "";
+  const code = await runCli(["exec", "--run", "run-f", "--", "bun test private-body"], {
+    service,
+    stdout: (s) => (out += s),
+    stderr: () => {},
+  });
+  expect(code).toBe(1);
+  expect(out).toContain("Exec run run-full-id");
+  expect(out).toContain("skipped");
+  expect(out).toContain("failed");
+  expect(out).toContain("2.5s");
+  expect(invocations[0]).toMatchObject({ runId: "run-full-id" });
+  expect(invocations[0]!.argsSummary).not.toContain("private-body");
+});

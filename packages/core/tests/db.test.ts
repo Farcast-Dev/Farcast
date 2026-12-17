@@ -139,6 +139,68 @@ describe("FarcastDb storage", () => {
     }
   });
 
+  test("upgrades a populated v4 database (before exec_verdict) and keeps verdicts across reopen", () => {
+    const dbPath = tempDbPath();
+    const v4 = new Database(dbPath, { create: true });
+    // Net schema after migrations 1-4 (the host column was added, then dropped).
+    v4.exec(`
+      CREATE TABLE runs (id TEXT PRIMARY KEY, task TEXT NOT NULL, repo TEXT NOT NULL, base_branch TEXT NOT NULL,
+        handoff_mode TEXT NOT NULL, group_id TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE attempts (id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+        agent TEXT NOT NULL, session_id TEXT, link TEXT, status TEXT NOT NULL, last_reported_status TEXT,
+        artifacts_repo TEXT, artifacts_remote TEXT, artifacts_token_id TEXT, handoff_branch TEXT NOT NULL,
+        result_sha TEXT, base_sha TEXT, worktree_path TEXT, pr_url TEXT, tmux_session TEXT, log_path TEXT,
+        error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, started_at TEXT, finished_at TEXT);
+      CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT,
+        attempt_id TEXT NOT NULL REFERENCES attempts(id) ON DELETE CASCADE, time TEXT NOT NULL,
+        kind TEXT NOT NULL, message TEXT NOT NULL);
+      CREATE TABLE invocations (id INTEGER PRIMARY KEY AUTOINCREMENT, time TEXT NOT NULL, source TEXT NOT NULL,
+        action TEXT NOT NULL, run_id TEXT, args_summary TEXT NOT NULL, status TEXT NOT NULL, exit_code INTEGER,
+        duration_ms INTEGER, message TEXT);
+      INSERT INTO runs VALUES ('run_v4', 't', 'acme/app', 'main', 'github', 'g', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+      INSERT INTO attempts (id, run_id, agent, status, handoff_branch, result_sha, created_at, updated_at)
+        VALUES ('att_v4', 'run_v4', 'codex', 'done', 'farcast/att_v4', 'abc123', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+      PRAGMA user_version = 4;
+    `);
+    v4.close();
+
+    const db = new FarcastDb(dbPath);
+    const old = db.getAttempt("att_v4");
+    expect(old?.resultSha).toBe("abc123");
+    expect(old?.execVerdict).toBeNull();
+    const verdict = { passed: true, exitCode: 0, durationMs: 1200, headSha: "abc123", checkedAt: "2026-01-02T00:00:00.000Z", dirty: true };
+    db.updateAttempt("att_v4", { execVerdict: verdict });
+    db.close();
+
+    const reopened = new FarcastDb(dbPath);
+    openDbs.push(reopened);
+    expect(reopened.getAttempt("att_v4")?.execVerdict).toEqual(verdict);
+  });
+
+  test("parses malformed or partial exec_verdict JSON tolerantly", () => {
+    const dbPath = tempDbPath();
+    const db = new FarcastDb(dbPath);
+    db.createRun(makeRun("run_bad"));
+    for (const id of ["a_bad", "a_null", "a_partial", "a_old"]) db.createAttempt(makeAttempt(id, "run_bad"));
+    db.close();
+    const raw = new Database(dbPath);
+    const set = raw.prepare("UPDATE attempts SET exec_verdict = ?1 WHERE id = ?2");
+    set.run("{not json", "a_bad");
+    set.run("null", "a_null");
+    set.run('{"passed":"yes","exitCode":0}', "a_partial");
+    set.run('{"passed":false,"exitCode":2,"headSha":"abc"}', "a_old");
+    raw.close();
+
+    const reopened = new FarcastDb(dbPath);
+    openDbs.push(reopened);
+    expect(reopened.getAttempt("a_bad")?.execVerdict).toBeNull();
+    expect(reopened.getAttempt("a_null")?.execVerdict).toBeNull();
+    expect(reopened.getAttempt("a_partial")?.execVerdict).toBeNull();
+    const old = reopened.getAttempt("a_old")?.execVerdict;
+    expect(old).toEqual({ passed: false, exitCode: 2, durationMs: 0, headSha: "abc", checkedAt: "" });
+    expect(old && "dirty" in old).toBe(false);
+  });
+
   test("refuses a database from a newer schema", () => {
     const dbPath = tempDbPath();
     const future = new Database(dbPath, { create: true });

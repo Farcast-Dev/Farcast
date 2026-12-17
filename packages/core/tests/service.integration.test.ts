@@ -16,6 +16,7 @@ import {
   type PrepareHandoffParams,
   type StaleHandoffRepo,
 } from "../src/artifacts.ts";
+import type { ComputeProvider } from "../src/compute.ts";
 import { FarcastDb } from "../src/db.ts";
 import {
   BunCommandRunner,
@@ -452,6 +453,7 @@ async function createIntegrationHarness(opts?: {
   startTimeMs?: number;
   claudeRoutineId?: string;
   secretStore?: SecretStore;
+  compute?: ComputeProvider;
 }): Promise<IntegrationHarness> {
   const rootDir = makeTempDir("farcast-e2e-");
   const originBareRepo = path.join(rootDir, "origin.git");
@@ -517,6 +519,7 @@ async function createIntegrationHarness(opts?: {
     runner,
     git,
     ...(opts?.secretStore ? { secretStore: opts.secretStore } : {}),
+    ...(opts?.compute ? { compute: opts.compute } : {}),
     adapters: { ...adapters, ...(opts?.claudeAdapter ? { claude: opts.claudeAdapter } : {}) },
     handoffProviders: {
       artifacts: artifactsProvider,
@@ -699,7 +702,7 @@ describe("FarcastService end-to-end integration", () => {
     // 6. ship (pushes branch to real local bare origin.git + creates draft PR via mocked gh)
     const shipped = await harness.service.ship({ runId: started.id });
     expect(shipped.agent).toBe("claude");
-    expect(shipped.branch).toBe("farcast/run00001-claude");
+    expect(shipped.branch).toBe("farcast-pr/run00001-claude");
     expect(shipped.draft).toBe(true);
     expect(shipped.prUrl).toMatch(/^https:\/\/github\.com\/acme\/farcast-demo\/pull\/\d+$/);
 
@@ -816,6 +819,30 @@ describe("FarcastService end-to-end integration", () => {
     expect(agyEntry.deletions).toBe(0);
     expect(agyEntry.worktreePath && fs.existsSync(agyEntry.worktreePath)).toBe(true);
 
+    // Richer compare: commit counts, files no other attempt touched, and no file every attempt changed.
+    for (const entry of compared.entries) expect(entry.commitCount).toBe(1);
+    expect(compared.sharedFiles).toEqual([]);
+    expect(claudeEntry.uniqueFiles).toEqual(["claude_impl.ts"]);
+    expect(codexEntry.uniqueFiles.sort()).toEqual(["README.md", "codex_impl.ts"]);
+    expect(claudeEntry.execVerdict).toBeNull();
+
+    // compare --file returns each attempt's bounded patch for one file
+    const readmeCompare = await harness.service.compare(started.id, { file: "README.md" });
+    expect(readmeCompare.file).toBe("README.md");
+    const codexReadme = readmeCompare.entries.find((e) => e.agent === "codex")!.filePatch!;
+    expect(codexReadme.truncated).toBe(false);
+    expect(codexReadme.patch).toContain("+Codex line 2");
+    expect(codexReadme.patch).toContain("-Initial line 2");
+    expect(readmeCompare.entries.find((e) => e.agent === "claude")!.filePatch).toEqual({
+      patch: "",
+      truncated: false,
+    });
+    for (const bad of ["../etc/passwd", "-p", "/etc/passwd", "a/../../b"]) {
+      await expect(harness.service.compare(started.id, { file: bad })).rejects.toMatchObject({
+        code: "USAGE_ERROR",
+      });
+    }
+
     // ship without --agent throws USAGE_ERROR (exitCode 2)
     let shipWithoutAgentErr: unknown;
     try {
@@ -852,6 +879,222 @@ describe("FarcastService end-to-end integration", () => {
     expect(harness.artifactsProvider.repos.size).toBe(0);
   });
 
+  test("exec --run checks each pulled worktree, records verdicts, and skips unpulled attempts", async () => {
+    const seen: Array<{ files: string[]; commands: string[] }> = [];
+    let exitCodes = [0, 0];
+    const compute: ComputeProvider = {
+      configured: () => true,
+      async run(plan, _archive, commands) {
+        seen.push({ files: plan.files, commands });
+        return exitCodes.map((exitCode) => ({ exitCode, durationMs: 1500 }));
+      },
+    };
+    const harness = await createIntegrationHarness({ compute });
+    const started = await harness.service.start({
+      handoff: "artifacts",
+      agent: "all",
+      repo: harness.originBareRepo,
+      base: "main",
+      task: "Verify me",
+    });
+    const codex = started.attempts.find((a) => a.agent === "codex")!;
+    const agy = started.attempts.find((a) => a.agent === "agy")!;
+    const codexSha = await harness.pushAgentCommit(codex, { "codex.ts": "export const c = 1;\n" }, "Codex");
+    await harness.pushAgentCommit(agy, { "agy.ts": "export const a = 1;\n" }, "Agy");
+    await harness.service.status({ runId: started.id });
+    await harness.service.pull({ runId: started.id, agent: "codex" });
+    await harness.service.pull({ runId: started.id, agent: "agy" });
+
+    // Mutually exclusive selectors and missing configuration fail before any upload.
+    await expect(
+      harness.service.exec({ runId: started.id, repo: harness.rootDir, commands: ["true"] })
+    ).rejects.toMatchObject({ code: "USAGE_ERROR" });
+    await expect(harness.service.exec({ agent: "codex", commands: ["true"] })).rejects.toMatchObject({
+      code: "USAGE_ERROR",
+    });
+
+    const prefix = started.id.slice(0, 6);
+    const preview = await harness.service.exec({ runId: prefix, commands: [], dryRun: true });
+    if (!("attempts" in preview)) throw new Error("expected a run result");
+    expect(preview.attempts.map((a) => a.outcome)).toEqual(["skipped", "preview", "preview"]);
+    expect(seen).toHaveLength(0);
+    expect(harness.service.db.getAttempt(codex.id)!.execVerdict).toBeNull();
+
+    const lines: string[] = [];
+    exitCodes = [0, 0];
+    const ran = await harness.service.exec(
+      { runId: prefix, commands: ["bun install", "bun test secret-body"] },
+      (line) => lines.push(line)
+    );
+    if (!("attempts" in ran)) throw new Error("expected a run result");
+    expect(ran.runId).toBe(started.id);
+    const byAgent = Object.fromEntries(ran.attempts.map((a) => [a.agent, a]));
+    expect(byAgent.claude!.outcome).toBe("skipped");
+    expect(byAgent.codex!.outcome).toBe("passed");
+    expect(byAgent.codex!.verdict).toMatchObject({ passed: true, exitCode: 0, durationMs: 3000, headSha: codexSha });
+    expect(seen).toHaveLength(2);
+    expect(seen.find((s) => s.files.includes("codex.ts"))).toBeTruthy();
+    expect(lines.some((l) => l.includes(codexSha.slice(0, 12)))).toBe(true);
+
+    // A failing step records a failed verdict for just that attempt.
+    exitCodes = [0, 3];
+    const failed = await harness.service.exec({ runId: prefix, agent: "agy", commands: ["a", "b"] });
+    if (!("attempts" in failed)) throw new Error("expected a run result");
+    expect(failed.attempts).toHaveLength(1);
+    expect(failed.attempts[0]!.verdict).toMatchObject({ passed: false, exitCode: 3 });
+
+    const stored = harness.service.db.getAttempt(codex.id)!;
+    expect(stored.execVerdict).toMatchObject({ passed: true, exitCode: 0, headSha: codexSha });
+    const events = harness.service.db.listEvents(codex.id).filter((e) => e.kind === "verified");
+    expect(events).toHaveLength(1);
+    expect(events[0]!.message).toContain("exec passed (exit 0, 3.0s)");
+    expect(JSON.stringify(harness.service.db.listEventsByRun(started.id))).not.toContain("secret-body");
+
+    const compared = await harness.service.compare(started.id);
+    expect(compared.entries.find((e) => e.agent === "codex")!.execVerdict).toMatchObject({ passed: true });
+    expect(compared.entries.find((e) => e.agent === "agy")!.execVerdict).toMatchObject({ passed: false });
+    const snapshot = await harness.service.getMonitorSnapshot(started.id);
+    expect(snapshot.agents.find((a) => a.agentKey === "agy")!.execVerdict).toMatchObject({ exitCode: 3 });
+
+    // No pulled worktree for the selected agent: not found, never a local fallback.
+    await expect(
+      harness.service.exec({ runId: prefix, agent: "claude", commands: ["true"] })
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+
+  test("exec --run stops on UNAVAILABLE, records per-worktree usage errors, and notes dirty checkouts", async () => {
+    let calls = 0;
+    let fail: FarcastError | null = null;
+    const compute: ComputeProvider = {
+      configured: () => true,
+      async run() {
+        calls += 1;
+        if (fail) throw fail;
+        return [{ exitCode: 0, durationMs: 10 }];
+      },
+    };
+    const harness = await createIntegrationHarness({ compute });
+    const started = await harness.service.start({
+      handoff: "artifacts",
+      agent: "all",
+      repo: harness.originBareRepo,
+      base: "main",
+      task: "Verify me",
+    });
+    const byAgent = (agent: string) => started.attempts.find((a) => a.agent === agent)!;
+    await harness.pushAgentCommit(byAgent("claude"), { "claude.ts": "export const c = 1;\n" }, "Claude");
+    await harness.pushAgentCommit(byAgent("codex"), { "package.json": "{not json" }, "Codex");
+    await harness.pushAgentCommit(byAgent("agy"), { "agy.ts": "export const a = 1;\n" }, "Agy");
+    await harness.service.status({ runId: started.id });
+    await harness.service.pull({ runId: started.id });
+    const agyPath = harness.service.db.getAttempt(byAgent("agy").id)!.worktreePath!;
+    fs.writeFileSync(path.join(agyPath, "scratch.ts"), "export {};\n");
+
+    // Global option errors abort before any sandbox.
+    await expect(
+      harness.service.exec({ runId: started.id, workdir: "../x", commands: ["true"] })
+    ).rejects.toMatchObject({ code: "USAGE_ERROR" });
+    expect(calls).toBe(0);
+
+    const ran = await harness.service.exec({ runId: started.id, commands: ["true"] });
+    if (!("attempts" in ran)) throw new Error("expected a run result");
+    const outcome = Object.fromEntries(ran.attempts.map((a) => [a.agent, a]));
+    expect(outcome.codex!.outcome).toBe("error");
+    expect(outcome.codex!.reason).toContain("malformed package.json");
+    expect(outcome.claude!.verdict).toMatchObject({ passed: true, dirty: false });
+    expect(outcome.agy!.verdict).toMatchObject({ passed: true, dirty: true });
+    expect(harness.service.db.getAttempt(byAgent("agy").id)!.execVerdict?.dirty).toBe(true);
+    expect(calls).toBe(2);
+
+    // Modal unavailable or interrupted: no further sandboxes, and the error propagates.
+    calls = 0;
+    fail = new FarcastError("UNAVAILABLE", "Modal execution interrupted");
+    await expect(harness.service.exec({ runId: started.id, commands: ["true"] })).rejects.toMatchObject({
+      code: "UNAVAILABLE",
+    });
+    expect(calls).toBe(1);
+  });
+
+  test("exec --run requires a configured compute provider", async () => {
+    const harness = await createIntegrationHarness({
+      compute: { configured: () => false, run: async () => [] },
+    });
+    const started = await harness.service.start({
+      handoff: "artifacts",
+      agent: "codex",
+      repo: harness.originBareRepo,
+      base: "main",
+      task: "Verify me",
+    });
+    await expect(
+      harness.service.exec({ runId: started.id, commands: ["true"] })
+    ).rejects.toMatchObject({ code: "UNAVAILABLE" });
+  });
+
+  test("compare --file redacts credentials in the returned patch", async () => {
+    const harness = await createIntegrationHarness();
+    const started = await harness.service.start({
+      handoff: "artifacts",
+      agent: "codex",
+      repo: harness.originBareRepo,
+      base: "main",
+      task: "Leak test",
+    });
+    const codex = started.attempts[0]!;
+    const token = "ghp_" + "a".repeat(36);
+    await harness.pushAgentCommit(
+      codex,
+      { "remote.txt": `origin https://user:hunter2secret@example.com/o/r.git\nGH=${token}\n` },
+      "Codex"
+    );
+    await harness.service.status({ runId: started.id });
+    const compared = await harness.service.compare(started.id, { file: "remote.txt" });
+    const patch = compared.entries[0]!.filePatch!.patch;
+    expect(patch).toContain("+origin https://user:[REDACTED]@example.com/o/r.git");
+    expect(patch).not.toContain("hunter2secret");
+    expect(patch).not.toContain(token);
+  });
+
+  test("concurrent callers share one Artifacts provider init, and a failed init is retried", async () => {
+    const dir = makeTempDir("farcast-provider-cache-");
+    let tokenReads = 0;
+    let token: string | null = null;
+    const secretStore: SecretStore = {
+      backendName: () => "test",
+      async get(key) {
+        if (key !== SECRET_KEYS.CLOUDFLARE_API_TOKEN) return key === SECRET_KEYS.CLOUDFLARE_ACCOUNT_ID ? "acct" : null;
+        tokenReads += 1;
+        await Bun.sleep(5);
+        return token;
+      },
+      async set() {},
+      async delete() {},
+    };
+    const service = new FarcastService({
+      config: {
+        farcastHome: dir,
+        dbPath: path.join(dir, "farcast.db"),
+        worktreesDir: path.join(dir, "worktrees"),
+        logsDir: path.join(dir, "logs"),
+      },
+      secretStore,
+      runner: { which: () => null, run: async () => ({ exitCode: 1, stdout: "", stderr: "", timedOut: false }) },
+    });
+    openServices.push(service);
+    const getProvider = (service as unknown as { getHandoffProvider(mode: string): Promise<unknown> })
+      .getHandoffProvider.bind(service);
+
+    const failed = await Promise.allSettled([getProvider("artifacts"), getProvider("artifacts")]);
+    expect(failed.map((r) => r.status)).toEqual(["rejected", "rejected"]);
+    expect(tokenReads).toBe(1);
+
+    token = "cf-test-token-value";
+    const [a, b, c] = await Promise.all([getProvider("artifacts"), getProvider("artifacts"), getProvider("artifacts")]);
+    expect(a).toBe(b);
+    expect(b).toBe(c);
+    expect(tokenReads).toBe(2);
+  });
+
   test("clean reports a failed Artifacts cleanup and keeps the token ID for a retry", async () => {
     const harness = await createIntegrationHarness();
     const started = await harness.service.start({ handoff: "artifacts",
@@ -870,6 +1113,386 @@ describe("FarcastService end-to-end integration", () => {
     const cleaned = await harness.service.clean({ runId: started.id });
     expect(cleaned.cleanedAttempts[0]!.warning).toContain("Artifacts API 503");
     expect(harness.service.db.getAttempt(attempt.id)!.artifactsTokenId).toBe(tokenId);
+  });
+
+  test("pull, ship and clean refuse to discard local work in a checkout unless forced", async () => {
+    const harness = await createIntegrationHarness();
+    const started = await harness.service.start({
+      handoff: "artifacts",
+      agent: "codex",
+      repo: harness.originBareRepo,
+      base: "main",
+      task: "Add notes",
+    });
+    const attempt = started.attempts[0]!;
+    const resultSha = await harness.pushAgentCommit(attempt, { "notes.md": "agent\n" }, "Agent notes");
+    const wt = (await harness.service.pull({ runId: started.id })).pulled[0]!.worktreePath;
+    const repoName = attempt.artifactsRepo!;
+
+    const expectUsageError = async (fn: () => Promise<unknown>, message: string) => {
+      const err = await fn().then(() => null, (e: unknown) => e);
+      expect(err).toBeInstanceOf(FarcastError);
+      expect((err as FarcastError).code).toBe("USAGE_ERROR");
+      expect((err as FarcastError).exitCode).toBe(EXIT_CODE.USAGE);
+      expect((err as FarcastError).message).toContain(message);
+    };
+
+    // Uncommitted changes.
+    fs.writeFileSync(path.join(wt, "mine.txt"), "local edit\n", "utf8");
+    await expectUsageError(() => harness.service.pull({ runId: started.id }), "uncommitted changes");
+    await expectUsageError(() => harness.service.ship({ runId: started.id }), "uncommitted changes");
+
+    const preview = await harness.service.clean({ runId: started.id, dryRun: true });
+    expect(preview.dryRun).toBe(true);
+    expect(preview.cleanedAttempts[0]!.wouldDelete).toEqual([
+      `Artifacts repo ${repoName} and its tokens`,
+      `worktree ${wt}`,
+    ]);
+    expect(preview.cleanedAttempts[0]!.warning).toContain("uncommitted changes");
+    await expectUsageError(() => harness.service.clean({ runId: started.id }), "uncommitted changes");
+    expect(fs.existsSync(path.join(wt, "mine.txt"))).toBe(true);
+    expect(harness.artifactsProvider.repos.has(repoName)).toBe(true);
+    expect(harness.service.db.getAttempt(attempt.id)!.worktreePath).toBe(wt);
+
+    // A local commit on top of the pulled result.
+    await runGit(wt, "add", "mine.txt");
+    await runGit(wt, "commit", "-m", "Local commit");
+    await expectUsageError(() => harness.service.pull({ runId: started.id }), "is not the pulled result");
+    await expectUsageError(() => harness.service.clean({ runId: started.id }), "is not the pulled result");
+
+    const forced = await harness.service.pull({ runId: started.id, force: true });
+    expect(forced.pulled[0]!.resultSha).toBe(resultSha);
+    expect(fs.existsSync(path.join(wt, "mine.txt"))).toBe(false);
+    // A clean checkout of the pulled result is replaced without --force.
+    await harness.service.pull({ runId: started.id });
+
+    fs.writeFileSync(path.join(wt, "mine.txt"), "again\n", "utf8");
+    const cleaned = await harness.service.clean({ runId: started.id, force: true });
+    expect(cleaned.dryRun).toBe(false);
+    expect(cleaned.cleanedAttempts[0]!.worktreeRemoved).toBe(true);
+    expect(fs.existsSync(wt)).toBe(false);
+    expect(harness.artifactsProvider.repos.has(repoName)).toBe(false);
+  });
+
+  test("GitHub handoff: ship opens the PR from farcast-pr/, and clean keeps a handoff branch an older PR uses", async () => {
+    const harness = await createIntegrationHarness();
+    const pushHandoffCommit = async (attempt: AttemptRecord) => {
+      const dir = makeTempDir("farcast-gh-agent-");
+      await runGit(dir, "clone", "--branch", "main", harness.originBareRepo, ".");
+      fs.writeFileSync(path.join(dir, `${attempt.agent}.txt`), `${attempt.id}\n`, "utf8");
+      await runGit(dir, "add", "-A");
+      await runGit(dir, "commit", "-m", "Agent result");
+      await runGit(dir, "push", "origin", `HEAD:refs/heads/${attempt.handoffBranch}`);
+    };
+    const originHas = async (branch: string) =>
+      (await realRunner.run(["git", "--git-dir", harness.originBareRepo, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]))
+        .exitCode === 0;
+
+    const first = await harness.service.start({ agent: "codex", repo: harness.originBareRepo, task: "New ship" });
+    const firstAttempt = first.attempts[0]!;
+    expect(firstAttempt.handoffBranch).toBe(`farcast/${first.id}-codex`);
+    await pushHandoffCommit(firstAttempt);
+    await harness.service.pull({ runId: first.id });
+    const shipped = await harness.service.ship({ runId: first.id });
+    expect(shipped.branch).toBe(`farcast-pr/${first.id}-codex`);
+
+    const cleanedFirst = await harness.service.clean({ runId: first.id });
+    expect(cleanedFirst.cleanedAttempts[0]!.artifactsDeleted).toBe(true);
+    expect(cleanedFirst.cleanedAttempts[0]!.handoffSkipped).toBeUndefined();
+    expect(await originHas(firstAttempt.handoffBranch)).toBe(false);
+    expect(await originHas(shipped.branch)).toBe(true);
+
+    // Cleaning again finds the branch already gone; that is not an error.
+    const again = await harness.service.clean({ runId: first.id });
+    expect(again.cleanedAttempts[0]!.warning).toBeUndefined();
+
+    // A PR shipped by an older version from the handoff branch itself.
+    const old = await harness.service.start({ agent: "codex", repo: harness.originBareRepo, task: "Old ship" });
+    const oldAttempt = old.attempts[0]!;
+    await pushHandoffCommit(oldAttempt);
+    const prUrl = "https://github.com/acme/farcast-demo/pull/7";
+    harness.service.db.updateAttempt(oldAttempt.id, { prUrl });
+    harness.service.db.addEvent(oldAttempt.id, "shipped", `Pushed ${oldAttempt.handoffBranch} and opened draft PR ${prUrl}`);
+
+    const preview = await harness.service.clean({ runId: old.id, dryRun: true });
+    expect(preview.cleanedAttempts[0]!.wouldDelete).toEqual([]);
+    expect(preview.cleanedAttempts[0]!.handoffSkipped).toContain(prUrl);
+
+    const kept = await harness.service.clean({ runId: old.id });
+    expect(kept.cleanedAttempts[0]!.handoffSkipped).toContain(oldAttempt.handoffBranch);
+    expect(await originHas(oldAttempt.handoffBranch)).toBe(true);
+
+    await harness.service.clean({ runId: old.id, force: true });
+    expect(await originHas(oldAttempt.handoffBranch)).toBe(false);
+  });
+
+  test("GitHub handoff: pull, commit a fix, ship, then clean without --force; an earlier PR from the handoff branch stays protected", async () => {
+    const harness = await createIntegrationHarness();
+    const originHas = async (branch: string) =>
+      (await realRunner.run(["git", "--git-dir", harness.originBareRepo, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]))
+        .exitCode === 0;
+    const started = await harness.service.start({ agent: "codex", repo: harness.originBareRepo, task: "Fix" });
+    const attempt = started.attempts[0]!;
+    const dir = makeTempDir("farcast-gh-fix-");
+    await runGit(dir, "clone", "--branch", "main", harness.originBareRepo, ".");
+    fs.writeFileSync(path.join(dir, "codex.txt"), "result\n", "utf8");
+    await runGit(dir, "add", "-A");
+    await runGit(dir, "commit", "-m", "Agent result");
+    await runGit(dir, "push", "origin", `HEAD:refs/heads/${attempt.handoffBranch}`);
+
+    harness.service.db.updateAttempt(attempt.id, {
+      execVerdict: { passed: true, exitCode: 0, durationMs: 1, headSha: harness.baseSha, checkedAt: "x" },
+    });
+    const wt = (await harness.service.pull({ runId: started.id })).pulled[0]!.worktreePath;
+    // The verdict was for another commit.
+    expect(harness.service.db.getAttempt(attempt.id)!.execVerdict).toBeNull();
+
+    // First PR straight from the handoff branch, then a second one from a fix commit on another branch.
+    await harness.service.ship({ runId: started.id, branch: attempt.handoffBranch });
+    expect(harness.service.db.getAttempt(attempt.id)!.prBranch).toBe(attempt.handoffBranch);
+    fs.writeFileSync(path.join(wt, "fix.txt"), "fix\n", "utf8");
+    await runGit(wt, "add", "fix.txt");
+    await runGit(wt, "commit", "-m", "Fix");
+    const fixSha = await runGit(wt, "rev-parse", "HEAD");
+    const second = await harness.service.ship({ runId: started.id, branch: "my-fix" });
+    const stored = harness.service.db.getAttempt(attempt.id)!;
+    expect(stored.prUrl).toBe(second.prUrl);
+    expect(stored.shippedSha).toBe(fixSha);
+    expect(stored.prBranch).toBe(attempt.handoffBranch);
+
+    const preview = await harness.service.clean({ runId: started.id, dryRun: true });
+    expect(preview.cleanedAttempts[0]!.warning).toBeUndefined();
+    const cleaned = await harness.service.clean({ runId: started.id });
+    expect(cleaned.cleanedAttempts[0]!.worktreeRemoved).toBe(true);
+    expect(cleaned.cleanedAttempts[0]!.handoffSkipped).toContain(attempt.handoffBranch);
+    expect(await originHas(attempt.handoffBranch)).toBe(true);
+    const events = harness.service.db.listEvents(attempt.id).filter((e) => e.kind === "cleaned");
+    expect(events).toHaveLength(1);
+    expect(events[0]!.message).toContain("Kept handoff branch");
+  });
+
+  test("clean --dry-run lists the pending Claude prompt and the agy rotation reminder", async () => {
+    const harness = await createIntegrationHarness();
+    const started = await harness.service.start({ handoff: "artifacts", agent: "all", repo: harness.originBareRepo, task: "d" });
+    const claude = started.attempts.find((a) => a.agent === "claude")!;
+    const promptPath = path.join(harness.farcastHome, "pending", `${claude.id}.prompt.txt`);
+    fs.mkdirSync(path.dirname(promptPath), { recursive: true });
+    fs.writeFileSync(promptPath, "prompt\n");
+    const preview = await harness.service.clean({ runId: started.id, dryRun: true, rotateAgySecret: true });
+    const claudeEntry = preview.cleanedAttempts.find((a) => a.agent === "claude")!;
+    expect(claudeEntry.wouldDelete).toContain(`pending Claude prompt file ${promptPath}`);
+    expect(preview.manualAction).toContain("rotate ARTIFACTS_TOKEN");
+  });
+
+  test("clean reports a failed GitHub branch deletion instead of recording success, and gc retries it", async () => {
+    const harness = await createIntegrationHarness();
+    const started = await harness.service.start({ agent: "codex", repo: harness.originBareRepo, task: "Fail delete" });
+    const attempt = started.attempts[0]!;
+    await runGit(harness.originBareRepo, "branch", attempt.handoffBranch, "main");
+    const runner = harness.runner as GitAndMockGhRunner;
+    const original = runner.run.bind(runner);
+    runner.run = async (cmd, options) =>
+      cmd.includes("--delete")
+        ? { exitCode: 128, stdout: "", stderr: "fatal: unable to access: Could not resolve host: github.com\n", timedOut: false }
+        : original(cmd, options);
+
+    const cleaned = await harness.service.clean({ runId: started.id });
+    expect(cleaned.cleanedAttempts[0]!.artifactsDeleted).toBe(false);
+    expect(cleaned.cleanedAttempts[0]!.warning).toContain("Could not resolve host");
+    const kinds = harness.service.db.listEvents(attempt.id).map((e) => e.kind);
+    expect(kinds).toContain("error");
+    expect(kinds.filter((k) => k === "cleaned")).toHaveLength(1);
+    expect(harness.service.db.getAttempt(attempt.id)!.handoffCleanedAt).toBeNull();
+
+    runner.run = original;
+    harness.advanceSeconds(10 * 24 * 60 * 60);
+    const gc = await harness.service.gc({ maxAgeDays: 7 });
+    expect(gc.errors).toEqual([]);
+    expect(gc.deletedHandoffBranches).toEqual([`${toRepoSlug(harness.originBareRepo)}:${attempt.handoffBranch}`]);
+    expect(await runGit(harness.originBareRepo, "branch", "--list", attempt.handoffBranch)).toBe("");
+    expect(harness.service.db.getAttempt(attempt.id)!.handoffCleanedAt).not.toBeNull();
+  });
+
+  test("gc keeps a handoff branch holding a commit Farcast never pulled", async () => {
+    const harness = await createIntegrationHarness();
+    const started = await harness.service.start({ agent: "codex", repo: harness.originBareRepo, task: "Late push" });
+    const attempt = started.attempts[0]!;
+    const dir = makeTempDir("farcast-gh-late-");
+    await runGit(dir, "clone", "--branch", "main", harness.originBareRepo, ".");
+    fs.writeFileSync(path.join(dir, "late.txt"), "late\n", "utf8");
+    await runGit(dir, "add", "-A");
+    await runGit(dir, "commit", "-m", "Late result");
+    await runGit(dir, "push", "origin", `HEAD:refs/heads/${attempt.handoffBranch}`);
+
+    harness.advanceSeconds(10 * 24 * 60 * 60);
+    for (const dryRun of [true, false]) {
+      const gc = await harness.service.gc({ maxAgeDays: 7, dryRun });
+      expect(gc.deletedHandoffBranches).toEqual([]);
+      expect(gc.skippedHandoffBranches).toHaveLength(1);
+      expect(gc.skippedHandoffBranches[0]).toContain(attempt.handoffBranch);
+    }
+    expect(await runGit(harness.originBareRepo, "branch", "--list", attempt.handoffBranch)).not.toBe("");
+  });
+
+  test("gc skips a handoff branch whose head lookup fails, in dry and real runs, and never deletes it", async () => {
+    const harness = await createIntegrationHarness();
+    const started = await harness.service.start({ agent: "codex", repo: harness.originBareRepo, task: "Lookup fails" });
+    const attempt = started.attempts[0]!;
+    await runGit(harness.originBareRepo, "branch", attempt.handoffBranch, "main");
+    const runner = harness.runner;
+    const original = runner.run.bind(runner);
+    const pushes: string[][] = [];
+    runner.run = async (cmd, options) => {
+      if (cmd.includes("ls-remote")) {
+        return { exitCode: 128, stdout: "", stderr: "fatal: unable to access: Could not resolve host: github.com\n", timedOut: false };
+      }
+      if (cmd.includes("push")) pushes.push(cmd);
+      return original(cmd, options);
+    };
+
+    harness.advanceSeconds(10 * 24 * 60 * 60);
+    for (const dryRun of [true, false]) {
+      const gc = await harness.service.gc({ maxAgeDays: 7, dryRun });
+      expect(gc.deletedHandoffBranches).toEqual([]);
+      expect(gc.skippedHandoffBranches).toEqual([]);
+      expect(gc.errors).toHaveLength(1);
+      expect(gc.errors[0]).toContain(attempt.handoffBranch);
+      expect(gc.errors[0]).toContain("Could not resolve host");
+    }
+    expect(pushes).toEqual([]);
+    expect(await runGit(harness.originBareRepo, "branch", "--list", attempt.handoffBranch)).not.toBe("");
+    expect(harness.service.db.getAttempt(attempt.id)!.handoffCleanedAt).toBeNull();
+  });
+
+  test("gc never pushes for an absent handoff branch and records it as cleaned", async () => {
+    const harness = await createIntegrationHarness();
+    const started = await harness.service.start({ agent: "codex", repo: harness.originBareRepo, task: "Never pushed" });
+    const attempt = started.attempts[0]!;
+    const runner = harness.runner;
+    const original = runner.run.bind(runner);
+    const pushes: string[][] = [];
+    runner.run = async (cmd, options) => {
+      if (cmd.includes("push")) pushes.push(cmd);
+      return original(cmd, options);
+    };
+
+    harness.advanceSeconds(10 * 24 * 60 * 60);
+    const dry = await harness.service.gc({ maxAgeDays: 7, dryRun: true });
+    expect(dry.deletedHandoffBranches).toEqual([]);
+    expect(harness.service.db.getAttempt(attempt.id)!.handoffCleanedAt).toBeNull();
+    const real = await harness.service.gc({ maxAgeDays: 7 });
+    expect(real.deletedHandoffBranches).toEqual([]);
+    expect(real.errors).toEqual([]);
+    expect(pushes).toEqual([]);
+    expect(harness.service.db.getAttempt(attempt.id)!.handoffCleanedAt).not.toBeNull();
+  });
+
+  test("gc keeps a finished result that status recorded but nobody pulled, and deletes it once pulled", async () => {
+    const harness = await createIntegrationHarness();
+    const started = await harness.service.start({ agent: "codex", repo: harness.originBareRepo, task: "Unpulled" });
+    const attempt = started.attempts[0]!;
+    const dir = makeTempDir("farcast-gh-unpulled-");
+    await runGit(dir, "clone", "--branch", "main", harness.originBareRepo, ".");
+    fs.writeFileSync(path.join(dir, "result.txt"), "result\n", "utf8");
+    await runGit(dir, "add", "-A");
+    await runGit(dir, "commit", "-m", "Result");
+    await runGit(dir, "push", "origin", `HEAD:refs/heads/${attempt.handoffBranch}`);
+    await harness.service.status({ runId: started.id });
+    expect(harness.service.db.getAttempt(attempt.id)!.status).toBe("done");
+    expect(harness.service.db.getAttempt(attempt.id)!.resultSha).not.toBeNull();
+
+    harness.advanceSeconds(10 * 24 * 60 * 60);
+    for (const dryRun of [true, false]) {
+      const gc = await harness.service.gc({ maxAgeDays: 7, dryRun });
+      expect(gc.deletedHandoffBranches).toEqual([]);
+      expect(gc.skippedHandoffBranches).toHaveLength(1);
+      expect(gc.skippedHandoffBranches[0]).toContain("never pulled");
+    }
+    expect(await runGit(harness.originBareRepo, "branch", "--list", attempt.handoffBranch)).not.toBe("");
+
+    await harness.service.pull({ runId: started.id });
+    harness.advanceSeconds(10 * 24 * 60 * 60);
+    const gc = await harness.service.gc({ maxAgeDays: 7 });
+    expect(gc.errors).toEqual([]);
+    expect(gc.deletedHandoffBranches).toEqual([`${toRepoSlug(harness.originBareRepo)}:${attempt.handoffBranch}`]);
+    expect(await runGit(harness.originBareRepo, "branch", "--list", attempt.handoffBranch)).toBe("");
+  });
+
+  test("a follow-up after clean makes the handoff branch visible to clean --dry-run and gc again", async () => {
+    const harness = await createIntegrationHarness();
+    const started = await harness.service.start({ agent: "codex", repo: harness.originBareRepo, task: "Revive" });
+    const attempt = started.attempts[0]!;
+    await runGit(harness.originBareRepo, "branch", attempt.handoffBranch, "main");
+    await harness.service.clean({ runId: started.id });
+    expect(harness.service.db.getAttempt(attempt.id)!.handoffCleanedAt).not.toBeNull();
+    const preview = await harness.service.clean({ runId: started.id, dryRun: true });
+    expect(preview.cleanedAttempts[0]!.wouldDelete).not.toContain(`GitHub branch ${attempt.handoffBranch}`);
+
+    await harness.service.followup({ runId: started.id, message: "One more change" });
+    expect(harness.service.db.getAttempt(attempt.id)!.handoffCleanedAt).toBeNull();
+    const again = await harness.service.clean({ runId: started.id, dryRun: true });
+    expect(again.cleanedAttempts[0]!.wouldDelete).toContain(`GitHub branch ${attempt.handoffBranch}`);
+
+    // The agent pushes again (here: back at the base), and gc sees the branch.
+    await runGit(harness.originBareRepo, "branch", attempt.handoffBranch, "main");
+    harness.advanceSeconds(10 * 24 * 60 * 60);
+    const gc = await harness.service.gc({ maxAgeDays: 7 });
+    expect(gc.errors).toEqual([]);
+    expect(gc.deletedHandoffBranches).toEqual([`${toRepoSlug(harness.originBareRepo)}:${attempt.handoffBranch}`]);
+  });
+
+  test("clean keeps a late result pushed after an earlier clean, as its preview says, and pull re-arms cleanup", async () => {
+    const harness = await createIntegrationHarness();
+    const started = await harness.service.start({ agent: "codex", repo: harness.originBareRepo, task: "Late" });
+    const attempt = started.attempts[0]!;
+    await harness.service.clean({ runId: started.id });
+    expect(harness.service.db.getAttempt(attempt.id)!.handoffCleanedAt).not.toBeNull();
+
+    const dir = makeTempDir("farcast-gh-late-");
+    await runGit(dir, "clone", "--branch", "main", harness.originBareRepo, ".");
+    fs.writeFileSync(path.join(dir, "late.txt"), "late\n", "utf8");
+    await runGit(dir, "add", "-A");
+    await runGit(dir, "commit", "-m", "Late result");
+    await runGit(dir, "push", "origin", `HEAD:refs/heads/${attempt.handoffBranch}`);
+
+    const preview = await harness.service.clean({ runId: started.id, dryRun: true });
+    expect(preview.cleanedAttempts[0]!.wouldDelete).not.toContain(`GitHub branch ${attempt.handoffBranch}`);
+    const firstCleanedAt = harness.service.db.getAttempt(attempt.id)!.handoffCleanedAt;
+    harness.advanceSeconds(60);
+    await harness.service.clean({ runId: started.id });
+    expect(await runGit(harness.originBareRepo, "branch", "--list", attempt.handoffBranch)).not.toBe("");
+    expect(harness.service.db.getAttempt(attempt.id)!.handoffCleanedAt).toBe(firstCleanedAt);
+
+    await harness.service.pull({ runId: started.id });
+    expect(harness.service.db.getAttempt(attempt.id)!.handoffCleanedAt).toBeNull();
+    const again = await harness.service.clean({ runId: started.id, dryRun: true });
+    expect(again.cleanedAttempts[0]!.wouldDelete).toContain(`GitHub branch ${attempt.handoffBranch}`);
+  });
+
+  test("ship rejects a --branch that is another attempt's handoff branch, and pull drops a dirty verdict", async () => {
+    const harness = await createIntegrationHarness();
+    const first = await harness.service.start({ agent: "codex", repo: harness.originBareRepo, task: "Ship me" });
+    const other = await harness.service.start({ agent: "codex", repo: harness.originBareRepo, task: "Other" });
+    const attempt = first.attempts[0]!;
+    const dir = makeTempDir("farcast-gh-ship-");
+    await runGit(dir, "clone", "--branch", "main", harness.originBareRepo, ".");
+    fs.writeFileSync(path.join(dir, "result.txt"), "result\n", "utf8");
+    await runGit(dir, "add", "-A");
+    await runGit(dir, "commit", "-m", "Result");
+    await runGit(dir, "push", "origin", `HEAD:refs/heads/${attempt.handoffBranch}`);
+    const pulled = (await harness.service.pull({ runId: first.id })).pulled[0]!;
+
+    const rejected = await harness.service
+      .ship({ runId: first.id, branch: other.attempts[0]!.handoffBranch })
+      .catch((e) => e);
+    expect((rejected as FarcastError).code).toBe("USAGE_ERROR");
+    expect((rejected as FarcastError).message).toContain(other.attempts[0]!.id);
+
+    harness.service.db.updateAttempt(attempt.id, {
+      execVerdict: { passed: true, exitCode: 0, durationMs: 1, headSha: pulled.resultSha, checkedAt: "x", dirty: true },
+    });
+    await harness.service.pull({ runId: first.id, force: true });
+    expect(harness.service.db.getAttempt(attempt.id)!.execVerdict).toBeNull();
   });
 
   test("c) followup resumes session back to running and stop transitions to stopped", async () => {
@@ -1026,10 +1649,17 @@ describe("FarcastService end-to-end integration", () => {
     expect(doneClaude.attempt.resultSha).toBe(resultSha);
     expect(fs.existsSync(promptPath)).toBe(false);
     expect(claudeCalls).toEqual([]);
-    const lateAttach = await harness.service
+    // A late attach to the done attempt only records the session; status and result stay.
+    const lateAttach = await harness.service.attach({ runId: started.id, session: "session_01Late" });
+    const lateClaude = lateAttach.attempts.find((a) => a.agent === "claude")!;
+    expect(lateClaude.status).toBe("done");
+    expect(lateClaude.resultSha).toBe(resultSha);
+    expect(lateClaude.sessionId).toBe("session_01Late");
+    expect(lateClaude.link).toBe("https://claude.ai/code/session_01Late");
+    const lateAgain = await harness.service
       .attach({ runId: started.id, session: "session_01Attach" })
       .catch((e) => e);
-    expect((lateAttach as FarcastError).code).toBe("USAGE_ERROR");
+    expect((lateAgain as FarcastError).code).toBe("USAGE_ERROR");
 
     // attach is still available for the link and follow-ups
     const viaAttach = await harness.service.start({ handoff: "artifacts", agent: "all", repo: harness.originBareRepo, task: "Attach task" });
@@ -1103,6 +1733,44 @@ describe("FarcastService end-to-end integration", () => {
       agy: `farcast/${started.id}-agy`,
     });
     expect(started.attempts.every((a) => a.artifactsRepo === null)).toBe(true);
+  });
+
+  test("start launches a deduplicated agent subset and infers --repo from the checkout's origin", async () => {
+    const harness = await createIntegrationHarness();
+    const checkout = makeTempDir("farcast-infer-");
+    await runGit(checkout, "init", "--initial-branch=main");
+    await runGit(checkout, "remote", "add", "origin", harness.originBareRepo);
+
+    const started = await harness.service.start({
+      agent: ["codex", "claude", "codex"],
+      task: "subset",
+      repoLocalPath: checkout,
+    });
+    expect(started.repo).toBe(harness.originBareRepo);
+    expect(started.attempts.map((a) => a.agent)).toEqual(["claude", "codex"]);
+    expect(harness.adapters.agy.launchedContexts).toHaveLength(0);
+
+    const notAClone = makeTempDir("farcast-noclone-");
+    for (const options of [
+      { agent: "codex" as const, task: "x", repoLocalPath: notAClone },
+      { agent: "codex" as const, task: "x" },
+      { agent: [] as const, repo: harness.originBareRepo, task: "x" },
+    ]) {
+      const err = (await harness.service.start(options).catch((e) => e)) as FarcastError;
+      expect(err.code).toBe("USAGE_ERROR");
+    }
+  });
+
+  test("GitHub handoff fails before launching when the base branch does not exist", async () => {
+    const harness = await createIntegrationHarness();
+    const err = (await harness.service
+      .start({ agent: "codex", repo: harness.originBareRepo, base: "no-such-branch", task: "x" })
+      .catch((e) => e)) as FarcastError;
+    expect(err.code).toBe("NOT_FOUND");
+    expect(err.message).toContain(`Base branch "no-such-branch" does not exist`);
+    expect(harness.adapters.codex.launchedContexts).toHaveLength(0);
+    const [run] = await harness.service.list({});
+    expect(run?.attempts[0]?.status).toBe("failed");
   });
 
   test("wait backs off from 15s to a 2-minute cap and never sleeps past the timeout", async () => {
@@ -1708,5 +2376,125 @@ describe("FarcastService end-to-end integration", () => {
       await mcpClient.close();
       await mcpServer.close();
     }
+  });
+
+  test("status without a run stops re-checking long-stale attempts; status <run> still checks them", async () => {
+    const harness = await createIntegrationHarness();
+    const started = await harness.service.start({ handoff: "artifacts", agent: "codex", repo: harness.originBareRepo, task: "slow" });
+    const attempt = started.attempts[0]!;
+
+    harness.advanceSeconds(7200);
+    const marked = await harness.service.status();
+    expect(marked.runs[0]!.attempts[0]!.attempt.status).toBe("stale");
+    const callsAfterMark = harness.adapters.codex.statusCalls;
+
+    // Stale for longer than the stale window: listed, not polled.
+    harness.advanceSeconds(7200);
+    await harness.pushAgentCommit(attempt, { "a.txt": "late\n" }, "Late result");
+    const all = await harness.service.status();
+    const listed = all.runs[0]!.attempts[0]!;
+    expect(listed.attempt.status).toBe("stale");
+    expect(listed.message).toContain(`farcast status ${started.id}`);
+    expect(harness.adapters.codex.statusCalls).toBe(callsAfterMark);
+
+    const scoped = await harness.service.status({ runId: started.id });
+    expect(scoped.runs[0]!.attempts[0]!.attempt.status).toBe("done");
+  });
+
+  test("attach records a session on a stale Claude attempt and resumes it", async () => {
+    const claudeRunner: CommandRunner = {
+      which: (b) => (b === "claude" ? "/usr/local/bin/claude" : null),
+      run: async () => ({ exitCode: 0, stdout: "", stderr: "", timedOut: false }),
+    };
+    const pendingDir = path.join(makeTempDir("farcast-pending-"), "pending");
+    const harness = await createIntegrationHarness({
+      claudeAdapter: new ClaudeCloudAdapter(claudeRunner, { pendingPromptDir: pendingDir }),
+    });
+    const started = await harness.service.start({ handoff: "artifacts", agent: "claude", repo: harness.originBareRepo, task: "t" });
+    const attempt = started.attempts[0]!;
+    harness.service.db.updateAttempt(attempt.id, { status: "stale" });
+
+    const attached = await harness.service.attach({ runId: started.id, session: "session_01Stale" });
+    const claude = attached.attempts[0]!;
+    expect(claude.status).toBe("running");
+    expect(claude.sessionId).toBe("session_01Stale");
+
+    // Failed attempts without a session still cannot be attached.
+    const other = await harness.service.start({ handoff: "artifacts", agent: "claude", repo: harness.originBareRepo, task: "u" });
+    harness.service.db.updateAttempt(other.attempts[0]!.id, { status: "failed" });
+    const rejected = await harness.service.attach({ runId: other.id, session: "session_01Fail" }).catch((e) => e);
+    expect((rejected as FarcastError).code).toBe("USAGE_ERROR");
+  });
+
+  test("gc deletes unshipped GitHub handoff branches past the cutoff and orphaned pending prompts", async () => {
+    const harness = await createIntegrationHarness();
+    const started = await harness.service.start({ agent: "all", repo: harness.originBareRepo, task: "gh gc" });
+    expect(started.handoffMode).toBe("github");
+    for (const a of started.attempts) {
+      await runGit(harness.originBareRepo, "branch", a.handoffBranch, "main");
+    }
+    const byAgent = Object.fromEntries(started.attempts.map((a) => [a.agent, a]));
+    harness.service.db.updateAttempt(byAgent.agy!.id, { prUrl: "https://github.com/acme/app/pull/7" });
+    // A Claude attempt that never got its session: gc abandons it (stale, and its branch deleted).
+    harness.service.db.updateAttempt(byAgent.claude!.id, { status: "queued", sessionId: null });
+    // An old Artifacts-mode Claude attempt that never got its session.
+    const abandoned = await harness.service.start({ handoff: "artifacts", agent: "claude", repo: harness.originBareRepo, task: "a" });
+    harness.service.db.updateAttempt(abandoned.attempts[0]!.id, { status: "queued", sessionId: null });
+
+    const pendingDir = path.join(harness.farcastHome, "pending");
+    fs.mkdirSync(pendingDir, { recursive: true });
+    const unknownPrompt = path.join(pendingDir, "deadbeef-claude.prompt.txt");
+    const finishedPrompt = path.join(pendingDir, `${byAgent.codex!.id}.prompt.txt`);
+    const githubAbandonedPrompt = path.join(pendingDir, `${byAgent.claude!.id}.prompt.txt`);
+    const artifactsAbandonedPrompt = path.join(pendingDir, `${abandoned.attempts[0]!.id}.prompt.txt`);
+
+    harness.advanceSeconds(10 * 24 * 60 * 60);
+
+    // A Claude attempt that timed out (stale) still awaiting its session keeps its prompt file for a later attach.
+    const waiting = await harness.service.start({ handoff: "artifacts", agent: "claude", repo: harness.originBareRepo, task: "w" });
+    const waitingId = waiting.attempts[0]!.id;
+    harness.service.db.updateAttempt(waitingId, { status: "stale", sessionId: null });
+    const keptPrompt = path.join(pendingDir, `${waitingId}.prompt.txt`);
+    for (const f of [keptPrompt, unknownPrompt, finishedPrompt, githubAbandonedPrompt, artifactsAbandonedPrompt]) {
+      fs.writeFileSync(f, "prompt\n");
+    }
+    const branchExists = async (branch: string) =>
+      (await runGit(harness.originBareRepo, "branch", "--list", branch)).length > 0;
+
+    const dry = await harness.service.gc({ maxAgeDays: 7, dryRun: true });
+    expect(dry.deletedHandoffBranches.map((b) => b.split(":").pop()).sort()).toEqual(
+      [byAgent.claude!.handoffBranch, byAgent.codex!.handoffBranch].sort()
+    );
+    expect(dry.removedPendingPrompts.sort()).toEqual(
+      [finishedPrompt, unknownPrompt, githubAbandonedPrompt, artifactsAbandonedPrompt].sort()
+    );
+    expect(await branchExists(byAgent.codex!.handoffBranch)).toBe(true);
+    expect(fs.existsSync(unknownPrompt)).toBe(true);
+
+    const real = await harness.service.gc({ maxAgeDays: 7 });
+    expect(real.errors).toEqual([]);
+    expect(real.deletedHandoffBranches).toHaveLength(2);
+    expect(real.removedPendingPrompts.sort()).toEqual(dry.removedPendingPrompts.sort());
+    expect(await branchExists(byAgent.claude!.handoffBranch)).toBe(false);
+    expect(await branchExists(byAgent.codex!.handoffBranch)).toBe(false);
+    expect(await branchExists(byAgent.agy!.handoffBranch)).toBe(true);
+    expect(fs.existsSync(unknownPrompt)).toBe(false);
+    expect(fs.existsSync(finishedPrompt)).toBe(false);
+    expect(fs.existsSync(keptPrompt)).toBe(true);
+
+    // Branches already handled are not retried.
+    const again = await harness.service.gc({ maxAgeDays: 7 });
+    expect(again.deletedHandoffBranches).toEqual([]);
+  });
+
+  test("clean --rotate-agy-secret reports the manual rotation it cannot do", async () => {
+    const harness = await createIntegrationHarness();
+    const started = await harness.service.start({ handoff: "artifacts", agent: "all", repo: harness.originBareRepo, task: "r" });
+    const claudeOnly = await harness.service.clean({ runId: started.id, agent: "claude", rotateAgySecret: true });
+    expect(claudeOnly.manualAction).toBeUndefined();
+    const cleaned = await harness.service.clean({ runId: started.id, agent: "agy", rotateAgySecret: true });
+    expect(cleaned.manualAction).toContain("rotate ARTIFACTS_TOKEN");
+    const plain = await harness.service.clean({ runId: started.id, agent: "agy" });
+    expect(plain.manualAction).toBeUndefined();
   });
 });

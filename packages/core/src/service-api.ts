@@ -2,6 +2,7 @@ import type {
   AttachOptions,
   CleanOptions,
   CleanResult,
+  CompareOptions,
   CompareResult,
   DoctorResult,
   FollowupOptions,
@@ -30,7 +31,10 @@ import type {
  * by both the `farcast` CLI and the `farcast-mcp` stdio MCP server.
  */
 export interface FarcastServiceApi {
-  exec?(options: import("./compute.ts").ExecOptions, log?: (line: string) => void): Promise<import("./compute.ts").ExecResult>;
+  exec?(
+    options: import("./compute.ts").ExecOptions,
+    log?: (line: string) => void
+  ): Promise<import("./compute.ts").ExecResult | import("./compute.ts").ExecRunResult>;
   start(options: StartOptions): Promise<RunWithAttempts>;
   list(options?: ListOptions): Promise<RunWithAttempts[]>;
   getRunDetails(runId: string): Promise<RunWithDetails>;
@@ -46,7 +50,7 @@ export interface FarcastServiceApi {
   }>;
   pull(options: PullOptions): Promise<PullResult>;
   wait(options: WaitOptions): Promise<StatusResult>;
-  compare(runId: string): Promise<CompareResult>;
+  compare(runId: string, options?: CompareOptions): Promise<CompareResult>;
   ship(options: ShipOptions): Promise<ShipResult>;
   clean(options: CleanOptions): Promise<CleanResult>;
   logs(options: LogsOptions): Promise<LogsResult>;

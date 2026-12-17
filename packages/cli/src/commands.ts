@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import {
   EXIT_CODE,
   FarcastError,
@@ -14,6 +15,7 @@ import {
   hasJsonFlag,
   parseCliArgs,
   type ParsedCommand,
+  type TaskSource,
 } from "./args.ts";
 import {
   formatAttachResult,
@@ -22,6 +24,7 @@ import {
   formatDoctorResult,
   formatError,
   formatExecResult,
+  formatExecRunResult,
   formatFollowupResult,
   formatGcResult,
   formatJson,
@@ -60,6 +63,8 @@ export interface CliDeps {
   startUiServer?: StartUiServerFn;
   openUrl?: (url: string) => void;
   copyToClipboard?: (text: string) => Promise<boolean>;
+  /** Reads all of stdin for `start --task -`. */
+  readStdin?: () => Promise<string>;
 }
 
 export type RunCliDeps = CliDeps;
@@ -143,6 +148,29 @@ async function waitForShutdownSignal(): Promise<void> {
     process.on("SIGINT", onSignal);
     process.on("SIGTERM", onSignal);
   });
+}
+
+async function readTaskSource(source: TaskSource, readStdin: () => Promise<string>): Promise<string> {
+  let text: string;
+  if (source === "stdin") {
+    text = await readStdin();
+  } else {
+    try {
+      text = await fs.promises.readFile(source.file, "utf8");
+    } catch (err) {
+      throw new FarcastError(
+        "USAGE_ERROR",
+        `Cannot read --task-file "${source.file}": ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  }
+  if (!text.trim()) {
+    throw new FarcastError(
+      "USAGE_ERROR",
+      source === "stdin" ? "The task read from stdin is empty" : `--task-file "${source.file}" is empty`
+    );
+  }
+  return text;
 }
 
 export async function runCli(argv: string[], deps: CliDeps): Promise<ExitCode> {
@@ -238,8 +266,15 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<ExitCode> {
 
     switch (parsed.command) {
       case "start": {
+        if (parsed.taskSource) {
+          parsed.options.task = await readTaskSource(
+            parsed.taskSource,
+            deps.readStdin ?? (() => Bun.stdin.text())
+          );
+        }
         // repoLocalPath lets a Claude pending command `cd` back here (the service keeps it
-        // only if cwd's origin is --repo); it stays out of parsed.options so the reproducer is plain.
+        // only if cwd's origin is --repo, or infers --repo from it when omitted); it stays out
+        // of parsed.options so the reproducer is plain.
         const result = await deps.service.start({ ...parsed.options, repoLocalPath: process.cwd() });
         runId = result.id;
         summaryMessage = `Started run ${result.id} (${result.attempts.length} attempt(s))`;
@@ -303,7 +338,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<ExitCode> {
       }
 
       case "compare": {
-        const result = await deps.service.compare(parsed.options.runId);
+        const { runId: compareRunId, ...compareOptions } = parsed.options;
+        const result = await deps.service.compare(compareRunId, compareOptions);
         summaryMessage = `Compared ${result.entries.length} attempt(s)`;
         writeOut(parsed.json ? formatJson(result) : formatCompareResult(result));
         break;
@@ -318,7 +354,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<ExitCode> {
 
       case "clean": {
         const result = await deps.service.clean(parsed.options);
-        summaryMessage = `Cleaned ${result.cleanedAttempts.length} attempt(s)`;
+        summaryMessage = result.dryRun
+          ? `Dry-run clean of ${result.cleanedAttempts.length} attempt(s)`
+          : `Cleaned ${result.cleanedAttempts.length} attempt(s)`;
         writeOut(parsed.json ? formatJson(result) : formatCleanResult(result));
         break;
       }
@@ -333,6 +371,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<ExitCode> {
       case "exec": {
         if (!deps.service.exec) throw new FarcastError("UNAVAILABLE", "Remote execution unavailable");
         const result = await deps.service.exec(parsed.options, writeErr);
+        if ("attempts" in result) {
+          runId = result.runId;
+          const count = (outcome: string) => result.attempts.filter(a => a.outcome === outcome).length;
+          if (result.attempts.some(a => a.outcome === "failed" || a.outcome === "error")) exitCode = EXIT_CODE.FAILED;
+          summaryMessage = parsed.options.dryRun
+            ? `Modal dry run: ${count("preview")} previewed, ${count("skipped")} skipped`
+            : `Modal checked run: ${count("passed")} passed, ${count("failed")} failed, ${count("error")} error, ${count("skipped")} skipped`;
+          writeOut(redactSecrets(parsed.json ? formatJson(result) : formatExecRunResult(result)));
+          break;
+        }
         const failed = result.steps.some(step => step.exitCode !== 0);
         if (failed) exitCode = EXIT_CODE.FAILED;
         summaryMessage = result.dryRun ? "Modal dry run" : `Modal ran ${result.steps.length} steps`;

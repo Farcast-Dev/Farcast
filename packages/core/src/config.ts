@@ -238,7 +238,7 @@ export function loadConfig(
     overrides.worktreesDir ??
     readOptionalString(env.FARCAST_WORKTREES_DIR) ??
     fileConfig.worktreesDir ??
-    path.join(homeDir, "Hircentive", ".farcast", "worktrees");
+    path.join(farcastHome, "worktrees");
   const worktreesDir = path.resolve(expandHomeDir(rawWorktreesDir, homeDir));
 
   const rawReposCacheDir =

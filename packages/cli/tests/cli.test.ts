@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import {
   EXIT_CODE,
   FarcastError,
@@ -20,7 +23,9 @@ import type { FarcastServiceApi } from "../../core/src/service-api.ts";
 import { CLI_VERSION, HELP_TEXT, buildCliReproducer, parseCliArgs } from "../src/args.ts";
 import {
   formatAttachResult,
+  formatCleanResult,
   formatError,
+  formatGcResult,
   formatRelativeAge,
   formatStartResult,
   formatTable,
@@ -165,6 +170,15 @@ const SAMPLE_COMPARE_RESULT: CompareResult = {
         { path: "src/dispatcher.ts", insertions: 35, deletions: 10 },
         { path: "tests/dispatcher.test.ts", insertions: 13, deletions: 2 },
       ],
+      commitCount: 3,
+      uniqueFiles: [],
+      execVerdict: {
+        passed: true,
+        exitCode: 0,
+        durationMs: 4200,
+        headSha: "abcdef1234567890",
+        checkedAt: "2026-01-01T00:00:00.000Z",
+      },
       link: SAMPLE_ATTEMPT_CLAUDE.link,
       error: null,
     },
@@ -179,10 +193,14 @@ const SAMPLE_COMPARE_RESULT: CompareResult = {
       deletions: 0,
       statSummary: "",
       files: [],
+      commitCount: 0,
+      uniqueFiles: [],
+      execVerdict: null,
       link: SAMPLE_ATTEMPT_CODEX.link,
       error: "Test suite timed out",
     },
   ],
+  sharedFiles: [],
 };
 
 const SAMPLE_SHIP_RESULT: ShipResult = {
@@ -284,6 +302,9 @@ const SAMPLE_GC_RESULT: GcResult = {
   deletedArtifactsRepos: ["farcast-old-1"],
   removedWorktrees: ["/tmp/farcast/wt/old-1/claude"],
   markedStaleAttempts: ["att-old-2"],
+  deletedHandoffBranches: ["acme/app:farcast/att-old-3"],
+  skippedHandoffBranches: [],
+  removedPendingPrompts: [],
   errors: [],
 };
 
@@ -392,8 +413,6 @@ describe("parseCliArgs", () => {
       "proj-42",
       "--agy-model",
       "gemini-4-neon-low",
-      "--timeout",
-      "600",
       "--json",
       "Fix flaky webhook tests",
     ]);
@@ -410,7 +429,6 @@ describe("parseCliArgs", () => {
         env: "prod-env",
         project: "proj-42",
         agyModel: "gemini-4-neon-low",
-        timeoutSeconds: 600,
         task: "Fix flaky webhook tests",
       },
     });
@@ -435,6 +453,27 @@ describe("parseCliArgs", () => {
         task: "Implement dark mode",
       },
     });
+  });
+
+  test("parses start agent subsets, task sources, and an omitted --repo", () => {
+    const start = (argv: string[]) => parseCliArgs(["start", ...argv]);
+    expect(start(["--agent", "codex,claude,codex", "t"])).toEqual({
+      kind: "command",
+      command: "start",
+      json: false,
+      options: { agent: ["claude", "codex"], task: "t" },
+    });
+    expect(start(["--agent", "agy,agy", "--repo", "acme/widgets", "t"])).toMatchObject({
+      options: { agent: "agy", repo: "acme/widgets" },
+    });
+    expect(start(["--agent", "claude", "--task-file", "task.md"])).toEqual({
+      kind: "command",
+      command: "start",
+      json: false,
+      options: { agent: "claude", task: "" },
+      taskSource: { file: "task.md" },
+    });
+    expect(start(["--agent", "claude", "--task", "-"])).toMatchObject({ taskSource: "stdin" });
   });
 
   test("parses list with filters", () => {
@@ -538,6 +577,23 @@ describe("parseCliArgs", () => {
       options: { runId: "run-1", agent: "agy", rotateAgySecret: true },
     });
 
+    expect(parseCliArgs(["clean", "run-1", "--dry-run", "--force"])).toEqual({
+      kind: "command",
+      command: "clean",
+      json: false,
+      options: { runId: "run-1", dryRun: true, force: true },
+    });
+
+    expect(parseCliArgs(["pull", "run-1", "--force"])).toEqual({
+      kind: "command",
+      command: "pull",
+      json: false,
+      options: { runId: "run-1", force: true },
+    });
+    expect(buildCliReproducer("clean", { runId: "run-1", dryRun: true, force: true })).toBe(
+      "farcast clean run-1 --dry-run --force"
+    );
+
     expect(parseCliArgs(["logs", "run-1", "--agent", "claude", "--limit", "50"])).toEqual({
       kind: "command",
       command: "logs",
@@ -575,13 +631,17 @@ describe("parseCliArgs", () => {
       ["unknown-cmd"],
       ["--unknown-global", "list"],
       ["start", "--repo", "acme/widgets", "missing agent"],
-      ["start", "--agent", "claude", "missing repo"],
+      ["start", "--agent", "claude", "--repo", "", "task"],
       ["start", "--agent", "claude", "--repo", "acme/widgets"], // missing task
       ["start", "--agent", "claude", "--repo", "acme/widgets", "--task", "a", "b"], // both task & positional
+      ["start", "--agent", "claude", "--task-file", "t.md", "b"], // file & positional
+      ["start", "--agent", "claude", "--task-file", "t.md", "--task", "-"], // file & stdin
+      ["start", "--agent", "claude", "--task", "-", "b"], // stdin & positional
       ["start", "--agent", "invalid", "--repo", "acme/widgets", "task"],
+      ["start", "--agent", "claude,all", "task"],
+      ["start", "--agent", "claude,", "task"],
       ["start", "--agent", "claude", "--repo", "acme/widgets", "--handoff", "s3", "task"],
-      ["start", "--agent", "claude", "--repo", "acme/widgets", "--timeout", "abc", "task"],
-      ["start", "--agent", "claude", "--repo", "acme/widgets", "--timeout", "0", "task"],
+      ["start", "--agent", "claude", "--repo", "acme/widgets", "--timeout", "300", "task"], // --timeout was removed
       ["list", "--agent", "all"], // list only accepts single agent
       ["list", "--status", "bogus"],
       ["list", "--limit", "1.5"],
@@ -685,6 +745,37 @@ describe("claude attach", () => {
     expect(invocations[1]?.argsSummary).toBe("farcast attach run-abc123 https://claude.ai/code/session_01abc");
   });
 
+  test("start reads the task from --task-file or stdin and records it in the reproducer", async () => {
+    const invocations: RecordInvocationInput[] = [];
+    const { service, calls } = createMockService({
+      recordInvocation: (input) => {
+        invocations.push(input);
+      },
+    });
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "farcast-cli-task-"));
+    try {
+      const file = path.join(dir, "task.md");
+      fs.writeFileSync(file, "Fix the\nlogin form\n");
+      const deps = { service, stdout: () => {}, stderr: () => {}, now: () => FIXED_NOW };
+      expect(await runCli(["start", "--agent", "codex", "--task-file", file], deps)).toBe(EXIT_CODE.OK);
+      expect(calls[0]?.args[0]).toMatchObject({ task: "Fix the\nlogin form\n" });
+      expect(invocations[0]?.argsSummary).toBe("farcast start --agent codex 'Fix the\nlogin form\n'");
+
+      const viaStdin = { ...deps, readStdin: async () => "from stdin" };
+      expect(await runCli(["start", "--agent", "codex", "--task", "-"], viaStdin)).toBe(EXIT_CODE.OK);
+      expect(calls[1]?.args[0]).toMatchObject({ task: "from stdin" });
+
+      const empty = { ...deps, readStdin: async () => "  \n" };
+      expect(await runCli(["start", "--agent", "codex", "--task", "-"], empty)).toBe(EXIT_CODE.USAGE);
+      expect(await runCli(["start", "--agent", "codex", "--task-file", path.join(dir, "missing.md")], deps)).toBe(
+        EXIT_CODE.USAGE
+      );
+      expect(calls).toHaveLength(2);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("start copies a pending cloud command to the clipboard, except with --json", async () => {
     const pendingCommand = `claude --cloud "$(cat '/tmp/farcast/pending/att-claude-1.prompt.txt')"`;
     const { service } = createMockService({
@@ -734,15 +825,35 @@ describe("claude attach", () => {
 });
 
 describe("buildCliReproducer and formatters", () => {
+  test("gc output lists handoff branches and pending prompts; clean shows the manual agy rotation", () => {
+    const gcOut = formatGcResult({ ...SAMPLE_GC_RESULT, removedPendingPrompts: ["/tmp/p/x.prompt.txt"] });
+    expect(gcOut).toContain("Branches deleted:        1");
+    expect(gcOut).toContain("acme/app:farcast/att-old-3");
+    expect(gcOut).toContain("/tmp/p/x.prompt.txt");
+
+    const cleanBase = {
+      runId: "run-1",
+      cleanedAttempts: [
+        { attemptId: "a1", agent: "agy" as const, artifactsDeleted: true, tokensRevoked: 1, worktreeRemoved: false },
+      ],
+    };
+    expect(formatCleanResult(cleanBase)).not.toContain("ACTION REQUIRED");
+    expect(formatCleanResult({ ...cleanBase, manualAction: "rotate ARTIFACTS_TOKEN yourself" })).toContain(
+      "ACTION REQUIRED: rotate ARTIFACTS_TOKEN yourself"
+    );
+  });
+
   test("buildCliReproducer formats records and raw arrays with shell quoting and redaction", () => {
     expect(
       buildCliReproducer("start", {
         agent: "claude",
         repo: "acme/widgets",
-        timeoutSeconds: 300,
         task: "Fix tests for 'edge' case",
       })
-    ).toBe(`farcast start --agent claude --repo acme/widgets --timeout 300 'Fix tests for '\\''edge'\\'' case'`);
+    ).toBe(`farcast start --agent claude --repo acme/widgets 'Fix tests for '\\''edge'\\'' case'`);
+    expect(buildCliReproducer("start", { agent: ["claude", "codex"], task: "t" })).toBe(
+      "farcast start --agent claude,codex t"
+    );
 
     expect(
       buildCliReproducer("ship", {
@@ -844,8 +955,6 @@ describe("runCli all 14 commands (human and --json modes)", () => {
         "main",
         "--handoff",
         "artifacts",
-        "--timeout",
-        "300",
         "Add retry logic to webhook dispatcher",
       ],
       expectedMethod: "start",
@@ -854,7 +963,6 @@ describe("runCli all 14 commands (human and --json modes)", () => {
         repo: "acme/widgets",
         base: "main",
         handoff: "artifacts",
-        timeoutSeconds: 300,
         task: "Add retry logic to webhook dispatcher",
         repoLocalPath: process.cwd(),
       },
@@ -934,6 +1042,9 @@ describe("runCli all 14 commands (human and --json modes)", () => {
         "-12",
         "src/dispatcher.ts (+35/-10)",
         "Test suite timed out",
+        "COMMITS",
+        "EXEC",
+        "pass",
       ],
     },
     {
@@ -1294,5 +1405,49 @@ describe("neutralizeTerminalControls", () => {
   test("keeps --json output parseable when payloads contain DEL/C1 controls", () => {
     const json = JSON.stringify({ log: "a\u009b2J\u007fb" });
     expect(JSON.parse(neutralizeTerminalControls(json))).toEqual({ log: "a\u009b2J\u007fb" });
+  });
+});
+
+describe("formatCleanResult", () => {
+  test("lists what a dry run would delete and notes a kept handoff branch", () => {
+    const text = formatCleanResult({
+      runId: "run-1",
+      dryRun: true,
+      cleanedAttempts: [
+        {
+          attemptId: "run-1-codex",
+          agent: "codex",
+          artifactsDeleted: false,
+          tokensRevoked: 0,
+          worktreeRemoved: false,
+          wouldDelete: ["worktree /tmp/wt"],
+          handoffSkipped: "Kept handoff branch farcast/run-1-codex: PR https://github.com/a/b/pull/1 uses it",
+          warning: "clean will refuse without --force: checkout \"/tmp/wt\": it has uncommitted changes",
+        },
+      ],
+    });
+    expect(text).toContain("Dry run: clean run-1 would delete:");
+    expect(text).toContain("codex (run-1-codex): worktree /tmp/wt");
+    expect(text).toContain("Kept handoff branch farcast/run-1-codex");
+    expect(text).toContain("WARNING clean will refuse without --force");
+    expect(text).not.toContain("ACTION REQUIRED");
+    const withAction = formatCleanResult({ runId: "run-1", dryRun: true, cleanedAttempts: [], manualAction: "rotate it" });
+    expect(withAction).toContain("ACTION REQUIRED: rotate it");
+
+    const real = formatCleanResult({
+      runId: "run-1",
+      dryRun: false,
+      cleanedAttempts: [
+        {
+          attemptId: "run-1-codex",
+          agent: "codex",
+          artifactsDeleted: false,
+          tokensRevoked: 0,
+          worktreeRemoved: true,
+          handoffSkipped: "Kept handoff branch farcast/run-1-codex",
+        },
+      ],
+    });
+    expect(real).toContain("NOTE codex (run-1-codex): Kept handoff branch farcast/run-1-codex");
   });
 });

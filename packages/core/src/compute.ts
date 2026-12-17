@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import type { CommandRunner } from "./exec.ts";
 import { redactSecrets } from "./redact.ts";
-import { FarcastError } from "./types.ts";
+import { FarcastError, type AgentName, type ExecVerdict } from "./types.ts";
 
 export interface ComputeConfig {
   provider?: "modal";
@@ -17,6 +17,10 @@ export interface ComputeConfig {
 
 export interface ExecOptions {
   repo?: string;
+  /** Run the commands on each pulled worktree of this run (unique prefix allowed); excludes repo. */
+  runId?: string;
+  /** With runId: only this agent's attempt. */
+  agent?: AgentName;
   workdir?: string;
   image?: string;
   cpu?: number;
@@ -153,14 +157,14 @@ function stack(root: string, files: string[]) {
   return { image: "debian:bookworm-slim", domains: [] as string[], setup: "" };
 }
 
-function makePlan(
-  opts: ExecOptions,
-  config: ComputeConfig,
-  root: string,
-  files: string[],
-  excluded: string[],
-  envKeys: string[],
-) {
+/**
+ * Checks that do not depend on the checkout. `exec --run` runs them once, before any sandbox, so
+ * bad options abort instead of being reported once per worktree.
+ */
+export function validateExecOptions(opts: ExecOptions, config: ComputeConfig) {
+  if (!opts.commands.length && !opts.dryRun) invalid("Supply commands after --");
+  if (opts.commands.some((c) => !c.trim() || redactSecrets(c) !== c))
+    invalid("Empty command or suspected credential in command");
   if (config.invalidReason) invalid(config.invalidReason);
   if (
     (config.provider && config.provider !== "modal") ||
@@ -179,44 +183,77 @@ function makePlan(
     normalizedWorkdir.startsWith("../")
   )
     invalid("Use a repo-relative workdir");
+  const timeoutSeconds = opts.timeoutSeconds ?? config.timeoutSeconds ?? 900;
+  if (!Number.isSafeInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 86400)
+    invalid("Timeout must be 1–86400 seconds");
+  if ((opts.allow ?? []).some((d) => !/^(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,}$/i.test(d)))
+    invalid("Use exact hostnames with --allow");
+  if (opts.image !== undefined && !/^[a-z0-9][a-z0-9./_:@-]*$/i.test(opts.image))
+    invalid("Invalid image reference");
+  return {
+    workdir: normalizedWorkdir,
+    timeoutSeconds,
+    cpu: range(config.cpu, opts.cpu, 4, 16),
+    memoryGiB: range(config.memoryGiB, opts.memoryGiB, 16, 32),
+    env: parseEnv(opts.env),
+  };
+}
+
+function makePlan(
+  opts: ExecOptions,
+  config: ComputeConfig,
+  checked: ReturnType<typeof validateExecOptions>,
+  root: string,
+  files: string[],
+  excluded: string[],
+) {
+  const { workdir, timeoutSeconds, cpu, memoryGiB } = checked;
   const resolvedWorkdir = path.join(root, workdir);
   if (!fs.statSync(resolvedWorkdir, { throwIfNoEntry: false })?.isDirectory())
     invalid("Workdir does not exist or is not a directory");
   const realWorkdir = fs.realpathSync(resolvedWorkdir);
   if (realWorkdir !== root && !realWorkdir.startsWith(root + path.sep))
     invalid("Use a repo-relative workdir");
-  if (normalizedWorkdir !== ".") {
-    const prefix = normalizedWorkdir + "/";
+  if (workdir !== ".") {
+    const prefix = workdir + "/";
     if (!files.some((f) => f.startsWith(prefix)))
-      invalid(`Workdir "${normalizedWorkdir}" has no eligible files to upload`);
+      invalid(`Workdir "${workdir}" has no eligible files to upload`);
   }
-  const timeoutSeconds = opts.timeoutSeconds ?? config.timeoutSeconds ?? 900;
-  if (!Number.isSafeInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 86400)
-    invalid("Timeout must be 1–86400 seconds");
   const detected = stack(root, files);
   const domains = [...new Set([...detected.domains, ...(opts.allow ?? [])])];
-  if (domains.some((d) => !/^(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,}$/i.test(d)))
-    invalid("Use exact hostnames with --allow");
-  if (opts.image !== undefined && !/^[a-z0-9][a-z0-9./_:@-]*$/i.test(opts.image))
-    invalid("Invalid image reference");
   return {
     provider: "modal",
     files,
     excluded,
     domains,
-    envKeys,
-    workdir: normalizedWorkdir,
+    envKeys: Object.keys(checked.env),
+    workdir,
     timeoutSeconds,
     image: opts.image ?? detected.image,
     setup: opts.image ? "" : detected.setup,
-    cpu: range(config.cpu, opts.cpu, 4, 16),
-    memoryGiB: range(config.memoryGiB, opts.memoryGiB, 16, 32),
+    cpu,
+    memoryGiB,
     keepGoing: opts.keepGoing ?? config.keepGoing === true,
   };
 }
 
 export type ComputePlan = ReturnType<typeof makePlan>;
 export type ExecResult = { plan: ComputePlan; dryRun: boolean; steps: StepResult[] };
+
+export interface ExecAttemptResult {
+  attemptId: string;
+  agent: AgentName;
+  worktreePath: string | null;
+  outcome: "passed" | "failed" | "skipped" | "error" | "preview";
+  reason?: string;
+  verdict?: ExecVerdict;
+  result?: ExecResult;
+}
+
+export interface ExecRunResult {
+  runId: string;
+  attempts: ExecAttemptResult[];
+}
 
 export async function executeCompute(
   opts: ExecOptions,
@@ -225,14 +262,16 @@ export async function executeCompute(
   provider?: ComputeProvider,
   log: (line: string) => void = () => {},
 ): Promise<ExecResult> {
-  if (!opts.commands.length && !opts.dryRun) invalid("Supply commands after --");
-  if (opts.commands.some((c) => !c.trim() || redactSecrets(c) !== c))
-    invalid("Empty command or suspected credential in command");
+  const checked = validateExecOptions(opts, config);
   const repo = opts.repo ?? ".";
   if (!fs.statSync(repo, { throwIfNoEntry: false })?.isDirectory())
     invalid("Repository directory does not exist");
   const root = fs.realpathSync(repo);
-  const git = await runner.run(["git", "ls-files", "-co", "--exclude-standard", "-z"], { cwd: root });
+  // The checkout may be an agent's untrusted worktree: never run its hooks or fsmonitor.
+  const git = await runner.run(
+    ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "ls-files", "-co", "--exclude-standard", "-z"],
+    { cwd: root },
+  );
   if (git.exitCode) invalid("Run inside a Git repository or use --repo");
   const files: string[] = [],
     excluded: string[] = [];
@@ -249,9 +288,9 @@ export async function executeCompute(
       excluded.push(name);
     } else files.push(name);
   }
-  const env = parseEnv(opts.env);
+  const env = checked.env;
   const envValues = Object.values(env);
-  const plan = makePlan(opts, config, root, files, excluded, Object.keys(env));
+  const plan = makePlan(opts, config, checked, root, files, excluded);
   if (opts.dryRun) return { plan, dryRun: true, steps: [] };
   if (!provider?.configured())
     throw new FarcastError("UNAVAILABLE", "Configure Modal first with modal setup");

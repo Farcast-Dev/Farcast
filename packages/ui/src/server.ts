@@ -4,6 +4,7 @@ import { isIP } from "node:net";
 import path from "node:path";
 import {
   FarcastError,
+  redactSecrets,
   type AgentName,
   type AttemptRecord,
   type FarcastServiceApi,
@@ -28,6 +29,8 @@ export interface StartFarcastUiServerOptions {
   heartbeatIntervalMs?: number;
   /** Per-session secret required on every data request. Defaults to a random token; `null` disables it. */
   accessToken?: string | null;
+  /** Minimum time between `POST /api/refresh` calls for one run. Defaults to 10s. */
+  refreshMinIntervalMs?: number;
 }
 
 export interface FarcastUiServerHandle {
@@ -68,6 +71,10 @@ function tokensEqual(a: string, b: string): boolean {
   const left = Buffer.from(a);
   const right = Buffer.from(b);
   return left.length === right.length && crypto.timingSafeEqual(left, right);
+}
+
+function errorMessage(err: unknown): string {
+  return redactSecrets(err instanceof Error ? err.message : String(err));
 }
 
 function readCookie(header: string | null, name: string): string | null {
@@ -211,6 +218,7 @@ async function loadSnapshot(
         worktreePath: attempt.worktreePath,
         prUrl: attempt.prUrl,
         error: attempt.error,
+        execVerdict: attempt.execVerdict ?? null,
       });
     }
 
@@ -270,6 +278,8 @@ export function startFarcastUiServer(
   const requestedPort = options.port ?? 4319;
   const pollIntervalMs = options.pollIntervalMs ?? 1000;
   const heartbeatIntervalMs = options.heartbeatIntervalMs ?? 15_000;
+  const refreshMinIntervalMs = options.refreshMinIntervalMs ?? 10_000;
+  const lastRefreshAt = new Map<string, number>();
   const html = resolveHtml(options.html);
   const service = options.service;
   const accessToken =
@@ -289,16 +299,28 @@ export function startFarcastUiServer(
         return jsonResponse({ error: "Host not allowed" }, 421);
       }
 
-      if (req.method !== "GET" && req.method !== "HEAD") {
-        return jsonResponse({ error: "Method not allowed" }, 405);
-      }
-
       const url = new URL(req.url);
       const pathname = url.pathname;
 
+      // `POST /api/refresh` is the only endpoint that changes state.
+      const isRefresh = pathname === "/api/refresh";
+      if (isRefresh ? req.method !== "POST" : req.method !== "GET" && req.method !== "HEAD") {
+        return jsonResponse({ error: "Method not allowed" }, 405);
+      }
+      if (isRefresh) {
+        if (accessToken === null) {
+          return jsonResponse({ error: "Refresh requires the monitor's access token" }, 403);
+        }
+        const origin = req.headers.get("origin");
+        if (origin !== null && origin !== `http://${req.headers.get("host")}`) {
+          return jsonResponse({ error: "Cross-origin refresh rejected" }, 403);
+        }
+      }
+
       // Loopback is reachable by every local user, so data requires the per-session token.
       if (accessToken !== null && pathname !== "/favicon.ico" && pathname !== "/api/health") {
-        const queryToken = url.searchParams.get("token");
+        // A state-changing request must not authenticate with a URL token.
+        const queryToken = isRefresh ? null : url.searchParams.get("token");
         const isPage = pathname === "/" || pathname === "/index.html";
         if (isPage && queryToken !== null && tokensEqual(queryToken, accessToken)) {
           url.searchParams.delete("token");
@@ -356,8 +378,61 @@ export function startFarcastUiServer(
           const snapshot = await loadSnapshot(service, runId);
           return jsonResponse(snapshot);
         } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          return jsonResponse({ error: message }, 500);
+          return jsonResponse({ error: errorMessage(err) }, 500);
+        }
+      }
+
+      if (isRefresh) {
+        const requestedRunId = url.searchParams.get("run")?.trim();
+        if (!requestedRunId) {
+          return jsonResponse({ error: "Missing run" }, 400);
+        }
+        // Key the limiter on the canonical run ID so prefixes cannot bypass it, and never store unknown IDs.
+        let runId: string;
+        try {
+          runId = (await service.getRunDetails(requestedRunId)).id;
+        } catch (err) {
+          if (err instanceof FarcastError && (err.code === "NOT_FOUND" || err.code === "USAGE_ERROR")) {
+            return jsonResponse({ error: redactSecrets(err.message) }, 404);
+          }
+          return jsonResponse({ error: errorMessage(err) }, 500);
+        }
+        const nowMs = Date.now();
+        for (const [id, at] of lastRefreshAt) {
+          if (nowMs - at >= refreshMinIntervalMs) lastRefreshAt.delete(id);
+        }
+        const last = lastRefreshAt.get(runId);
+        if (last !== undefined && nowMs - last < refreshMinIntervalMs) {
+          const retryAfterSeconds = Math.ceil((refreshMinIntervalMs - (nowMs - last)) / 1000);
+          return new Response(JSON.stringify({ error: "Refresh rate limited", retryAfterSeconds }), {
+            status: 429,
+            headers: {
+              ...SECURITY_HEADERS,
+              "Content-Type": "application/json; charset=utf-8",
+              "Cache-Control": "no-store",
+              "Retry-After": String(retryAfterSeconds),
+            },
+          });
+        }
+        lastRefreshAt.set(runId, nowMs);
+        try {
+          // resultOnly: one cheap handoff-branch check per attempt; agent CLIs are not asked.
+          const result = await service.status({ runId, resultOnly: true });
+          const run = result.runs[0];
+          return jsonResponse({
+            runId: run?.run.id ?? runId,
+            attempts: (run?.attempts ?? []).map((a) => ({
+              attemptId: a.attempt.id,
+              agent: a.attempt.agent,
+              status: a.attempt.status,
+              changed: a.changed,
+            })),
+          });
+        } catch (err) {
+          if (err instanceof FarcastError && err.code === "NOT_FOUND") {
+            return jsonResponse({ error: redactSecrets(err.message) }, 404);
+          }
+          return jsonResponse({ error: errorMessage(err) }, 500);
         }
       }
 
@@ -380,9 +455,9 @@ export function startFarcastUiServer(
           return jsonResponse({ run, logs });
         } catch (err) {
           if (err instanceof FarcastError && err.code === "NOT_FOUND") {
-            return jsonResponse({ error: err.message }, 404);
+            return jsonResponse({ error: redactSecrets(err.message) }, 404);
           }
-          const message = err instanceof Error ? err.message : String(err);
+          const message = errorMessage(err);
           if (message.toLowerCase().includes("not found")) {
             return jsonResponse({ error: message }, 404);
           }

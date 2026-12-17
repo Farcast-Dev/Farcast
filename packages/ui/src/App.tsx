@@ -1,4 +1,4 @@
-import { AlertTriangle, Eye, Layers, Plug, Terminal } from "lucide-react";
+import { AlertTriangle, Eye, Layers, Plug, RefreshCw, Terminal } from "lucide-react";
 import * as React from "react";
 import { ActivityFeed } from "@/components/ActivityFeed";
 import { AgentInspectorDialog } from "@/components/AgentInspectorDialog";
@@ -57,6 +57,44 @@ function StatusSummary({ snapshot }: { snapshot: MonitorSnapshot }): React.React
         </span>
       )}
     </div>
+  );
+}
+
+// Asks the server for one handoff-branch check of the run; the SSE feed shows any change.
+function RefreshRunButton({ runId }: { runId: string }): React.ReactElement {
+  const [pending, setPending] = React.useState(false);
+  const [note, setNote] = React.useState<string | null>(null);
+  const refresh = async () => {
+    setPending(true);
+    setNote(null);
+    try {
+      const res = await fetch(`/api/refresh?run=${encodeURIComponent(runId)}`, {
+        method: "POST",
+        cache: "no-store",
+      });
+      const body = (await res.json().catch(() => ({}))) as { error?: string; retryAfterSeconds?: number };
+      if (res.status === 429) setNote(`Try again in ${body.retryAfterSeconds ?? 10}s`);
+      else if (!res.ok) setNote(body.error ?? `Refresh failed (${res.status})`);
+    } catch {
+      setNote("Refresh failed");
+    } finally {
+      setPending(false);
+    }
+  };
+  return (
+    <span className="inline-flex items-center gap-2 text-xs text-muted-foreground">
+      {note && <span>{note}</span>}
+      <Button
+        variant="outline"
+        size="xs"
+        disabled={pending}
+        onClick={() => void refresh()}
+        title="Check this run's handoff branches for pushed results"
+      >
+        <RefreshCw className="size-3" />
+        Refresh
+      </Button>
+    </span>
   );
 }
 
@@ -189,7 +227,12 @@ export function App(): React.ReactElement {
       <main className="mx-auto w-full max-w-7xl flex-1 px-5 py-6 sm:px-8 sm:py-8">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
           <h1 className="font-semibold font-heading text-3xl tracking-tight">Remote agents</h1>
-          <StatusSummary snapshot={snapshot} />
+          <div className="flex flex-wrap items-center gap-3">
+            <StatusSummary snapshot={snapshot} />
+            {isLive && snapshot.activeRunId && (
+              <RefreshRunButton key={snapshot.activeRunId} runId={snapshot.activeRunId} />
+            )}
+          </div>
         </div>
 
         {warningMessage && (

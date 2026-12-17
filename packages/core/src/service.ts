@@ -13,15 +13,25 @@ import {
   type HandoffProvider,
 } from "./artifacts.ts";
 import { CfCliArtifactsClient } from "./artifacts-cf-cli.ts";
-import { executeCompute, type ComputeProvider, type ExecOptions } from "./compute.ts";
+import {
+  executeCompute,
+  validateExecOptions,
+  type ComputeProvider,
+  type ExecAttemptResult,
+  type ExecOptions,
+  type ExecResult,
+  type ExecRunResult,
+} from "./compute.ts";
 import { ensureFarcastDirs, loadConfig, type FarcastConfig } from "./config.ts";
 import { FarcastDb } from "./db.ts";
 import { BunCommandRunner, type CommandRunner } from "./exec.ts";
 import {
   assertSafeGitRef,
   assertSafeGitRemote,
+  assertSafeRepoPath,
   GitWorktreeManager,
   remoteMatchesRepo,
+  repoFromOriginUrl,
   sameSha,
   toRepoSlug,
 } from "./git.ts";
@@ -34,15 +44,18 @@ import {
   FarcastError,
   type AgentAdapter,
   type AgentName,
+  type AgentSelection,
   type AttachOptions,
   type AttemptRecord,
   type AttemptStatus,
   type CleanOptions,
   type CleanResult,
   type CompareEntry,
+  type CompareOptions,
   type CompareResult,
   type DoctorCheckItem,
   type DoctorResult,
+  type ExecVerdict,
   type FollowupOptions,
   type GcOptions,
   type GcResult,
@@ -73,10 +86,27 @@ import {
 } from "./types.ts";
 
 const ALL_AGENTS: readonly AgentName[] = ["claude", "codex", "agy"];
+
+/** Expands "all" and deduplicates a subset, keeping the canonical claude, codex, agy order. */
+function resolveAgentSelection(selection: AgentSelection): AgentName[] {
+  const requested: readonly string[] =
+    selection === "all" ? ALL_AGENTS : typeof selection === "string" ? [selection] : selection;
+  const unknown = requested.filter((a) => !(ALL_AGENTS as readonly string[]).includes(a));
+  if (unknown.length > 0 || requested.length === 0) {
+    throw new FarcastError(
+      "USAGE_ERROR",
+      unknown.length > 0
+        ? `Unknown agent(s): ${unknown.join(", ")}. Expected claude, codex, agy, or all`
+        : "Choose at least one agent"
+    );
+  }
+  return ALL_AGENTS.filter((a) => requested.includes(a));
+}
 const TERMINAL_STATUSES = new Set<AttemptStatus>(["done", "failed", "stopped", "stale"]);
 const WAIT_BASE_INTERVAL_MS = 15_000;
 const WAIT_MAX_INTERVAL_MS = 120_000;
 const WAIT_AGENT_CHECK_INTERVAL_MS = 600_000;
+export const COMPARE_FILE_PATCH_MAX_BYTES = 64 * 1024;
 
 export interface FarcastServiceDependencies {
   compute?: ComputeProvider;
@@ -179,7 +209,7 @@ function parseTimestampMs(iso: string | null | undefined, fallback: number): num
 }
 
 function staleWorktreeMessage(attempt: AttemptRecord): string {
-  return `The checkout of ${attempt.agent} does not contain its latest result ${attempt.resultSha?.slice(0, 12)}; run \`farcast pull\` to replace it (local edits there are discarded)`;
+  return `The checkout of ${attempt.agent} does not contain its latest result ${attempt.resultSha?.slice(0, 12)}; run \`farcast pull\` to replace it (add \`--force\` to discard local edits there)`;
 }
 
 export class FarcastService implements FarcastServiceApi {
@@ -195,7 +225,8 @@ export class FarcastService implements FarcastServiceApi {
   private readonly sleepImpl: (ms: number) => Promise<void>;
   private readonly nowImpl: () => Date;
   private readonly idGenerator: () => string;
-  private cachedArtifactsProvider: ArtifactsHandoffProvider | null = null;
+  // The in-flight init is cached so concurrent status polls share one client lookup.
+  private cachedArtifactsProvider: Promise<ArtifactsHandoffProvider> | null = null;
   private cachedGitHubProvider: GitHubHandoffProvider | null = null;
 
   constructor(deps: FarcastServiceDependencies = {}) {
@@ -301,11 +332,12 @@ export class FarcastService implements FarcastServiceApi {
     }
 
     if (!this.cachedArtifactsProvider) {
-      const client = await this.getArtifactsClient(true);
-      this.cachedArtifactsProvider = new ArtifactsHandoffProvider({
-        client: client!,
-        config: this.config,
-        runner: this.runner,
+      const pending = this.getArtifactsClient(true).then(
+        (client) => new ArtifactsHandoffProvider({ client: client!, config: this.config, runner: this.runner })
+      );
+      this.cachedArtifactsProvider = pending;
+      pending.catch(() => {
+        if (this.cachedArtifactsProvider === pending) this.cachedArtifactsProvider = null;
       });
     }
     return this.cachedArtifactsProvider;
@@ -347,15 +379,21 @@ export class FarcastService implements FarcastServiceApi {
     return filtered;
   }
 
-  /** Returns `dir` only when it is a git checkout whose origin is `repo`; otherwise undefined. */
-  private async checkoutOfRepo(dir: string | undefined, repo: string): Promise<string | undefined> {
+  /** The `origin` URL of the git checkout at `dir`, or undefined if it is not one. */
+  private async originUrlOf(dir: string | undefined): Promise<string | undefined> {
     if (!dir) return undefined;
     try {
       const res = await this.runner.run(["git", "-C", dir, "remote", "get-url", "origin"], { timeoutMs: 10_000 });
-      return res.exitCode === 0 && remoteMatchesRepo(res.stdout, repo) ? dir : undefined;
+      return res.exitCode === 0 && res.stdout.trim() ? res.stdout.trim() : undefined;
     } catch {
       return undefined;
     }
+  }
+
+  /** Returns `dir` only when it is a git checkout whose origin is `repo`; otherwise undefined. */
+  private async checkoutOfRepo(dir: string | undefined, repo: string): Promise<string | undefined> {
+    const origin = await this.originUrlOf(dir);
+    return origin && remoteMatchesRepo(origin, repo) ? dir : undefined;
   }
 
   async start(options: StartOptions): Promise<RunWithAttempts> {
@@ -363,15 +401,21 @@ export class FarcastService implements FarcastServiceApi {
     if (!task) {
       throw new FarcastError("USAGE_ERROR", "Task description is required");
     }
-    const repoInput = options.repo?.trim();
+    let repoInput = options.repo?.trim();
     if (!repoInput) {
-      throw new FarcastError("USAGE_ERROR", "Repository (--repo) is required");
+      const origin = await this.originUrlOf(options.repoLocalPath);
+      if (!origin) {
+        throw new FarcastError(
+          "USAGE_ERROR",
+          "Repository (--repo) is required: pass --repo <owner/repo>, or run from a git clone with an origin remote"
+        );
+      }
+      repoInput = repoFromOriginUrl(origin);
     }
     const repo = assertSafeGitRemote(repoInput);
     const baseBranch = assertSafeGitRef(options.base?.trim() || "main", "base branch");
     const handoffMode: HandoffMode = options.handoff ?? "github";
-    const agents: AgentName[] =
-      options.agent === "all" ? [...ALL_AGENTS] : [options.agent];
+    const agents = resolveAgentSelection(options.agent);
 
     // Ensure handoff provider is available before creating rows if possible.
     const handoffProvider = await this.getHandoffProvider(handoffMode);
@@ -578,9 +622,8 @@ export class FarcastService implements FarcastServiceApi {
     const reportRuns: StatusResult["runs"] = [];
 
     for (const run of targetRuns) {
-      const attemptReports: StatusAttemptReport[] = [];
-
-      for (const attempt of run.attempts) {
+      // bun:sqlite writes are synchronous, so a run's attempts can be polled concurrently.
+      const polled = await Promise.all(run.attempts.map(async (attempt) => {
         const previousStatus = attempt.status;
         const previousReported = attempt.lastReportedStatus;
         let updatedAttempt = attempt;
@@ -598,7 +641,19 @@ export class FarcastService implements FarcastServiceApi {
         if (awaitingAttach) {
           message = `Waiting for the Claude cloud session you start with the printed \`claude --cloud\` command; its result is picked up automatically (\`farcast attach ${run.id} <session-url>\` is optional, for the link and follow-ups)`;
         }
+        // The all-runs view stops asking about attempts that went stale a full stale window ago;
+        // `status <run>` still checks them.
+        const staleUpdatedMs = Date.parse(attempt.updatedAt);
+        const longStale =
+          !options.runId &&
+          attempt.status === "stale" &&
+          Number.isFinite(staleUpdatedMs) &&
+          (this.nowImpl().getTime() - staleUpdatedMs) / 1000 > staleTimeoutSeconds;
+        if (longStale) {
+          message = `Stale; not re-checked in the all-runs view (run \`farcast status ${run.id}\` to check it)`;
+        }
         const shouldPoll =
+          !longStale &&
           (attempt.status === "queued" ||
             attempt.status === "running" ||
             attempt.status === "stale");
@@ -699,6 +754,10 @@ export class FarcastService implements FarcastServiceApi {
               ...(foundSessionId ? { sessionId: foundSessionId } : {}),
               status: nextStatus,
               resultSha: resolvedSha ?? attempt.resultSha,
+              // A new result means the handoff branch is live again, so clean/gc must see it.
+              ...(resolvedSha && resolvedSha !== attempt.resultSha && attempt.handoffCleanedAt
+                ? { handoffCleanedAt: null }
+                : {}),
               link: nextLink,
               error: errorText,
               finishedAt,
@@ -723,17 +782,18 @@ export class FarcastService implements FarcastServiceApi {
           updatedAttempt = { ...updatedAttempt, lastReportedStatus: updatedAttempt.status };
         }
 
-        if (!options.changed || changedSinceLastReport) {
-          attemptReports.push({
-            attempt: updatedAttempt,
-            previousStatus,
-            changed: changedSinceLastReport,
-            adapterState,
-            resultSha: updatedAttempt.resultSha,
-            ...(message ? { message } : {}),
-          });
-        }
-      }
+        if (options.changed && !changedSinceLastReport) return null;
+        const report: StatusAttemptReport = {
+          attempt: updatedAttempt,
+          previousStatus,
+          changed: changedSinceLastReport,
+          adapterState,
+          resultSha: updatedAttempt.resultSha,
+          ...(message ? { message } : {}),
+        };
+        return report;
+      }));
+      const attemptReports = polled.filter((r): r is StatusAttemptReport => r !== null);
 
       if (!options.changed || attemptReports.length > 0) {
         reportRuns.push({
@@ -779,6 +839,8 @@ export class FarcastService implements FarcastServiceApi {
       this.db.updateAttempt(attempt.id, {
         ...(foundSessionId ? { sessionId: foundSessionId } : {}),
         ...(currentHead && !sameSha(currentHead, attempt.baseSha) ? { resultSha: currentHead } : {}),
+        // The agent pushes to the handoff branch again, so clean/gc must see it.
+        ...(attempt.handoffCleanedAt ? { handoffCleanedAt: null } : {}),
         status: "running",
         link: nextLink,
         // Stale detection measures from startedAt; the follow-up starts a new stretch of work.
@@ -813,25 +875,40 @@ export class FarcastService implements FarcastServiceApi {
     if (!attempt) {
       throw new FarcastError("NOT_FOUND", `Run "${run.id}" has no ${agent} attempt`);
     }
-    if (!isAwaitingAttach(attempt)) {
+    if (attempt.sessionId) {
       throw new FarcastError(
         "USAGE_ERROR",
-        `Attempt "${attempt.id}" is ${attempt.status}${attempt.sessionId ? ` with session ${attempt.sessionId}` : ""}; only queued attempts awaiting a session can be attached`
+        `Attempt "${attempt.id}" already has session ${attempt.sessionId}`
+      );
+    }
+    // A late attach (after the result arrived or the attempt went stale) only records the session,
+    // so follow-ups work; a done attempt keeps its status and result.
+    const lateAttach = attempt.status === "done" || attempt.status === "stale";
+    if (!isAwaitingAttach(attempt) && !lateAttach) {
+      throw new FarcastError(
+        "USAGE_ERROR",
+        `Attempt "${attempt.id}" is ${attempt.status}; only queued, stale, or done attempts without a session can be attached`
       );
     }
 
     const target = await adapter.attach(attempt, session);
-    const attached = this.db.updateAttempt(attempt.id, {
-      status: "running",
-      sessionId: target.sessionId,
-      link: target.link,
-      startedAt: this.nowImpl().toISOString(),
-      error: null,
-    });
+    const attached = this.db.updateAttempt(
+      attempt.id,
+      attempt.status === "done"
+        ? { sessionId: target.sessionId, link: target.link }
+        : {
+            status: "running",
+            sessionId: target.sessionId,
+            link: target.link,
+            startedAt: this.nowImpl().toISOString(),
+            error: null,
+            ...(attempt.handoffCleanedAt ? { handoffCleanedAt: null } : {}),
+          }
+    );
     this.db.addEvent(
       attempt.id,
       "attached",
-      `Attached Claude cloud session ${target.sessionId}${target.link ? ` (${target.link})` : ""}`
+      `Attached Claude cloud session ${target.sessionId}${target.link ? ` (${target.link})` : ""}${lateAttach ? ` to ${attempt.status} attempt` : ""}`
     );
     return {
       ...run,
@@ -930,6 +1007,7 @@ export class FarcastService implements FarcastServiceApi {
           readAccess,
           worktreesDir: this.config.worktreesDir,
           multiAgent,
+          force: options.force,
         });
       } finally {
         // Least privilege: the read token is only needed for this fetch.
@@ -943,6 +1021,12 @@ export class FarcastService implements FarcastServiceApi {
         ...(keepsWaiting ? {} : { error: null }),
         resultSha: res.resultSha,
         worktreePath: res.worktreePath,
+        ...(attempt.handoffCleanedAt ? { handoffCleanedAt: null } : {}),
+        // A verdict for another commit, or for uncommitted edits the pull reset, no longer describes this checkout.
+        ...(attempt.execVerdict &&
+        (attempt.execVerdict.dirty || !sameSha(attempt.execVerdict.headSha, res.resultSha))
+          ? { execVerdict: null }
+          : {}),
         finishedAt: keepsWaiting ? attempt.finishedAt : attempt.finishedAt ?? this.nowImpl().toISOString(),
       });
       this.db.addEvent(
@@ -1020,7 +1104,8 @@ export class FarcastService implements FarcastServiceApi {
     return result ?? { runs: [] };
   }
 
-  async compare(runId: string): Promise<CompareResult> {
+  async compare(runId: string, options: CompareOptions = {}): Promise<CompareResult> {
+    const file = options.file !== undefined ? assertSafeRepoPath(options.file) : undefined;
     let run = this.requireRunWithAttempts(runId);
 
     // Refresh any non-terminal attempts first.
@@ -1030,8 +1115,10 @@ export class FarcastService implements FarcastServiceApi {
     }
 
     const entries: CompareEntry[] = [];
+    const diffed: CompareEntry[] = [];
 
     for (const attempt of run.attempts) {
+      const execVerdict = attempt.execVerdict ?? null;
       let worktreePath = attempt.worktreePath;
       let resultSha = attempt.resultSha;
       let error = attempt.error;
@@ -1062,12 +1149,21 @@ export class FarcastService implements FarcastServiceApi {
 
       if (!staleCheckout && worktreePath && fs.existsSync(worktreePath)) {
         try {
-          const diff = await this.git.computeDiffStats({
+          const diffParams = {
             worktreePath,
             baseRef: attempt.baseSha ?? run.baseBranch,
             resultSha: resultSha ?? undefined,
-          });
-          entries.push({
+          };
+          const diff = await this.git.computeDiffStats(diffParams);
+          // computeFileDiff redacts the patch (CLI and MCP both return this text).
+          const filePatch = file
+            ? await this.git.computeFileDiff({
+                ...diffParams,
+                file,
+                maxBytes: COMPARE_FILE_PATCH_MAX_BYTES,
+              })
+            : undefined;
+          const entry: CompareEntry = {
             attemptId: attempt.id,
             agent: attempt.agent,
             status: attempt.status,
@@ -1078,9 +1174,15 @@ export class FarcastService implements FarcastServiceApi {
             deletions: diff.deletions,
             statSummary: diff.statSummary,
             files: diff.files,
+            commitCount: diff.commitCount,
+            uniqueFiles: [],
+            execVerdict,
+            ...(filePatch ? { filePatch } : {}),
             link: attempt.link,
             error,
-          });
+          };
+          entries.push(entry);
+          diffed.push(entry);
           continue;
         } catch (err) {
           error = redactSecrets(err instanceof Error ? err.message : String(err));
@@ -1098,12 +1200,28 @@ export class FarcastService implements FarcastServiceApi {
         deletions: 0,
         statSummary: "",
         files: [],
+        commitCount: 0,
+        uniqueFiles: [],
+        execVerdict,
+        ...(file ? { filePatch: null } : {}),
         link: attempt.link,
         error,
       });
     }
 
-    return { run, entries };
+    let sharedFiles: string[] = [];
+    if (diffed.length >= 2) {
+      const counts = new Map<string, number>();
+      for (const entry of diffed) {
+        for (const f of new Set(entry.files.map((x) => x.path))) counts.set(f, (counts.get(f) ?? 0) + 1);
+      }
+      sharedFiles = [...counts].filter(([, n]) => n === diffed.length).map(([f]) => f).sort();
+      for (const entry of diffed) {
+        entry.uniqueFiles = entry.files.map((x) => x.path).filter((f) => counts.get(f) === 1);
+      }
+    }
+
+    return { run, entries, sharedFiles, ...(file ? { file } : {}) };
   }
 
   async ship(options: ShipOptions): Promise<ShipResult> {
@@ -1138,11 +1256,31 @@ export class FarcastService implements FarcastServiceApi {
     if (attempt.resultSha && !sameSha(await this.git.pulledResultSha(run.repo, attempt.id), attempt.resultSha)) {
       throw new FarcastError("GIT_ERROR", staleWorktreeMessage(attempt));
     }
+    // Only HEAD is pushed, so uncommitted edits would silently be left out of the PR.
+    if (await this.git.hasUncommittedChanges(worktreePath)) {
+      throw new FarcastError(
+        "USAGE_ERROR",
+        `The checkout at "${worktreePath}" has uncommitted changes; commit or discard them before shipping`
+      );
+    }
 
+    // A separate prefix so the PR head never collides with or nests under the `farcast/<attempt>` handoff branch.
     const branchName = assertSafeGitRef(
-      options.branch?.trim() || `farcast/${run.id}-${attempt.agent}`,
+      options.branch?.trim() || `farcast-pr/${run.id}-${attempt.agent}`,
       "branch name"
     );
+    // Pushing over another attempt's handoff branch would replace that attempt's result.
+    const shippingAttemptId = attempt.id;
+    const repo = run.repo;
+    const owner = this.db
+      .listGitHubHandoffBranchOwners(branchName)
+      .find((o) => o.attemptId !== shippingAttemptId && remoteMatchesRepo(o.repo, repo));
+    if (owner) {
+      throw new FarcastError(
+        "USAGE_ERROR",
+        `Branch "${branchName}" is the handoff branch of attempt "${owner.attemptId}"; choose another --branch`
+      );
+    }
     const trimmedTask = run.task.replace(/\s+/g, " ").trim();
     const title =
       options.title?.trim() ||
@@ -1163,6 +1301,7 @@ export class FarcastService implements FarcastServiceApi {
       ].join("\n");
 
     const draft = options.draft ?? true;
+    const shippedSha = await this.git.headSha(worktreePath);
     const shipped = await this.git.shipDraftPr({
       worktreePath,
       repo: run.repo,
@@ -1173,7 +1312,14 @@ export class FarcastService implements FarcastServiceApi {
       draft,
     });
 
-    this.db.updateAttempt(attempt.id, { prUrl: shipped.prUrl });
+    // A PR that may use the handoff branch keeps it protected even after shipping another PR elsewhere.
+    const handoffMayBePrHead =
+      Boolean(attempt.prUrl) && (!attempt.prBranch || attempt.prBranch === attempt.handoffBranch);
+    this.db.updateAttempt(attempt.id, {
+      prUrl: shipped.prUrl,
+      shippedSha,
+      ...(handoffMayBePrHead ? {} : { prBranch: shipped.branch }),
+    });
     this.db.addEvent(
       attempt.id,
       "shipped",
@@ -1194,6 +1340,74 @@ export class FarcastService implements FarcastServiceApi {
     const run = this.requireRunWithAttempts(options.runId);
     const targets = this.selectAttempts(run, options.agent);
     const repoSlug = toRepoSlug(run.repo);
+    const force = options.force ?? false;
+
+    // Check every checkout before deleting anything, so a refusal leaves the run untouched.
+    const localWork = new Map<string, string>();
+    if (!force) {
+      for (const attempt of targets) {
+        if (!attempt.worktreePath) continue;
+        const reason = await this.git.describeLocalWork(
+          attempt.worktreePath,
+          await this.git.pulledResultSha(run.repo, attempt.id),
+          attempt.shippedSha
+        );
+        if (reason) localWork.set(attempt.id, `checkout "${attempt.worktreePath}": ${reason}`);
+      }
+    }
+    const keptBranch = (attempt: AttemptRecord): string | undefined =>
+      !force && this.prUsesHandoffBranch(run, attempt)
+        ? `Kept handoff branch ${attempt.handoffBranch}: PR ${attempt.prUrl} uses it (pass --force to delete it, which closes the PR)`
+        : undefined;
+    const rotateRequested = Boolean(options.rotateAgySecret) && targets.some((a) => a.agent === "agy");
+    const manualAction = rotateRequested
+      ? {
+          manualAction: `Farcast cannot rotate the agy network secret: rotate ARTIFACTS_TOKEN in your Antigravity project settings yourself${options.dryRun ? "" : " (only a reminder was recorded)"}`,
+        }
+      : {};
+
+    if (options.dryRun) {
+      return {
+        runId: run.id,
+        dryRun: true,
+        cleanedAttempts: targets.map((attempt) => {
+          const wouldDelete: string[] = [];
+          const handoffSkipped = keptBranch(attempt);
+          if (run.handoffMode === "github") {
+            if (!handoffSkipped && !attempt.handoffCleanedAt) wouldDelete.push(`GitHub branch ${attempt.handoffBranch}`);
+          } else if (attempt.artifactsRepo && !attempt.handoffCleanedAt) {
+            wouldDelete.push(`Artifacts repo ${attempt.artifactsRepo} and its tokens`);
+          }
+          if (attempt.worktreePath && fs.existsSync(attempt.worktreePath)) {
+            wouldDelete.push(`worktree ${attempt.worktreePath}`);
+          }
+          const promptPath = path.join(this.config.farcastHome, "pending", `${attempt.id}.prompt.txt`);
+          if (attempt.agent === "claude" && fs.existsSync(promptPath)) {
+            wouldDelete.push(`pending Claude prompt file ${promptPath}`);
+          }
+          if (attempt.tmuxSession) wouldDelete.push(`tmux session ${attempt.tmuxSession}`);
+          const blocked = localWork.get(attempt.id);
+          return {
+            attemptId: attempt.id,
+            agent: attempt.agent,
+            artifactsDeleted: false,
+            tokensRevoked: 0,
+            worktreeRemoved: false,
+            wouldDelete,
+            ...(blocked ? { warning: `clean will refuse without --force: ${blocked}` } : {}),
+            ...(handoffSkipped ? { handoffSkipped } : {}),
+          };
+        }),
+        ...manualAction,
+      };
+    }
+
+    if (localWork.size > 0) {
+      throw new FarcastError(
+        "USAGE_ERROR",
+        `Refusing to clean run "${run.id}" with local work: ${[...localWork.values()].join("; ")}. Pass --force to discard it.`
+      );
+    }
 
     let handoff: HandoffProvider | null = null;
     try {
@@ -1208,40 +1422,56 @@ export class FarcastService implements FarcastServiceApi {
       let artifactsDeleted = false;
       let tokensRevoked = 0;
       let handoffCleaned = false;
-      let warning: string | undefined;
+      const warnings: string[] = [];
+      const notes: string[] = [];
+      const handoffSkipped = keptBranch(attempt);
 
-      if (handoff) {
+      if (handoffSkipped) {
+        notes.push(handoffSkipped);
+      } else if (attempt.handoffCleanedAt) {
+        // Already cleaned; a newer result clears this marker, so nothing here is unseen work.
+      } else if (handoff) {
         try {
           const res = await handoff.cleanup({ attempt, repo: run.repo });
           artifactsDeleted = res.artifactsDeleted;
           tokensRevoked = res.tokensRevoked;
           handoffCleaned = true;
         } catch (err) {
-          warning = redactSecrets(
+          const note = redactSecrets(
             `Handoff cleanup failed; re-run \`farcast clean\`: ${err instanceof Error ? err.message : String(err)}`
           );
-          this.db.addEvent(attempt.id, "error", warning);
+          warnings.push(note);
+          this.db.addEvent(attempt.id, "error", note);
         }
       } else if (attempt.artifactsRepo) {
-        warning = "Artifacts handoff provider unavailable; tokens were not revoked and the repo was not deleted";
-        this.db.addEvent(attempt.id, "error", warning);
+        const note = "Artifacts handoff provider unavailable; tokens were not revoked and the repo was not deleted";
+        warnings.push(note);
+        this.db.addEvent(attempt.id, "error", note);
       }
 
       let worktreeRemoved = false;
+      let worktreeKept = false;
       if (attempt.worktreePath) {
-        worktreeRemoved = await this.git.removeWorktree(attempt.worktreePath, repoSlug);
+        try {
+          worktreeRemoved = await this.git.removeWorktree(attempt.worktreePath, repoSlug, { force });
+        } catch (err) {
+          // Without --force git refuses a checkout that gained local work after the check above.
+          worktreeKept = true;
+          const note = redactSecrets(err instanceof Error ? err.message : String(err));
+          warnings.push(note);
+          this.db.addEvent(attempt.id, "error", note);
+        }
       }
 
       const adapter = this.adapters[attempt.agent];
       if (adapter.cleanup) {
         try {
-          const res = await adapter.cleanup(attempt);
-          this.db.addEvent(attempt.id, "cleaned", res.message);
+          notes.push((await adapter.cleanup(attempt)).message);
         } catch (err) {
           const note = redactSecrets(
             `${attempt.agent} cleanup failed: ${err instanceof Error ? err.message : String(err)}`
           );
-          warning = warning ? `${warning}; ${note}` : note;
+          warnings.push(note);
           this.db.addEvent(attempt.id, "error", note);
         }
       }
@@ -1253,21 +1483,24 @@ export class FarcastService implements FarcastServiceApi {
 
       this.db.updateAttempt(attempt.id, {
         // Keep the token ID when cleanup failed so a later `clean` can still revoke it.
-        ...(handoffCleaned ? { artifactsTokenId: null } : {}),
-        worktreePath: null,
+        ...(handoffCleaned ? { artifactsTokenId: null, handoffCleanedAt: this.nowImpl().toISOString() } : {}),
+        ...(worktreeKept ? {} : { worktreePath: null }),
         tmuxSession: null,
       });
 
-      const rotateNote =
-        attempt.agent === "agy" && options.rotateAgySecret
-          ? "; rotate agy project network secret ARTIFACTS_TOKEN"
-          : "";
+      if (attempt.agent === "agy" && options.rotateAgySecret) {
+        notes.push("reminder: rotate agy project network secret ARTIFACTS_TOKEN manually");
+      }
       this.db.addEvent(
         attempt.id,
         "cleaned",
-        `Cleaned attempt (artifactsDeleted=${artifactsDeleted}, tokensRevoked=${tokensRevoked}, worktreeRemoved=${worktreeRemoved}${rotateNote})`
+        [
+          `Cleaned attempt (artifactsDeleted=${artifactsDeleted}, tokensRevoked=${tokensRevoked}, worktreeRemoved=${worktreeRemoved})`,
+          ...notes,
+        ].join("; ")
       );
 
+      const warning = warnings.join("; ");
       cleanedAttempts.push({
         attemptId: attempt.id,
         agent: attempt.agent,
@@ -1275,13 +1508,23 @@ export class FarcastService implements FarcastServiceApi {
         tokensRevoked,
         worktreeRemoved,
         ...(warning ? { warning } : {}),
+        ...(handoffSkipped ? { handoffSkipped } : {}),
       });
     }
 
     return {
       runId: run.id,
+      dryRun: false,
       cleanedAttempts,
+      ...manualAction,
     };
+  }
+
+  /** True when the attempt's PR was opened from its own GitHub handoff branch (the pre-`farcast-pr/` default). */
+  private prUsesHandoffBranch(run: RunWithAttempts, attempt: AttemptRecord): boolean {
+    if (run.handoffMode !== "github" || !attempt.prUrl) return false;
+    // Without a record of the PR head (shipped before pr_branch existed), keep the branch rather than risk closing the PR.
+    return !attempt.prBranch || attempt.prBranch === attempt.handoffBranch;
   }
 
   async logs(options: LogsOptions): Promise<LogsResult> {
@@ -1299,8 +1542,90 @@ export class FarcastService implements FarcastServiceApi {
     return { run, attempts };
   }
 
-  exec(options: ExecOptions, log?: (line: string) => void) {
-    return executeCompute(options, this.config.compute ?? {}, this.runner, this.compute, log);
+  async exec(options: ExecOptions, log?: (line: string) => void): Promise<ExecResult | ExecRunResult> {
+    if (options.runId === undefined) {
+      if (options.agent !== undefined) {
+        throw new FarcastError("USAGE_ERROR", "--agent requires --run");
+      }
+      return executeCompute(options, this.config.compute ?? {}, this.runner, this.compute, log);
+    }
+    if (options.repo !== undefined) {
+      throw new FarcastError("USAGE_ERROR", "--run and --repo are mutually exclusive");
+    }
+    const run = this.requireRunWithAttempts(options.runId);
+    const targets = this.selectAttempts(run, options.agent);
+    if (!options.dryRun && !this.compute?.configured()) {
+      throw new FarcastError("UNAVAILABLE", "Configure Modal first with modal setup");
+    }
+
+    const base: ExecOptions = { ...options, runId: undefined, agent: undefined };
+    // Bad options would fail the same way on every worktree: reject them before any sandbox runs.
+    validateExecOptions(base, this.config.compute ?? {});
+    const results: ExecAttemptResult[] = [];
+    for (const attempt of targets) {
+      const worktreePath = attempt.worktreePath;
+      const entry = { attemptId: attempt.id, agent: attempt.agent, worktreePath };
+      if (!worktreePath || !fs.existsSync(worktreePath)) {
+        results.push({ ...entry, outcome: "skipped", reason: "Not pulled; run farcast pull first" });
+        continue;
+      }
+      const headSha = await this.git.headSha(worktreePath);
+      // Uncommitted files are uploaded too, so the verdict notes when it covers more than HEAD.
+      const dirty = await this.git.hasUncommittedChanges(worktreePath).catch(() => undefined);
+      log?.(`==> ${attempt.agent} (${attempt.id}) at ${headSha?.slice(0, 12) ?? "unknown HEAD"}`);
+      let result: ExecResult;
+      try {
+        result = await executeCompute(
+          { ...base, repo: worktreePath },
+          this.config.compute ?? {},
+          this.runner,
+          this.compute,
+          log
+        );
+      } catch (err) {
+        // Modal unavailable, a failed sandbox or Ctrl+C: stop before paying for further sandboxes.
+        if (err instanceof FarcastError && err.code === "UNAVAILABLE") throw err;
+        // Anything else (e.g. this worktree's malformed package.json or missing --workdir) is per attempt.
+        results.push({
+          ...entry,
+          outcome: "error",
+          reason: redactSecrets(err instanceof Error ? err.message : String(err)),
+        });
+        continue;
+      }
+      if (result.dryRun) {
+        results.push({ ...entry, outcome: "preview", result });
+        continue;
+      }
+      const failedStep = result.steps.find((step) => step.exitCode !== 0);
+      // keepGoing: false stops at the first failure, so a short step list also means failure.
+      const passed = !failedStep && result.steps.length === base.commands.length;
+      const verdict: ExecVerdict = {
+        passed,
+        exitCode: failedStep?.exitCode ?? (passed ? 0 : 1),
+        durationMs: result.steps.reduce((sum, step) => sum + step.durationMs, 0),
+        headSha,
+        checkedAt: this.nowImpl().toISOString(),
+        ...(dirty === undefined ? {} : { dirty }),
+      };
+      this.db.transaction(() => {
+        this.db.updateAttempt(attempt.id, { execVerdict: verdict });
+        this.db.addEvent(
+          attempt.id,
+          "verified",
+          `exec ${passed ? "passed" : "failed"} (exit ${verdict.exitCode}, ${(verdict.durationMs / 1000).toFixed(1)}s) at ${headSha?.slice(0, 12) ?? "unknown HEAD"}${dirty ? " with uncommitted changes" : ""}`
+        );
+      });
+      results.push({ ...entry, outcome: passed ? "passed" : "failed", verdict, result });
+    }
+
+    if (!results.some((r) => r.outcome !== "skipped")) {
+      throw new FarcastError(
+        "NOT_FOUND",
+        `Run "${run.id}" has no pulled worktree${options.agent ? ` for ${options.agent}` : ""}; run farcast pull ${run.id} first`
+      );
+    }
+    return { runId: run.id, attempts: results };
   }
 
   async doctor(): Promise<DoctorResult> {
@@ -1484,8 +1809,59 @@ export class FarcastService implements FarcastServiceApi {
       artifactsProvider = null;
     }
 
-    // 1. Stale DB attempts older than maxAgeDays that never reached done
+    // Read before step 1, which bumps updated_at on the attempts it marks stale.
+    const branchAttempts = this.db
+      .listGcHandoffBranchAttempts(cutoffIso)
+      .filter((a) => /^(farcast\/|claude\/farcast-)/.test(a.handoffBranch));
+
     const staleAttempts = this.db.listStaleAttempts(cutoffIso);
+
+    // Plan before changing anything, so a dry run reports what a real run does. Reading branch heads is
+    // read-only. A branch is deleted only while it holds the base, the pulled result, or the shipped
+    // commit; any other head is kept (it may be work that was never pulled), and a failed lookup is skipped.
+    const branchPlan: Array<{ attempt: AttemptRecord; repo: string; label: string; expectedSha: string }> = [];
+    const absentBranchAttempts: AttemptRecord[] = [];
+    const skippedHandoffBranches: string[] = [];
+    if (branchAttempts.length > 0) {
+      const github = await this.getHandoffProvider("github");
+      for (const attempt of branchAttempts) {
+        const repo = this.db.getRun(attempt.runId)?.repo;
+        if (!repo) continue;
+        const label = `${toRepoSlug(repo)}:${attempt.handoffBranch}`;
+        try {
+          const head = await github.checkResultHead({ attempt, repo, strict: true });
+          if (!head) {
+            absentBranchAttempts.push(attempt);
+            continue;
+          }
+          const known =
+            sameSha(head, attempt.baseSha) ||
+            sameSha(head, await this.git.pulledResultSha(repo, attempt.id)) ||
+            sameSha(head, attempt.shippedSha);
+          if (!known) {
+            skippedHandoffBranches.push(
+              `${label} (commit ${head.slice(0, 12)} was never pulled; pull it, or run farcast clean ${attempt.runId})`
+            );
+            continue;
+          }
+          branchPlan.push({ attempt, repo, label, expectedSha: head });
+        } catch (err) {
+          errors.push(
+            redactSecrets(
+              `Skipped handoff branch ${label}: could not read its head: ${err instanceof Error ? err.message : String(err)}`
+            )
+          );
+        }
+      }
+    }
+    // Attempts gc abandons: their pending Claude prompts can never be used.
+    const abandonedAttemptIds = new Set([
+      ...staleAttempts.map((a) => a.id),
+      ...branchPlan.map((p) => p.attempt.id),
+      ...absentBranchAttempts.map((a) => a.id),
+    ]);
+
+    // 1. Stale DB attempts older than maxAgeDays that never reached done
     for (const attempt of staleAttempts) {
       markedStaleAttempts.push(attempt.id);
       if (!dryRun) {
@@ -1547,6 +1923,77 @@ export class FarcastService implements FarcastServiceApi {
       }
     }
 
+    // 2b. GitHub handoff branches of tracked attempts past the cutoff; shipped attempts keep theirs.
+    const deletedHandoffBranches: string[] = [];
+    if (!dryRun) {
+      // Never pushed or already gone: nothing to delete, so record it and stop retrying.
+      for (const attempt of absentBranchAttempts) {
+        this.db.updateAttempt(attempt.id, { handoffCleanedAt: this.nowImpl().toISOString() });
+        this.db.addEvent(attempt.id, "cleaned", `Handoff branch ${attempt.handoffBranch} already absent (farcast gc)`);
+      }
+    }
+    if (branchPlan.length > 0) {
+      const github = await this.getHandoffProvider("github");
+      for (const { attempt, repo, label, expectedSha } of branchPlan) {
+        if (dryRun) {
+          deletedHandoffBranches.push(label);
+          continue;
+        }
+        try {
+          // The lease keeps a commit pushed since the head was read.
+          const res = await github.cleanup({ attempt, repo, expectedSha });
+          if (res.artifactsDeleted) deletedHandoffBranches.push(label);
+          this.db.updateAttempt(attempt.id, { handoffCleanedAt: this.nowImpl().toISOString() });
+          this.db.addEvent(
+            attempt.id,
+            "cleaned",
+            res.artifactsDeleted
+              ? `Deleted handoff branch ${attempt.handoffBranch} (farcast gc > ${maxAgeDays}d)`
+              : `Handoff branch ${attempt.handoffBranch} already absent (farcast gc)`
+          );
+        } catch (err) {
+          errors.push(
+            redactSecrets(
+              `Failed to delete handoff branch ${label}: ${err instanceof Error ? err.message : String(err)}`
+            )
+          );
+        }
+      }
+    }
+
+    // 2c. Pending Claude prompt files whose attempt is unknown, cleaned, or no longer awaiting a session.
+    const removedPendingPrompts: string[] = [];
+    const pendingDir = path.join(this.config.farcastHome, "pending");
+    const pendingSuffix = ".prompt.txt";
+    if (fs.existsSync(pendingDir)) {
+      for (const entry of fs.readdirSync(pendingDir, { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.endsWith(pendingSuffix)) continue;
+        const attemptId = entry.name.slice(0, -pendingSuffix.length);
+        const attempt = this.db.getAttempt(attemptId);
+        const keep =
+          attempt &&
+          !attempt.sessionId &&
+          (attempt.status === "queued" || attempt.status === "stale") &&
+          !abandonedAttemptIds.has(attempt.id) &&
+          !this.db.hasEvent(attempt.id, "cleaned");
+        if (keep) continue;
+        const filePath = path.join(pendingDir, entry.name);
+        if (!dryRun) {
+          try {
+            fs.rmSync(filePath, { force: true });
+          } catch (err) {
+            errors.push(
+              redactSecrets(
+                `Failed to remove pending prompt ${filePath}: ${err instanceof Error ? err.message : String(err)}`
+              )
+            );
+            continue;
+          }
+        }
+        removedPendingPrompts.push(filePath);
+      }
+    }
+
     // 3. Orphan worktrees on disk not referenced by DB
     let removedWorktrees: string[] = [];
     if (dryRun) {
@@ -1577,6 +2024,9 @@ export class FarcastService implements FarcastServiceApi {
       deletedArtifactsRepos: Array.from(deletedArtifactsRepos),
       removedWorktrees,
       markedStaleAttempts,
+      deletedHandoffBranches,
+      skippedHandoffBranches,
+      removedPendingPrompts,
       errors,
     };
   }
@@ -1659,6 +2109,7 @@ export class FarcastService implements FarcastServiceApi {
             worktreePath: attempt.worktreePath,
             prUrl: attempt.prUrl,
             error: attempt.error,
+            execVerdict: attempt.execVerdict ?? null,
           };
         })
       : [];

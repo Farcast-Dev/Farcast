@@ -142,7 +142,7 @@ function createMockService(overrides: Partial<FarcastServiceApi> = {}): {
       calls.start.push(options);
       return {
         ...runWithAttempts,
-        repo: options.repo,
+        repo: options.repo ?? runWithAttempts.repo,
         baseBranch: options.base ?? "main",
         task: options.task,
       };
@@ -250,8 +250,8 @@ function createMockService(overrides: Partial<FarcastServiceApi> = {}): {
       };
       return res;
     },
-    async compare(runId) {
-      calls.compare.push(runId);
+    async compare(runId, options) {
+      calls.compare.push(options?.file ? { runId, ...options } : runId);
       const res: CompareResult = {
         run: { ...run, id: runId },
         entries: [
@@ -269,9 +269,13 @@ function createMockService(overrides: Partial<FarcastServiceApi> = {}): {
               { path: "src/theme.ts", insertions: 35, deletions: 5 },
               { path: "src/App.tsx", insertions: 10, deletions: 2 },
             ],
+            commitCount: 1,
+            uniqueFiles: [],
+            execVerdict: null,
             link: attempt.link,
           },
         ],
+        sharedFiles: [],
       };
       return res;
     },
@@ -409,6 +413,14 @@ describe("farcast-mcp server", () => {
     expect(names).not.toContain("gc");
   });
 
+  test("farcast_clean describes rotateAgySecret as a reminder the user acts on manually", async () => {
+    const { tools } = await client.listTools();
+    const clean = tools.find((t) => t.name === "farcast_clean")!;
+    const prop = (clean.inputSchema.properties as Record<string, { description?: string }>).rotateAgySecret!;
+    expect(prop.description).toContain("cannot rotate");
+    expect(prop.description).toContain("manually");
+  });
+
   test("farcast_start forwards arguments (with default base='main') and returns JSON + structuredContent", async () => {
     const res = await client.callTool({
       name: "farcast_start",
@@ -420,7 +432,6 @@ describe("farcast-mcp server", () => {
         env: "prod-env",
         project: "proj-1",
         agyModel: "gemini-4-neon-low",
-        timeoutSeconds: 600,
       },
     });
 
@@ -435,7 +446,6 @@ describe("farcast-mcp server", () => {
         env: "prod-env",
         project: "proj-1",
         agyModel: "gemini-4-neon-low",
-        timeoutSeconds: 600,
       },
     ]);
 
@@ -444,6 +454,25 @@ describe("farcast-mcp server", () => {
     expect(parsed.baseBranch).toBe("main");
     expect(parsed.attempts).toHaveLength(1);
     expect(res.structuredContent).toEqual(parsed);
+  });
+
+  test("farcast_start accepts an array of agents and rejects an empty or unknown one", async () => {
+    const res = await client.callTool({
+      name: "farcast_start",
+      arguments: { agent: ["claude", "codex"], repo: "acme/webapp", task: "Subset" },
+    });
+    expect(res.isError).toBeFalsy();
+    expect(calls.start.at(-1)).toMatchObject({ agent: ["claude", "codex"] });
+
+    for (const agent of [[], ["claude", "all"], "bogus"]) {
+      const bad = await client
+        .callTool({ name: "farcast_start", arguments: { agent, repo: "acme/webapp", task: "x" } })
+        .catch((e: unknown) => ({ isError: true, error: e }));
+      expect(bad.isError).toBe(true);
+    }
+    expect(buildCliCommandForTool("farcast_start", { agent: ["claude", "codex"], repo: "a/b", task: "t" })).toBe(
+      "farcast start --agent 'claude,codex' --repo a/b --task t"
+    );
   });
 
   test("farcast_start surfaces pendingCommand in a second text block", async () => {
@@ -583,10 +612,10 @@ describe("farcast-mcp server", () => {
 
     const pullRes = await client.callTool({
       name: "farcast_pull",
-      arguments: { runId: "run-001", agent: "claude" },
+      arguments: { runId: "run-001", agent: "claude", force: true },
     });
     expect(pullRes.isError).toBeFalsy();
-    expect(calls.pull).toEqual([{ runId: "run-001", agent: "claude" }]);
+    expect(calls.pull).toEqual([{ runId: "run-001", agent: "claude", force: true }]);
     expect(JSON.parse(getTextContent(pullRes as never)).pulled).toHaveLength(1);
 
     const waitRes = await client.callTool({
@@ -617,6 +646,12 @@ describe("farcast-mcp server", () => {
     expect(compareRes.isError).toBeFalsy();
     expect(calls.compare).toEqual(["run-001"]);
     expect(JSON.parse(getTextContent(compareRes as never)).entries).toHaveLength(1);
+    const fileRes = await client.callTool({
+      name: "farcast_compare",
+      arguments: { runId: "run-001", file: "src/theme.ts" },
+    });
+    expect(fileRes.isError).toBeFalsy();
+    expect(calls.compare).toEqual(["run-001", { runId: "run-001", file: "src/theme.ts" }]);
 
     const shipRes = await client.callTool({
       name: "farcast_ship",
@@ -650,11 +685,13 @@ describe("farcast-mcp server", () => {
         runId: "run-001",
         agent: "agy",
         rotateAgySecret: true,
+        dryRun: true,
+        force: true,
       },
     });
     expect(cleanRes.isError).toBeFalsy();
     expect(calls.clean).toEqual([
-      { runId: "run-001", agent: "agy", rotateAgySecret: true },
+      { runId: "run-001", agent: "agy", rotateAgySecret: true, dryRun: true, force: true },
     ]);
 
     const logsRes = await client.callTool({
@@ -805,10 +842,9 @@ describe("farcast-mcp server", () => {
         env: "env-1",
         project: "proj-1",
         agyModel: "gemini-4-neon-low",
-        timeoutSeconds: 900,
       }),
     ).toBe(
-      "farcast start --agent all --repo acme/app --base main --task 'Fix '\\''quote'\\'' issue' --handoff github --env env-1 --project proj-1 --agy-model gemini-4-neon-low --timeout 900",
+      "farcast start --agent all --repo acme/app --base main --task 'Fix '\\''quote'\\'' issue' --handoff github --env env-1 --project proj-1 --agy-model gemini-4-neon-low",
     );
 
     expect(
@@ -850,7 +886,22 @@ describe("farcast-mcp server", () => {
       }),
     ).toBe("farcast clean run-1 --rotate-agy-secret");
 
+    expect(
+      buildCliCommandForTool("farcast_clean", {
+        runId: "run-1",
+        dryRun: true,
+        force: true,
+      }),
+    ).toBe("farcast clean run-1 --dry-run --force");
+
+    expect(
+      buildCliCommandForTool("farcast_pull", { runId: "run-1", force: true }),
+    ).toBe("farcast pull run-1 --force");
+
     expect(buildCliCommandForTool("farcast_doctor", {})).toBe("farcast doctor");
+    expect(buildCliCommandForTool("farcast_compare", { runId: "run-1", file: "src/a.ts" })).toBe(
+      "farcast compare run-1 --file src/a.ts",
+    );
   });
 
   test("records MCP invocations on tool calls (ok & error) and resource reads with secret redaction", async () => {

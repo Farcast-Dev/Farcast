@@ -35,11 +35,11 @@ npm install -g farcast
 npx skills add Farcast-Dev/Farcast --skill farcast
 ```
 
-**Antigravity is experimental.** It can be slow, and runs need `tmux` on your machine. To compare Codex and Claude, launch them separately. `--agent all` includes Antigravity.
+**Antigravity is experimental.** It can be slow, and runs need `tmux` on your machine. To compare Codex and Claude without it, use `--agent claude,codex`. `--agent all` includes Antigravity.
 
 ## Run a task
 
-From a clone of your repository, replace `owner/repo` and use the run ID printed by `start` in place of `abc123`.
+From a clone of your repository, replace `owner/repo` and use the run ID printed by `start` in place of `abc123`. Without `--repo`, `start` uses the clone's `origin` remote.
 
 ```sh
 farcast start --agent codex --repo owner/repo "Add tests for the login form"
@@ -60,19 +60,20 @@ Review the changes in the worktree printed by `pull`. Run `farcast ship abc123 -
 
 **Can remote Claude use Modal?** You can check Claude’s commits on Modal from your machine. Claude runs in Anthropic’s cloud, and Farcast does not give it access to your local `farcast exec` or Modal login. Checks are manual. A local Claude Code session with shell access can run the CLI for you.
 
-After Claude pushes a result, run these commands locally. Replace the example run ID and use the path from the **WORKTREE** column.
+After Claude pushes a result, run these commands locally. Replace the example run ID.
 
 ```sh
 farcast pull abc123 --agent claude
-worktree="/path/from/WORKTREE"
-farcast exec --repo "$worktree" --dry-run
+farcast exec --run abc123 --agent claude --dry-run
 # After reviewing the file list, run the project's checks.
-farcast exec --repo "$worktree" -- "bun install --frozen-lockfile" "bun run build" "bun test"
+farcast exec --run abc123 --agent claude -- "bun install --frozen-lockfile" "bun run build" "bun test"
 ```
+
+`--run <run>` runs the same commands on each pulled worktree of the run in turn (or only `--agent`'s) and records a pass/fail verdict per attempt: exit code, duration, the checked HEAD commit and whether the checkout had uncommitted changes, never the commands. Attempts that are not pulled are reported as skipped. `farcast compare` and the monitor show the latest verdict. Use `--repo DIR` instead to check any local checkout; `--run` and `--repo` are mutually exclusive.
 
 If a check fails, send Claude a sanitized summary with `farcast followup`. Run `farcast wait`, pull the new commit and rerun the checks. Pulling replaces the worktree, so save any local edits first. The same workflow works for Codex and Antigravity.
 
-Execution stops at the first failure unless you pass `--keep-going`. Logs stream to stderr. With `--json`, stdout contains `plan`, `dryRun` and ordered `steps` with each remote `exitCode` and `durationMs`. CLI exit codes are 0 for success, 1 for failed steps, 2 for usage errors and 4 for Modal availability errors. No local fallback runs your commands. Override the default image builder with `MODAL_IMAGE_BUILDER_VERSION` if needed.
+Execution stops at the first failure unless you pass `--keep-going`. Logs stream to stderr. With `--json`, stdout contains `plan`, `dryRun` and ordered `steps` with each remote `exitCode` and `durationMs`; with `--run` it contains `runId` and `attempts`, each with an `outcome` (`passed`, `failed`, `skipped`, `error` or `preview`), its `verdict` and that worktree's `result`. CLI exit codes are 0 for success, 1 for failed steps, 2 for usage errors and 4 for Modal availability errors. With `--run`, invalid options exit 2 before any sandbox starts; a worktree-specific problem (such as a malformed `package.json` or a missing `--workdir` in that worktree) is reported as that attempt's `error` and exits 1 after the others run; a Modal availability error or Ctrl+C stops at once with exit 4. No local fallback runs your commands. Override the default image builder with `MODAL_IMAGE_BUILDER_VERSION` if needed.
 
 ## CLI Reference
 
@@ -88,21 +89,21 @@ Execution stops at the first failure unless you pass `--keep-going`. Logs stream
 
 | Command | Usage & Key Options | Description |
 | --- | --- | --- |
-| `start` | `farcast start --agent <claude\|codex\|agy\|all> --repo <repo> [--base <branch>] [--handoff <github\|artifacts>] [--env <codex-env>] [--project <agy-project>] [--agy-model <model>] ("<task>" \| --task "<task>")` | Stage handoff repo(s) and launch one or all agents. Returns after launch (Codex can take up to 60 seconds); use `wait` for results. For Claude, Farcast prints a `claude --cloud` command for you to run, or starts it automatically if you connected your own routine |
-| `attach` | `farcast attach <run> <session-id-or-url>` | Optional: link a Claude cloud session you started yourself (`session_…`/`cse_…` ID or `https://claude.ai/code/…` URL) to its attempt, for its link and follow-ups. Works only while the attempt is still `queued` |
+| `start` | `farcast start --agent <claude\|codex\|agy\|all\|claude,codex> [--repo <repo>] [--base <branch>] [--handoff <github\|artifacts>] [--env <codex-env>] [--project <agy-project>] [--agy-model <model>] ("<task>" \| --task "<task>" \| --task - \| --task-file <path>)` | Stage handoff repo(s) and launch one, several (comma-separated) or all agents. `--repo` defaults to the current clone's `origin`; `--task -` reads the task from stdin. With the GitHub handoff, `start` fails before launching if the repo or base branch can't be reached. Returns after launch (Codex can take up to 60 seconds); use `wait` for results. For Claude, Farcast prints a `claude --cloud` command for you to run, or starts it automatically if you connected your own routine |
+| `attach` | `farcast attach <run> <session-id-or-url>` | Optional: link a Claude cloud session you started yourself (`session_…`/`cse_…` ID or `https://claude.ai/code/…` URL) to its attempt, for its link and follow-ups. Works on a `queued` attempt, or on a `done`/`stale` one that has no session yet (a `done` result is kept) |
 | `list` | `farcast list [--agent <claude\|codex\|agy>] [--status <queued\|running\|done\|failed\|stale\|stopped>] [--limit <n>]` | List tracked runs and their attempts |
-| `status` | `farcast status [<run>] [--changed] [--stale-timeout <sec>]` | Check one run or all tracked runs. The handoff branch is checked first; a pushed result marks the attempt `done` without asking the agent CLI (`--changed` filters to state transitions) |
+| `status` | `farcast status [<run>] [--changed] [--stale-timeout <sec>]` | Check one run or all tracked runs. The handoff branch is checked first; a pushed result marks the attempt `done` without asking the agent CLI (`--changed` filters to state transitions). Without `<run>`, attempts stale for longer than the stale timeout are listed but not re-checked |
 | `followup` | `farcast followup <run> "<message>" [--agent <claude\|codex\|agy>]` | Send a follow-up prompt to an attempt, finished or not (or all attempts in a run). Messages may not start with `-`. The attempt is done again only when the agent pushes a newer commit. |
 | `stop` | `farcast stop <run> [--agent <claude\|codex\|agy>]` | Mark attempts stopped locally and end the local `agy` CLI. Remote sessions keep running; cancel them in the vendor’s app. Finished attempts, and follow-ups to them, keep their previous result |
-| `exec` | `farcast exec [--repo DIR] [--env KEY=VALUE]... [--dry-run] -- "command" ...` | Run [build checks on Modal](#remote-builds-with-modal) from a local checkout (CLI only) |
-| `pull` | `farcast pull <run> [--agent <claude\|codex\|agy>]` | Fetch completed commit(s) into isolated local detached Git worktree(s) |
+| `exec` | `farcast exec [--repo DIR \| --run <run> [--agent <agent>]] [--env KEY=VALUE]... [--dry-run] -- "command" ...` | Run [build checks on Modal](#remote-builds-with-modal) on a local checkout or on a run's pulled worktrees, recording a verdict per attempt (CLI only) |
+| `pull` | `farcast pull <run> [--agent <claude\|codex\|agy>] [--force]` | Fetch completed commit(s) into isolated local detached Git worktree(s). Refuses to replace a checkout with uncommitted changes or local commits unless `--force` |
 | `wait` | `farcast wait <run> [--timeout <sec>] [--interval <sec>] [--agent <claude\|codex\|agy>]` | Block until the run's attempt(s) reach a terminal state. Watches for the pushed result, every 15s backing off to every 2 min (`--interval` fixes the rate); asks agent CLIs at most every 10 min, and never once the result is pushed |
-| `compare` | `farcast compare <run>` | Show a side-by-side diff summary (files changed, insertions, deletions) across attempts |
-| `ship` | `farcast ship <run> [--agent <claude\|codex\|agy>] [--title <t>] [--body <b>] [--branch <name>] [--draft \| --no-draft]` | Push the selected attempt's branch to GitHub and open a PR (draft by default) |
-| `clean` | `farcast clean <run> [--agent <claude\|codex\|agy>] [--rotate-agy-secret]` | Delete GitHub handoff branches or Artifacts repos, revoke scoped tokens, and remove local worktrees |
+| `compare` | `farcast compare <run> [--file <path>]` | Show a side-by-side diff summary across attempts against the merge-base with the base: commits, files changed, insertions, deletions, files changed by every attempt or only one, and the latest `exec --run` verdict. `--file` adds each attempt's patch for one file (capped at 64 KiB per attempt) |
+| `ship` | `farcast ship <run> [--agent <claude\|codex\|agy>] [--title <t>] [--body <b>] [--branch <name>] [--draft \| --no-draft]` | Push the selected attempt's checkout `HEAD` to a new GitHub branch (`farcast-pr/<run>-<agent>` unless `--branch`) and open a PR (draft by default). Refuses while the checkout has uncommitted changes |
+| `clean` | `farcast clean <run> [--agent <claude\|codex\|agy>] [--rotate-agy-secret] [--dry-run] [--force]` | Delete GitHub handoff branches or Artifacts repos, revoke scoped tokens, and remove local worktrees. `--dry-run` lists what would be deleted. Refuses checkouts with local work (a HEAD that is the pulled result or the last shipped commit is not local work), and keeps a handoff branch that a shipped PR uses, unless `--force`. `--rotate-agy-secret` only records a reminder: rotate the agy `ARTIFACTS_TOKEN` network secret yourself |
 | `logs` | `farcast logs <run> [--agent <claude\|codex\|agy>] [--limit <n>]` | Display recorded lifecycle events and redacted recent agent output |
 | `doctor` | `farcast doctor` | Verify local tools, keyring, Cloudflare Artifacts connectivity, and agent CLIs |
-| `gc` | `farcast gc [--max-age-days <n>] [--dry-run]` | Garbage-collect stale Artifacts repos, orphaned worktrees, and stale attempts |
+| `gc` | `farcast gc [--max-age-days <n>] [--dry-run]` | Garbage-collect stale Artifacts repos, GitHub handoff branches of unshipped tracked attempts past the cutoff (attempts with a PR from that branch keep theirs, and a branch holding a commit Farcast never pulled is kept and reported), orphaned pending Claude prompt files, orphaned worktrees, and stale attempts |
 | `ui` | `farcast ui [--port <port>] [--host <host>] [--open]` | Start the live local monitor GUI (`coss/ui`) for T3 Code preview pane (default `http://127.0.0.1:4319`) |
 
 > **Tip:** All run-scoped commands accept unique `<run>` ID prefixes (e.g., `farcast status a1b2`).
@@ -165,11 +166,11 @@ farcast ship <run-id> --agent claude \
   --title "Migrate session cookies to SameSite=Lax" \
   --no-draft
 
-# 6. After the PR is merged or closed, remove handoff branches and local worktrees
+# 6. Remove handoff branches and local worktrees (the shipped PR stays open)
 farcast clean <run-id>
 ```
 
-> **Clean up after merging.** For Codex and Antigravity with the default GitHub handoff, `ship` opens the PR from the handoff branch that `clean` deletes. Cleaning early closes the PR. Pass `--branch <name>` to `ship` to use a separate branch.
+> `ship` opens the PR from its own `farcast-pr/<run>-<agent>` branch, so `clean` can delete the handoff branch without closing it. PRs shipped by older versions from the handoff branch keep that branch on `clean` unless you pass `--force`.
 
 ---
 
@@ -183,17 +184,17 @@ farcast clean <run-id>
 
 | MCP Tool | CLI Equivalent | Purpose |
 | --- | --- | --- |
-| `farcast_start` | `farcast start` | Launch one or all agents (non-blocking) |
-| `farcast_attach` | `farcast attach` | Optional: link a Claude cloud session the user started to its queued attempt, for its link and follow-ups |
+| `farcast_start` | `farcast start` | Launch one, several (`agent` array) or all agents (non-blocking) |
+| `farcast_attach` | `farcast attach` | Optional: link a Claude cloud session the user started to its attempt (queued, or done/stale without a session), for its link and follow-ups |
 | `farcast_list` | `farcast list` | List tracked runs filtered by agent, status, or limit |
 | `farcast_status` | `farcast status` | Check one or all tracked runs, handoff branch first (`changed`, `staleTimeoutSeconds`) |
 | `farcast_followup` | `farcast followup` | Send a follow-up prompt to a run or attempt |
 | `farcast_stop` | `farcast stop` | Mark attempt(s) stopped locally (does not cancel remote sessions) |
-| `farcast_pull` | `farcast pull` | Fetch completed results into local detached worktrees |
+| `farcast_pull` | `farcast pull` | Fetch completed results into local detached worktrees (`force` replaces a checkout with local work) |
 | `farcast_wait` | `farcast wait` | Block until attempt(s) reach a terminal state, checking for the pushed result every 15s backing off to 2 min |
-| `farcast_compare` | `farcast compare` | Compare diff stats and changed files across attempts |
+| `farcast_compare` | `farcast compare` | Compare diff stats, commit counts, shared/unique files and exec verdicts across attempts; optional `file` returns each attempt's patch for that file |
 | `farcast_ship` | `farcast ship` | Push winning branch and open a GitHub PR |
-| `farcast_clean` | `farcast clean` | Delete handoff branches or Artifacts repos, revoke tokens, and remove local worktrees |
+| `farcast_clean` | `farcast clean` | Delete handoff branches or Artifacts repos, revoke tokens, and remove local worktrees (`dryRun` previews, `force` overrides the local-work and PR-branch guards) |
 | `farcast_logs` | `farcast logs` | Retrieve lifecycle events and redacted recent log output |
 | `farcast_doctor` | `farcast doctor` | Check environment, Cloudflare Artifacts, and agent readiness |
 
@@ -243,6 +244,7 @@ Endpoints served by `farcast ui`:
 | `GET /api/status`, `GET /status.json` | Current `MonitorSnapshot` JSON (supports `?runId=<id>`) |
 | `GET /api/runs/:id` | Detailed run, attempts, events, and redacted log tails |
 | `GET /api/health` | Health check (`{ ok, updatedAt }`) |
+| `POST /api/refresh?run=<id>` | The run view's Refresh button: one handoff-branch check of the run (agent CLIs are not asked). Needs the access token (cookie or `Authorization: Bearer`), rejects cross-origin requests, and is limited to once per 10s per run. The only non-GET endpoint |
 
 ---
 
