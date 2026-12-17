@@ -113,6 +113,16 @@ export function buildDemoSnapshot(originMs: number, nowMs: number = Date.now()):
       worktreePath: sec >= 20 ? "~/.farcast/worktrees/run-sign-in-01/agy" : null,
       prUrl: null,
       error: null,
+      execVerdict:
+        sec >= 40
+          ? {
+              passed: true,
+              exitCode: 0,
+              durationMs: 48_200,
+              headSha: "8c79f24a119d0e42",
+              checkedAt: new Date(base - 6_000).toISOString(),
+            }
+          : null,
     },
   ];
 

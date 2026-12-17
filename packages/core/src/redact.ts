@@ -4,9 +4,12 @@ const SECRET_PATTERNS: Array<{ pattern: RegExp; replacement: string }> = [
     pattern: /\bart_v\d+_[A-Za-z0-9_-]+(?:\?expires=\d+)?/g,
     replacement: "[REDACTED_ARTIFACTS_TOKEN]",
   },
-  // HTTP Basic auth credentials inside URLs (https://user:secret@host/...)
+  // Credentials inside URLs of any scheme (https://user:secret@host/..., ssh://git:secret@host/...);
+  // the password runs to the last `@` before the host so `p@ss` is masked whole. Double quotes, angle
+  // brackets, backticks, `/` and whitespace end the userinfo, so the scan from each `scheme://` stops
+  // before the next one: linear on huge log lines without capping the password length.
   {
-    pattern: /(https?:\/\/[^/\s:@]+:)([^/\s@]+)(@)/gi,
+    pattern: /([a-z][a-z0-9+.-]{0,31}:\/\/[^/\s:@"<>`]*:)([^/\s"<>`]+)(@)/gi,
     replacement: "$1[REDACTED]$3",
   },
   // Authorization: Bearer <token>

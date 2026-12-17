@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { FarcastConfig } from "./config.ts";
-import { BunCommandRunner, type CommandRunner } from "./exec.ts";
+import { BunCommandRunner, type CommandResult, type CommandRunner } from "./exec.ts";
 import { gitBearerAuthEnv } from "./git.ts";
 import { parseTokenExpiry, redactSecrets } from "./redact.ts";
 import { defaultSleep, poll } from "./retry.ts";
@@ -496,11 +496,15 @@ export interface PrepareHandoffParams {
 export interface CheckResultHeadParams {
   attempt: AttemptRecord;
   repo: string;
+  /** GitHub handoff only: throw when the lookup fails instead of reporting the branch as absent. */
+  strict?: boolean;
 }
 
 export interface CleanupHandoffParams {
   attempt: AttemptRecord;
   repo: string;
+  /** GitHub handoff only: delete the branch only while it still points at this commit. */
+  expectedSha?: string;
 }
 
 export interface CleanupHandoffResult {
@@ -876,6 +880,7 @@ export class ArtifactsHandoffProvider implements HandoffProvider {
 export class GitHubHandoffProvider implements HandoffProvider {
   readonly mode: HandoffMode = "github";
   private readonly runner: CommandRunner;
+  private emptyGitDir: string | null = null;
 
   constructor(runner: CommandRunner = new BunCommandRunner()) {
     this.runner = runner;
@@ -885,20 +890,34 @@ export class GitHubHandoffProvider implements HandoffProvider {
     const remoteUrl = toGitHubHttpsUrl(params.repo);
     const branch = githubHandoffBranch(params.agent, params.attemptId);
 
-    let baseSha: string | null = null;
+    // Fail before launching: an agent given an unreachable repo or a missing base can never push.
+    let res: CommandResult;
     try {
-      const res = await this.runner.run([
-        "git",
-        "ls-remote",
-        "--",
-        remoteUrl,
-        `refs/heads/${params.baseBranch}`,
-      ]);
-      if (res.exitCode === 0) {
-        baseSha = parseLsRemoteSha(res.stdout, params.baseBranch);
-      }
-    } catch {
-      baseSha = null;
+      res = await this.runner.run(
+        ["git", "ls-remote", "--", remoteUrl, `refs/heads/${params.baseBranch}`],
+        { env: { GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" }, timeoutMs: 60_000 }
+      );
+    } catch (err) {
+      throw new FarcastError(
+        "UNAVAILABLE",
+        redactSecrets(`Could not run git ls-remote for ${remoteUrl}: ${err instanceof Error ? err.message : String(err)}`)
+      );
+    }
+    if (res.exitCode !== 0) {
+      const detail = (res.stderr || res.stdout).trim() || (res.timedOut ? "timed out" : `exit ${res.exitCode}`);
+      throw new FarcastError(
+        /not found|does not exist/i.test(detail) ? "NOT_FOUND" : "UNAVAILABLE",
+        redactSecrets(
+          `Cannot reach GitHub repo ${remoteUrl} (check the repo name and your git/gh login): ${detail}`
+        )
+      );
+    }
+    const baseSha = parseLsRemoteSha(res.stdout, params.baseBranch);
+    if (!baseSha) {
+      throw new FarcastError(
+        "NOT_FOUND",
+        redactSecrets(`Base branch "${params.baseBranch}" does not exist in ${remoteUrl}`)
+      );
     }
 
     return {
@@ -913,14 +932,27 @@ export class GitHubHandoffProvider implements HandoffProvider {
   async checkResultHead(params: CheckResultHeadParams): Promise<string | null> {
     const remoteUrl = toGitHubHttpsUrl(params.repo);
     const branch = params.attempt.handoffBranch;
-    const res = await this.runner.run([
-      "git",
-      "ls-remote",
-      "--",
-      remoteUrl,
-      `refs/heads/${branch}`,
-    ]);
-    if (res.exitCode !== 0) return null;
+    let res: CommandResult;
+    try {
+      res = await this.runner.run(["git", "ls-remote", "--", remoteUrl, `refs/heads/${branch}`], {
+        env: { GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" },
+        timeoutMs: 60_000,
+      });
+    } catch (err) {
+      if (!params.strict) throw err;
+      throw new FarcastError(
+        "UNAVAILABLE",
+        redactSecrets(`Could not run git ls-remote for ${remoteUrl}: ${err instanceof Error ? err.message : String(err)}`)
+      );
+    }
+    if (res.exitCode !== 0) {
+      if (!params.strict) return null;
+      const detail = (res.stderr || res.stdout).trim() || (res.timedOut ? "timed out" : `exit ${res.exitCode}`);
+      throw new FarcastError(
+        "UNAVAILABLE",
+        redactSecrets(`Could not read handoff branch "${branch}" from ${remoteUrl}: ${detail}`)
+      );
+    }
     return parseLsRemoteSha(res.stdout, branch);
   }
 
@@ -931,23 +963,53 @@ export class GitHubHandoffProvider implements HandoffProvider {
     };
   }
 
+  /**
+   * `git push --delete` needs a repository but uses nothing from it, so run it against a private
+   * empty one: clean and gc may run outside any checkout.
+   */
+  private async ensureEmptyGitDir(): Promise<string> {
+    if (this.emptyGitDir) return this.emptyGitDir;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "farcast-push-"));
+    process.once("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
+    const res = await this.runner.run(["git", "init", "--bare", "-q", dir], { env: { LC_ALL: "C" } });
+    if (res.exitCode !== 0) {
+      fs.rmSync(dir, { recursive: true, force: true });
+      throw new FarcastError(
+        "GIT_ERROR",
+        redactSecrets(`Failed to initialize a scratch git directory: ${res.stderr.trim() || `exit ${res.exitCode}`}`)
+      );
+    }
+    this.emptyGitDir = dir;
+    return dir;
+  }
+
   async cleanup(params: CleanupHandoffParams): Promise<CleanupHandoffResult> {
     const remoteUrl = toGitHubHttpsUrl(params.repo);
     const branch = params.attempt.handoffBranch;
-    const res = await this.runner.run([
-      "git",
-      "-c",
-      "core.hooksPath=/dev/null",
-      "push",
-      "--no-verify",
-      "--delete",
-      "--",
-      remoteUrl,
-      branch,
-    ]);
-    return {
-      artifactsDeleted: res.exitCode === 0,
-      tokensRevoked: 0,
-    };
+    const ref = `refs/heads/${branch}`;
+    const gitDir = await this.ensureEmptyGitDir();
+    const res = await this.runner.run(
+      [
+        "git",
+        `--git-dir=${gitDir}`,
+        "-c",
+        "core.hooksPath=/dev/null",
+        "push",
+        "--no-verify",
+        ...(params.expectedSha ? [`--force-with-lease=${ref}:${params.expectedSha}`] : []),
+        "--delete",
+        "--",
+        remoteUrl,
+        ref,
+      ],
+      { env: { GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" }, timeoutMs: 60_000 }
+    );
+    if (res.exitCode === 0) return { artifactsDeleted: true, tokensRevoked: 0 };
+    // An already-deleted branch is fine; anything else (auth, network, a stale lease) must be retried.
+    if (/remote ref does not exist/i.test(res.stderr)) return { artifactsDeleted: false, tokensRevoked: 0 };
+    throw new FarcastError(
+      "GIT_ERROR",
+      redactSecrets(`Failed to delete GitHub handoff branch "${branch}": ${res.stderr.trim() || `exit ${res.exitCode}`}`)
+    );
   }
 }

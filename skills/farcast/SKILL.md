@@ -29,25 +29,25 @@ Read the `doctor` output and tell the user what is missing for the agents they w
 
 - **Cloudflare:** only needed for `--handoff artifacts` (stricter isolation: Farcast’s token covers only that attempt’s throwaway repo; GitHub access already given to the vendor is unchanged). A signed-in `cf` CLI is enough; otherwise the token goes in the OS keyring (service `farcast`) or `CLOUDFLARE_API_TOKEN`. The default GitHub handoff needs no Cloudflare setup.
 - **claude:** `claude` installed and signed in (`claude auth login`), the Claude GitHub App on the repo, and a default cloud environment set with `/remote-env`. Optionally, the user's own Claude routine with an API trigger for automatic launches (never a shared one); with `--handoff artifacts` that environment must allow `*.artifacts.cloudflare.net`. Never read or copy Claude credentials (`~/.claude`, `CLAUDE_CODE_OAUTH_TOKEN`, setup-tokens).
-- **codex:** sign in with `codex login` and grant Codex access to the target repo. The default handoff requires GitHub push access. For `--handoff artifacts`, allow `*.artifacts.cloudflare.net`. Only pass `--env` to select a specific saved environment.
+- **codex:** sign in with `codex login` and grant Codex access to the target repo. The default handoff requires GitHub push access; a task that reports `HTTP 403` on push finished without a handoff branch, so Farcast can't see the result. For `--handoff artifacts`, allow `*.artifacts.cloudflare.net`. Only pass `--env` to select a specific saved environment.
 - **agy:** experimental. Requires `tmux` and a connected remote project. Use the default GitHub handoff, not `--handoff artifacts`.
 - **GitHub:** `ship` needs `gh` signed in. Private repos and deleting handoff branches need Git access to GitHub over HTTPS (`gh auth setup-git` provides it). Without it, `wait` on a private repo never sees the result.
 
 ## 2. Start a run
 
 ```bash
-farcast start --agent <claude|codex|agy|all> --repo <owner/name> --base <branch> --json "<task>"
+farcast start --agent <claude|codex|agy|claude,codex|all> --repo <owner/name> --base <branch> --json "<task>"
 ```
 
 - Run it **from inside a local clone of the target repo**. `claude --cloud` uses the GitHub repo of the current directory.
-- `--repo` is the GitHub `owner/name`. `--base` defaults to `main`, so pass it explicitly when the repo's default branch is different or when the work builds on another branch.
+- `--repo` is the GitHub `owner/name` (it defaults to the clone's `origin`). For a long brief, write it to a file and pass `--task-file <path>` instead of the argument. `--base` defaults to `main`, so pass it explicitly when the repo's default branch is different or when the work builds on another branch.
 - Write the task as a complete, standalone brief: the goal, the relevant files and the commands that check the work (tests, typecheck). The cloud agent can't see this conversation.
-- Prefer separate Codex and Claude runs for comparison. Use `--agent all` only when the user also wants experimental Antigravity. Each agent uses the user's own plan quota.
+- To compare Codex and Claude, use `--agent claude,codex`. Use `--agent all` only when the user also wants experimental Antigravity. Each agent uses the user's own plan quota.
 - `start` returns after launch (Codex can take up to 60 seconds), not when the work is finished. Save the run `id` from the JSON and give it to the user, along with each attempt's `link` (the vendor's session page, if any).
 
 ### Starting Claude: `claude --cloud` or the user's routine
 
-If the user configured a Claude scheduled task (`claudeRoutineId` and `claude_routine_token`; `farcast doctor` shows `claude-routine`), `start` starts the Claude attempt itself: it is `running` with a session link, nothing to hand over. If the ID is set but the token is missing or rejected, the attempt fails; point the user to the routine setup. With no routine ID: new Claude cloud sessions can only be started from an interactive terminal, and Farcast does not fake one. `start` leaves the Claude attempt `queued` and returns a command like `cd <repo> && claude --cloud "$(cat <prompt-file>)"`. Through MCP the command has no `cd`, so tell the user to run it from a clone of the target repo. Don't run it yourself and don't wrap it in `tmux` or a pty: give it to the user to run in their terminal. With Artifacts, the prompt contains a write token that expires (default 2 hours), so they should start it soon. That is the only step: Farcast watches the handoff branch and marks the attempt `done` when Claude pushes, so `wait` works as usual. If the user gives you the session ID (`session_…`/`cse_…`) or `https://claude.ai/code/…` URL, you can optionally record it to get the link and enable `followup`. Do this before the result arrives; `attach` works only while the attempt is `queued`:
+If the user configured a Claude scheduled task (`claudeRoutineId` and `claude_routine_token`; `farcast doctor` shows `claude-routine`), `start` starts the Claude attempt itself: it is `running` with a session link, nothing to hand over. If the ID is set but the token is missing or rejected, the attempt fails; point the user to the routine setup. A routine clones only the repos it lists, so if a routine session can't find the target repo, tell the user to add that repo to the routine. For a one-off manual start, `FARCAST_CLAUDE_ROUTINE= farcast start ...` clears the routine ID when it comes only from that variable. With no routine ID: new Claude cloud sessions can only be started from an interactive terminal, and Farcast does not fake one. `start` leaves the Claude attempt `queued` and returns a command like `cd <repo> && claude --cloud "$(cat <prompt-file>)"`. Through MCP the command has no `cd`, so tell the user to run it from a clone of the target repo. Don't run it yourself and don't wrap it in `tmux` or a pty: give it to the user to run in their terminal. With Artifacts, the prompt contains a write token that expires (default 2 hours), so they should start it soon. That is the only step: Farcast watches the handoff branch and marks the attempt `done` when Claude pushes, so `wait` works as usual. If the user gives you the session ID (`session_…`/`cse_…`) or `https://claude.ai/code/…` URL, you can optionally record it to get the link and enable `followup`. `attach` works while the attempt is `queued`, and also on a `done` or `stale` attempt that has no session yet (a `done` result is kept):
 
 ```bash
 farcast attach <run> <session-id-or-url> --json   # MCP: farcast_attach
@@ -73,7 +73,8 @@ For `failed` or `stale` attempts, read `farcast logs` before reporting, and quot
 
 ```bash
 farcast pull <run> --json      # checks out each finished attempt as a detached worktree; returns worktreePath
-farcast compare <run> --json   # files changed, insertions, deletions per attempt
+farcast compare <run> --json   # commits, files changed, insertions, deletions, shared/unique files, exec verdict per attempt
+farcast compare <run> --file <path> --json   # also each attempt's patch for one file (64 KiB cap)
 ```
 
 Review each attempt's `worktreePath`: read the diff against the base and run the project's tests there. Then recommend a winner with reasons (correctness, tests passing, scope, diff size). Farcast disables Git hooks for its own checkout, not for Git commands you run there. Treat the code as untrusted until reviewed: don't run install scripts or binaries from it without telling the user.
@@ -100,7 +101,9 @@ Use `farcast exec` from the local CLI for requested Modal checks. It works on a 
    ```
 
 4. Read logs from stderr and results from JSON stdout. Report each step’s exit code and duration, the relevant failure and any skipped checks. Execution stops at the first failure by default. If a dependency needs additional network access, verify the hostname and use `--allow HOST` only for an approved host. Never silently rerun failed remote commands locally.
-5. For an agent fix, send a redacted failure summary with `farcast followup`, run `farcast wait`, pull the updated result and repeat the preview and checks. Pulling replaces the worktree and discards local edits there.
+   To check every pulled attempt of a run, use `farcast exec --run <run> [--agent <agent>]` instead of `--repo` (preview with `--dry-run` first). It runs the commands on each pulled worktree in turn, reports unpulled attempts as `skipped`, and records a pass/fail verdict that `compare` shows.
+
+5. For an agent fix, send a redacted failure summary with `farcast followup`, run `farcast wait`, pull the updated result and repeat the preview and checks. Pulling replaces the worktree; it refuses while the worktree has uncommitted changes or local commits, and `--force` discards them (ask first).
 
 ## 5. Ship (ask first)
 
@@ -110,13 +113,14 @@ Opening a PR is visible to others. Confirm the attempt and title with the user, 
 farcast ship <run> --agent <winner> --title "<conventional title>" --body "<summary>" --json
 ```
 
-PRs are drafts by default. Pass `--no-draft` only if the user asks. Give the user the returned PR URL.
+`ship` pushes the worktree's `HEAD` to `farcast-pr/<run>-<agent>` (or `--branch`) and refuses while it has uncommitted changes. PRs are drafts by default. Pass `--no-draft` only if the user asks. Give the user the returned PR URL.
 
 ## 6. Clean up (ask first)
 
-`clean` deletes the run's GitHub handoff branches (or Artifacts repos), revokes its tokens, removes its local worktrees and any pending Claude prompt files. This can't be undone, so confirm first, and make sure the user has saved anything they want to keep. With the GitHub handoff, a Codex or `agy` PR shipped without `--branch` uses the handoff branch, so cleaning closes an open PR. Wait until it is merged or closed:
+`clean` deletes the run's GitHub handoff branches (or Artifacts repos), revokes its tokens, removes its local worktrees and any pending Claude prompt files. This can't be undone, so run `--dry-run` first, show the user the list, and confirm. `clean` refuses worktrees with uncommitted changes or local commits, and keeps a handoff branch that an older shipped PR still uses as its head; `--force` overrides both (ask first):
 
 ```bash
+farcast clean <run> [--agent <agent>] --dry-run --json
 farcast clean <run> [--agent <agent>] --json
 ```
 

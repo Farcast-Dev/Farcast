@@ -62,8 +62,11 @@ export interface UiOptions {
   open: boolean;
 }
 
+/** Where `start` reads its task when it is not given inline; `commands.ts` resolves it into `options.task`. */
+export type TaskSource = { file: string } | "stdin";
+
 export type ParsedCommand =
-  | { kind: "command"; command: "start"; options: StartOptions; json: boolean }
+  | { kind: "command"; command: "start"; options: StartOptions; taskSource?: TaskSource; json: boolean }
   | { kind: "command"; command: "list"; options: ListOptions; json: boolean }
   | { kind: "command"; command: "status"; options: StatusOptions; json: boolean }
   | { kind: "command"; command: "followup"; options: FollowupOptions; json: boolean }
@@ -71,7 +74,7 @@ export type ParsedCommand =
   | { kind: "command"; command: "stop"; options: StopOptions; json: boolean }
   | { kind: "command"; command: "pull"; options: PullOptions; json: boolean }
   | { kind: "command"; command: "wait"; options: WaitOptions; json: boolean }
-  | { kind: "command"; command: "compare"; options: { runId: string }; json: boolean }
+  | { kind: "command"; command: "compare"; options: { runId: string; file?: string }; json: boolean }
   | { kind: "command"; command: "ship"; options: ShipOptions; json: boolean }
   | { kind: "command"; command: "clean"; options: CleanOptions; json: boolean }
   | { kind: "command"; command: "logs"; options: LogsOptions; json: boolean }
@@ -96,55 +99,69 @@ Global flags:
   -v, --version          Show CLI version
 
 Commands:
-  start      Launch a new run on one or all agents
-             farcast start --agent <claude|codex|agy|all> --repo <github-repo> [options] "<task>"
+  start      Launch a new run on one, some, or all agents
+             farcast start --agent <claude|codex|agy|all|claude,codex> [--repo <github-repo>] [options] "<task>"
+             Task: "<task>", --task "<task>", --task - (stdin), or --task-file <path> (exactly one)
+             --repo defaults to the current clone's origin remote
              Options: --base <branch> --handoff <github|artifacts> (default: github) --env <codex-env>
-                      --project <agy-project> --agy-model <model> --timeout <sec> --task "<task>"
+                      --project <agy-project> --agy-model <model>
 
   list       List tracked runs
              farcast list [--agent <claude|codex|agy>] [--status <status>] [--limit <n>]
 
   status     Poll and show status for one or all active runs
              farcast status [<run>] [--changed] [--stale-timeout <sec>]
+             Without <run>, attempts stale for longer than the stale timeout are listed, not re-checked
 
   followup   Send a follow-up message to an active attempt
              farcast followup <run> "<message>" [--agent <claude|codex|agy>]
 
   attach     Optional: link the Claude cloud session you started (for its link and follow-ups)
              farcast attach <run> <session-id-or-url> [--agent claude]
+             Also works on a done or stale attempt with no session yet (a done result is kept)
 
   stop       Stop a running attempt or all attempts in a run
              farcast stop <run> [--agent <claude|codex|agy>]
 
   pull       Fetch completed attempt results into local git worktrees
-             farcast pull <run> [--agent <claude|codex|agy>]
+             farcast pull <run> [--agent <claude|codex|agy>] [--force]
+             Refuses to replace a checkout with local work unless --force.
 
   wait       Wait until a run's attempt(s) reach a terminal state
              farcast wait <run> [--timeout <sec>] [--interval <sec>] [--agent <claude|codex|agy>]
 
   compare    Show a side-by-side diff summary across attempts in a run
-             farcast compare <run>
+             farcast compare <run> [--file <path>]
+             Adds commit counts, shared/unique files, exec verdicts; --file prints each
+             attempt's patch for one file (capped at 64 KiB per attempt).
 
   ship       Push a winning attempt branch and open a GitHub PR
              farcast ship <run> [--agent <claude|codex|agy>] [--title <t>] [--body <b>]
                           [--branch <name>] [--no-draft]
+             Pushes the checkout's HEAD to farcast-pr/<run>-<agent> unless --branch.
 
   clean      Delete Cloudflare Artifacts repo, revoke tokens, and remove local worktrees
              farcast clean <run> [--agent <claude|codex|agy>] [--rotate-agy-secret]
+                          [--dry-run] [--force]
+             Refuses checkouts with local work and keeps a handoff branch a PR uses, unless --force.
+             --rotate-agy-secret only records a reminder; rotate the agy secret yourself
 
   logs       Show attempt events and recent captured output
              farcast logs <run> [--agent <claude|codex|agy>] [--limit <n>]
 
   exec       Run shell commands in a disposable Modal sandbox (modal setup)
-             farcast exec [--repo DIR] [--workdir DIR] [--dry-run] [--keep-going]
+             farcast exec [--repo DIR | --run <run> [--agent <claude|codex|agy>]]
+               [--workdir DIR] [--dry-run] [--keep-going]
                [--image IMAGE] [--allow HOST]... [--env KEY=VALUE]... [--cpu VCPU]
                [--memory GiB] [--timeout SECONDS] [--json] -- "command" ["command"...]
              Uploads eligible working files, including untracked files. Review --dry-run first.
+             --run checks each pulled worktree of a run in turn and records a pass/fail verdict.
 
   doctor     Verify local environment, Cloudflare Artifacts, GitHub, and agent CLIs
              farcast doctor
 
-  gc         Garbage-collect stale artifacts repos, worktrees, and runs
+  gc         Garbage-collect stale artifacts repos, unshipped handoff branches, pending
+             prompt files, worktrees, and runs
              farcast gc [--max-age-days <n>] [--dry-run]
 
   ui         Start the live Farcast monitor web UI
@@ -284,13 +301,20 @@ function parseAgent(value: string, flagName = "--agent"): AgentName {
   usageError(`Invalid value for ${flagName}: "${value}". Expected one of: ${VALID_AGENTS.join(", ")}`);
 }
 
+/** Parses one agent, "all", or a comma-separated subset such as "claude,codex". */
 function parseAgentSelection(value: string, flagName = "--agent"): AgentSelection {
-  if ((VALID_AGENT_SELECTIONS as readonly string[]).includes(value)) {
-    return value as AgentSelection;
+  const names = value.split(",").map((v) => v.trim());
+  const invalid = () =>
+    usageError(
+      `Invalid value for ${flagName}: "${value}". Expected one of ${VALID_AGENT_SELECTIONS.join(", ")}, or a comma-separated list such as claude,codex`
+    );
+  if (names.length === 1) {
+    if ((VALID_AGENT_SELECTIONS as readonly string[]).includes(value)) return value as AgentSelection;
+    invalid();
   }
-  usageError(
-    `Invalid value for ${flagName}: "${value}". Expected one of: ${VALID_AGENT_SELECTIONS.join(", ")}`
-  );
+  if (!names.every((n) => (VALID_AGENTS as readonly string[]).includes(n))) invalid();
+  const agents = VALID_AGENTS.filter((a) => names.includes(a));
+  return agents.length === 1 ? agents[0]! : agents;
 }
 
 function parseHandoffMode(value: string): HandoffMode {
@@ -442,8 +466,8 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
         "--env": { type: "string" },
         "--project": { type: "string" },
         "--agy-model": { type: "string" },
-        "--timeout": { type: "string" },
         "--task": { type: "string" },
+        "--task-file": { type: "string" },
       });
       const finalJson = json || parsed.json;
       if (parsed.help) return { kind: "help", command, json: finalJson };
@@ -454,22 +478,36 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
       }
       const agent = parseAgentSelection(agentRaw);
 
+      // Omitted --repo: the service uses the origin of the current directory's clone.
       const repoRaw = getStringFlag(parsed.flags, "--repo");
-      if (!repoRaw || repoRaw.trim().length === 0) {
-        usageError(`Missing required flag --repo for "start"`);
+      if (repoRaw !== undefined && repoRaw.trim().length === 0) {
+        usageError(`Invalid value for --repo: "${repoRaw}"`);
       }
-      if (repoRaw.startsWith("-")) {
+      if (repoRaw?.startsWith("-")) {
         usageError(`Invalid value for --repo: "${repoRaw}"`);
       }
 
       const taskFlag = getStringFlag(parsed.flags, "--task");
+      const taskFile = getStringFlag(parsed.flags, "--task-file");
       assertMaxPositionals(parsed.positionals, 1, command);
       const positionalTask = parsed.positionals[0];
 
-      if (taskFlag !== undefined && positionalTask !== undefined) {
-        usageError(`Provide the task either as a positional argument or via --task, not both`);
+      const sources = [positionalTask, taskFlag, taskFile].filter((v) => v !== undefined);
+      if (sources.length > 1) {
+        usageError(`Provide the task exactly once: as an argument, --task, --task - (stdin), or --task-file`);
       }
-      const task = requireNonEmpty(taskFlag ?? positionalTask, `task argument (or --task) for "start"`);
+      let taskSource: TaskSource | undefined;
+      let task = "";
+      if (taskFile !== undefined) {
+        taskSource = { file: requireNonEmpty(taskFile, `--task-file path`) };
+      } else if (taskFlag === "-") {
+        taskSource = "stdin";
+      } else {
+        task = requireNonEmpty(
+          taskFlag ?? positionalTask,
+          `task for "start" (an argument, --task, --task - for stdin, or --task-file)`
+        );
+      }
 
       const base = getStringFlag(parsed.flags, "--base");
       const handoffRaw = getStringFlag(parsed.flags, "--handoff");
@@ -477,23 +515,19 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
       const env = getStringFlag(parsed.flags, "--env");
       const project = getStringFlag(parsed.flags, "--project");
       const agyModel = getStringFlag(parsed.flags, "--agy-model");
-      const timeoutRaw = getStringFlag(parsed.flags, "--timeout");
-      const timeoutSeconds =
-        timeoutRaw !== undefined ? parsePositiveNumber(timeoutRaw, "--timeout") : undefined;
 
       const options: StartOptions = {
         agent,
-        repo: repoRaw,
+        ...(repoRaw !== undefined ? { repo: repoRaw } : {}),
         task,
         ...(base !== undefined ? { base } : {}),
         ...(handoff !== undefined ? { handoff } : {}),
         ...(env !== undefined ? { env } : {}),
         ...(project !== undefined ? { project } : {}),
         ...(agyModel !== undefined ? { agyModel } : {}),
-        ...(timeoutSeconds !== undefined ? { timeoutSeconds } : {}),
       };
 
-      return { kind: "command", command, options, json: finalJson };
+      return { kind: "command", command, options, ...(taskSource ? { taskSource } : {}), json: finalJson };
     }
 
     case "list": {
@@ -607,6 +641,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
     case "pull": {
       const parsed = parseTokens(rest, {
         "--agent": { type: "string" },
+        "--force": { type: "boolean" },
       });
       const finalJson = json || parsed.json;
       if (parsed.help) return { kind: "help", command, json: finalJson };
@@ -614,10 +649,12 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
 
       const runId = requireNonEmpty(parsed.positionals[0], `<run> argument for "pull"`);
       const agentRaw = getStringFlag(parsed.flags, "--agent");
+      const force = getBooleanFlag(parsed.flags, "--force");
 
       const options: PullOptions = {
         runId,
         ...(agentRaw !== undefined ? { agent: parseAgent(agentRaw) } : {}),
+        ...(force ? { force: true } : {}),
       };
 
       return { kind: "command", command, options, json: finalJson };
@@ -653,14 +690,21 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
     }
 
     case "compare": {
-      const parsed = parseTokens(rest, {});
+      const parsed = parseTokens(rest, { "--file": { type: "string" } });
       const finalJson = json || parsed.json;
       if (parsed.help) return { kind: "help", command, json: finalJson };
       assertMaxPositionals(parsed.positionals, 1, command);
 
       const runId = requireNonEmpty(parsed.positionals[0], `<run> argument for "compare"`);
+      const fileRaw = getStringFlag(parsed.flags, "--file");
+      if (fileRaw !== undefined && !fileRaw.trim()) usageError("Missing value for --file");
 
-      return { kind: "command", command, options: { runId }, json: finalJson };
+      return {
+        kind: "command",
+        command,
+        options: { runId, ...(fileRaw !== undefined ? { file: fileRaw } : {}) },
+        json: finalJson,
+      };
     }
 
     case "ship": {
@@ -704,6 +748,8 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
       const parsed = parseTokens(rest, {
         "--agent": { type: "string" },
         "--rotate-agy-secret": { type: "boolean" },
+        "--dry-run": { type: "boolean" },
+        "--force": { type: "boolean" },
       });
       const finalJson = json || parsed.json;
       if (parsed.help) return { kind: "help", command, json: finalJson };
@@ -712,11 +758,15 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
       const runId = requireNonEmpty(parsed.positionals[0], `<run> argument for "clean"`);
       const agentRaw = getStringFlag(parsed.flags, "--agent");
       const rotateAgySecret = getBooleanFlag(parsed.flags, "--rotate-agy-secret");
+      const dryRun = getBooleanFlag(parsed.flags, "--dry-run");
+      const force = getBooleanFlag(parsed.flags, "--force");
 
       const options: CleanOptions = {
         runId,
         ...(agentRaw !== undefined ? { agent: parseAgent(agentRaw) } : {}),
         ...(rotateAgySecret ? { rotateAgySecret: true } : {}),
+        ...(dryRun ? { dryRun: true } : {}),
+        ...(force ? { force: true } : {}),
       };
 
       return { kind: "command", command, options, json: finalJson };
@@ -750,7 +800,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
       const envEntries: string[] = [];
       const string = { type: "string" } as const;
       const parsed = parseTokens(split < 0 ? rest : rest.slice(0, split), {
-        "--repo": string, "--workdir": string, "--image": string,
+        "--repo": string, "--run": string, "--agent": string, "--workdir": string, "--image": string,
         "--cpu": string, "--memory": string, "--timeout": string,
         "--allow": { ...string, collect: allow },
         "--env": { ...string, collect: envEntries },
@@ -773,8 +823,13 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
       const commands = split < 0 ? [] : rest.slice(split + 1);
       if (parsed.positionals.length || (!commands.length && !flags.has("--dry-run")))
         usageError("Use farcast exec [options] -- \"command\"");
+      if (flags.has("--run") && flags.has("--repo")) usageError("--run and --repo are mutually exclusive");
+      if (flags.has("--agent") && !flags.has("--run")) usageError("--agent requires --run");
+      const agentRaw = value("--agent");
       return { kind: "command", command, json: json || parsed.json, options: {
         repo: value("--repo"), workdir: value("--workdir"), image: value("--image"),
+        ...(flags.has("--run") ? { runId: value("--run") } : {}),
+        ...(agentRaw !== undefined ? { agent: parseAgent(agentRaw) } : {}),
         cpu: number("--cpu"), memoryGiB: flags.has("--memory") ? Number(value("--memory")?.replace(/GiB$/i, "")) : undefined,
         timeoutSeconds: number("--timeout"), allow, commands,
         ...(envEntries.length > 0 ? { env } : {}),
@@ -863,7 +918,14 @@ export function buildCliReproducer(
   command: string,
   args?: readonly string[] | Record<string, unknown>
 ): string {
-  if (command === "exec") return "farcast exec [commands omitted]";
+  if (command === "exec") {
+    // Commands and env values are never recorded; only the run selection is.
+    const record = !Array.isArray(args) && args && typeof args === "object" ? (args as Record<string, unknown>) : {};
+    const parts = ["farcast", "exec"];
+    if (typeof record.runId === "string") parts.push("--run", shellQuote(record.runId));
+    if (typeof record.agent === "string") parts.push("--agent", shellQuote(record.agent));
+    return redactSecrets([...parts, "[commands omitted]"].join(" "));
+  }
   const parts: string[] = ["farcast", command];
 
   if (Array.isArray(args)) {
@@ -899,7 +961,7 @@ export function buildCliReproducer(
       if (command === "attach" && key === "session") continue;
 
       if (command === "start" && key === "task" && typeof value === "string") {
-        positionalTail.push(shellQuote(value));
+        if (value) positionalTail.push(shellQuote(value));
         continue;
       }
 

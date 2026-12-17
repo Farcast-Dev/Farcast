@@ -50,15 +50,15 @@ codex login
 codex exec --help
 ```
 
-Check that the help lists `--cloud`. If it doesn’t, update Codex and check which `codex` your shell runs. **Leave `--env` unset.** You can go straight to [verification](#4-verify-your-setup) for a Codex-only setup.
+Check that the help lists `--cloud`. If it doesn’t, update Codex and check which `codex` your shell runs. **Leave `--env` unset.** If a Codex task finishes but its handoff branch never appears and the task reports `HTTP 403` on push, the GitHub account Codex uses can’t write to the repo. Grant it write access (for an organization repo, approve the Codex app for that organization), or use `--handoff artifacts`. You can go straight to [verification](#4-verify-your-setup) for a Codex-only setup.
 
 ## 3. Connect Claude
 
 Install [Claude Code](https://code.claude.com/docs/en/overview), run `claude auth login` and install the Claude GitHub App on the target repo. At [Claude Code on the web](https://claude.ai/code), choose or create a cloud environment. Set it as the default with `/remote-env` in Claude Code. This setting applies to all CLI cloud sessions.
 
-**By default, you start each Claude session yourself.** `farcast start` prints a `claude --cloud` command. Paste it into your own terminal from the matching clone. Farcast watches the handoff branch for completion.
+**By default, you start each Claude session yourself.** `farcast start` prints a `claude --cloud` command. Paste it into your own terminal from the matching clone. Farcast watches the handoff branch for completion. Claude Code starts new cloud sessions only from an interactive terminal, so Farcast can’t run this command for you. For automatic starts, use a routine.
 
-For a session link and follow-ups, run `farcast attach <run> <session-id-or-url>` before the result arrives. It works only while the attempt is `queued`. With Artifacts, start before the write token expires (two hours by default).
+For a session link and follow-ups, run `farcast attach <run> <session-id-or-url>`. It works while the attempt is `queued`, and also on a `done` or `stale` attempt that has no session yet. With Artifacts, start before the write token expires (two hours by default).
 
 That’s all you need. Continue to [verification](#4-verify-your-setup), or set up automatic starts.
 
@@ -66,7 +66,7 @@ That’s all you need. Continue to [verification](#4-verify-your-setup), or set 
 
 With a routine, Farcast starts Claude for you, including from MCP. **Use your own routine, on your own Claude account, with your own token. Never share them.** Each teammate needs their own. Runs count toward your plan’s limits. See [how this fits Anthropic’s terms](docs/terms-of-service.md#anthropic-claude-code).
 
-1. Create a [routine](https://claude.ai/code/routines) (Claude now also calls these cloud scheduled tasks) named `farcast`. Select the environment, a model and only the repos you want Claude to work on. Remove unused connectors.
+1. Create a [routine](https://claude.ai/code/routines) (Claude now also calls these cloud scheduled tasks) named `farcast`. Select the environment, a model and only the repos you want Claude to work on. Remove unused connectors. **The routine clones only the repos it lists:** before you use Farcast on another repo, add that repo to the routine.
 2. Paste these instructions into the routine.
 
    > Carry out the Farcast task in the routine-fire-payload block exactly as written, including its FARCAST HANDOFF CONTRACT. Work only in the repository it names.
@@ -99,6 +99,14 @@ security add-generic-password -U -s farcast -a claude_routine_token -w
 ```
 
 The trigger token can start only this routine. Keep it out of the configuration file. If you use a secret manager, supply `FARCAST_CLAUDE_ROUTINE_TOKEN` to the Farcast process.
+
+**`claude --cloud` stays available as a fallback.** To start one Claude run yourself, for example when the routine is rate limited or doesn’t list the repo, clear the routine ID for that command and paste the printed command into your terminal.
+
+```sh
+FARCAST_CLAUDE_ROUTINE= farcast start --agent claude --repo owner/repo "<task>"
+```
+
+This works only if `claudeRoutineId` isn’t also set in `~/.farcast/config.json`.
 
 ## 4. Verify your setup
 
@@ -255,7 +263,7 @@ Farcast reads optional defaults from `~/.farcast/config.json` (or `$FARCAST_HOME
 {
   "cloudflareAccountId": "<optional-account-id>",
   "cloudflareNamespace": "farcast",
-  "worktreesDir": "~/Hircentive/.farcast/worktrees",
+  "worktreesDir": "~/.farcast/worktrees",
   "defaultStaleTimeoutSeconds": 7200,
   "defaultWriteTokenTtlSeconds": 7200,
   "defaultReadTokenTtlSeconds": 3600,
@@ -273,8 +281,8 @@ Supported environment overrides:
 
 | Environment Variable | Default | Purpose |
 | --- | --- | --- |
-| `FARCAST_HOME` | `~/.farcast` | Root directory for `config.json`, `farcast.db`, `logs/`, and `repos/` |
-| `FARCAST_WORKTREES_DIR` | `~/Hircentive/.farcast/worktrees` | Directory where pulled attempt worktrees are checked out |
+| `FARCAST_HOME` | `~/.farcast` | Root directory for `config.json`, `farcast.db`, `logs/`, `repos/`, and `worktrees/` |
+| `FARCAST_WORKTREES_DIR` | `$FARCAST_HOME/worktrees` (`~/.farcast/worktrees`) | Directory where pulled attempt worktrees are checked out |
 | `CLOUDFLARE_ACCOUNT_ID` / `CF_ACCOUNT_ID` | — | Cloudflare account ID. `CF_ACCOUNT_ID` is used only when `config.json` has no account ID |
 | `CLOUDFLARE_API_TOKEN` / `CF_API_TOKEN` | — | Cloudflare API token (prefer OS keyring) |
 | `CLOUDFLARE_ARTIFACTS_NAMESPACE` | `farcast` | Cloudflare Artifacts namespace |

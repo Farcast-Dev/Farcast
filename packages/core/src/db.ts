@@ -9,6 +9,7 @@ import {
   type AttemptStatus,
   type EventKind,
   type EventRecord,
+  type ExecVerdict,
   type HandoffMode,
   type InvocationRecord,
   type InvocationSource,
@@ -58,6 +59,10 @@ interface AttemptRow {
   updated_at: string;
   started_at: string | null;
   finished_at: string | null;
+  exec_verdict?: string | null;
+  pr_branch?: string | null;
+  shipped_sha?: string | null;
+  handoff_cleaned_at?: string | null;
 }
 
 interface EventRow {
@@ -123,7 +128,29 @@ function mapAttemptRow(row: AttemptRow): AttemptRecord {
     updatedAt: row.updated_at,
     startedAt: row.started_at,
     finishedAt: row.finished_at,
+    execVerdict: parseExecVerdict(row.exec_verdict),
+    prBranch: row.pr_branch ?? null,
+    shippedSha: row.shipped_sha ?? null,
+    handoffCleanedAt: row.handoff_cleaned_at ?? null,
   };
+}
+
+function parseExecVerdict(raw: string | null | undefined): ExecVerdict | null {
+  if (!raw) return null;
+  try {
+    const v = JSON.parse(raw) as Partial<ExecVerdict>;
+    if (typeof v.passed !== "boolean" || typeof v.exitCode !== "number") return null;
+    return {
+      passed: v.passed,
+      exitCode: v.exitCode,
+      durationMs: typeof v.durationMs === "number" ? v.durationMs : 0,
+      headSha: typeof v.headSha === "string" ? v.headSha : null,
+      checkedAt: typeof v.checkedAt === "string" ? v.checkedAt : "",
+      ...(typeof v.dirty === "boolean" ? { dirty: v.dirty } : {}),
+    };
+  } catch {
+    return null;
+  }
 }
 
 function mapEventRow(row: EventRow): EventRecord {
@@ -228,6 +255,12 @@ CREATE INDEX IF NOT EXISTS idx_invocations_time ON invocations(id DESC);
   "ALTER TABLE attempts ADD COLUMN host TEXT;",
   // Claude runs only in the cloud now, so the per-attempt host is gone.
   "ALTER TABLE attempts DROP COLUMN host;",
+  // Latest `farcast exec --run` verdict (JSON ExecVerdict; never command bodies).
+  "ALTER TABLE attempts ADD COLUMN exec_verdict TEXT;",
+  // Head branch and commit of the attempt's PR, and when its handoff branch/repo was confirmed gone.
+  `ALTER TABLE attempts ADD COLUMN pr_branch TEXT;
+ALTER TABLE attempts ADD COLUMN shipped_sha TEXT;
+ALTER TABLE attempts ADD COLUMN handoff_cleaned_at TEXT;`,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
@@ -500,6 +533,17 @@ export class FarcastDb {
     return rows.map(mapAttemptRow);
   }
 
+  /** GitHub-handoff attempts whose handoff branch is `branch`, with their run's repo. */
+  listGitHubHandoffBranchOwners(branch: string): Array<{ attemptId: string; repo: string }> {
+    return this.db
+      .query<{ attemptId: string; repo: string }, [string]>(
+        `SELECT a.id AS attemptId, r.repo AS repo FROM attempts a
+         JOIN runs r ON r.id = a.run_id
+         WHERE r.handoff_mode = 'github' AND a.handoff_branch = ?1`
+      )
+      .all(branch);
+  }
+
   private listAttemptsByRuns(runIds: readonly string[]): Map<string, AttemptRecord[]> {
     const byRun = new Map<string, AttemptRecord[]>();
     if (runIds.length === 0) return byRun;
@@ -564,6 +608,12 @@ export class FarcastDb {
     }
     if (patch.startedAt !== undefined) pushField("started_at", patch.startedAt);
     if (patch.finishedAt !== undefined) pushField("finished_at", patch.finishedAt);
+    if (patch.execVerdict !== undefined) {
+      pushField("exec_verdict", patch.execVerdict ? JSON.stringify(patch.execVerdict) : null);
+    }
+    if (patch.prBranch !== undefined) pushField("pr_branch", patch.prBranch);
+    if (patch.shippedSha !== undefined) pushField("shipped_sha", patch.shippedSha);
+    if (patch.handoffCleanedAt !== undefined) pushField("handoff_cleaned_at", patch.handoffCleanedAt);
 
     pushField("updated_at", updatedAt);
     params.push(existing.id);
@@ -725,6 +775,36 @@ export class FarcastDb {
       )
       .all(olderThanIso);
     return rows.map(mapAttemptRow);
+  }
+
+  /**
+   * GitHub-handoff attempts last updated before the cutoff whose branch is not confirmed gone, except
+   * those with a PR opened from the handoff branch (or from an unrecorded head, before pr_branch existed).
+   */
+  listGcHandoffBranchAttempts(olderThanIso: string): AttemptRecord[] {
+    const rows = this.db
+      .query<AttemptRow, [string]>(
+        `SELECT a.* FROM attempts a
+         JOIN runs r ON r.id = a.run_id
+         WHERE r.handoff_mode = 'github'
+           AND a.updated_at < ?1
+           AND (a.pr_url IS NULL OR a.pr_url = '' OR (a.pr_branch IS NOT NULL AND a.pr_branch != a.handoff_branch))
+           AND a.handoff_branch != ''
+           AND a.handoff_cleaned_at IS NULL
+         ORDER BY a.updated_at ASC`
+      )
+      .all(olderThanIso);
+    return rows.map(mapAttemptRow);
+  }
+
+  hasEvent(attemptId: string, kind: EventKind): boolean {
+    return (
+      this.db
+        .query<{ one: number }, [string, string]>(
+          "SELECT 1 AS one FROM events WHERE attempt_id = ?1 AND kind = ?2 LIMIT 1"
+        )
+        .get(attemptId, kind) !== null
+    );
   }
 
   listAllWorktreePaths(): string[] {

@@ -195,6 +195,41 @@ function SessionLink({ agent, className, iconClassName }: { agent: MonitorAgentI
   );
 }
 
+// Shown only for pulled attempts that `farcast exec --run` has checked.
+function VerdictBadge({ agent, className }: { agent: MonitorAgentItem; className?: string }): React.ReactElement | null {
+  const verdict = agent.execVerdict;
+  if (!verdict || !agent.worktreePath) return null;
+  const head = verdict.headSha ? ` at ${verdict.headSha.slice(0, 8)}` : "";
+  const dirty = verdict.dirty ? " with uncommitted changes" : "";
+  const outcome = `farcast exec ${verdict.passed ? "passed" : `failed (exit ${verdict.exitCode})`}${head}${dirty}`;
+  // Same rule as the CLI: the verdict covers the checkout HEAD, not a newer result.
+  const verdictHead = verdict.headSha?.toLowerCase();
+  const result = agent.resultSha?.toLowerCase();
+  const stale = Boolean(verdictHead && result && !verdictHead.startsWith(result) && !result.startsWith(verdictHead));
+  if (stale) {
+    return (
+      <Badge
+        variant="outline"
+        size="sm"
+        className={cn("rounded-md px-1.5 font-sans text-muted-foreground", className)}
+        title={`${outcome}, an older commit than the current result ${agent.resultSha?.slice(0, 8) ?? ""}; pull and rerun farcast exec --run`}
+      >
+        Checks stale
+      </Badge>
+    );
+  }
+  return (
+    <Badge
+      variant={verdict.passed ? "success" : "error"}
+      size="sm"
+      className={cn("rounded-md px-1.5 font-sans", className)}
+      title={outcome}
+    >
+      {verdict.passed ? "Checks pass" : "Checks fail"}
+    </Badge>
+  );
+}
+
 function InspectButton({ agent, onInspect }: { agent: MonitorAgentItem; onInspect: () => void }): React.ReactElement {
   return (
     <Button
@@ -226,6 +261,7 @@ function CompactAgentCard({ agent, elapsed, onInspect }: AgentCardProps): React.
       <div className="min-w-0 truncate font-medium text-sm text-foreground">{agent.task}</div>
       <div className="flex min-w-0 items-center gap-2 text-xs">
         <AgentProgress agent={agent} />
+        <VerdictBadge agent={agent} className="ml-auto" />
       </div>
       <div className="flex items-center justify-end gap-2 font-mono text-xs text-muted-foreground">
         <span className="inline-flex items-center gap-1">
@@ -284,6 +320,7 @@ function AgentCard({ agent, elapsed, onInspect }: AgentCardProps): React.ReactEl
       <div className="mt-auto flex items-center justify-between gap-2 font-mono text-xs text-muted-foreground">
         <span className="truncate">{agent.id}</span>
         <div className="flex shrink-0 items-center gap-2">
+          <VerdictBadge agent={agent} />
           <span className="inline-flex items-center gap-1">
             <Timer className="size-3.5 opacity-75" />
             <span>{elapsed}</span>

@@ -1,11 +1,16 @@
 import { describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import {
   ArtifactsHandoffProvider,
   CloudflareArtifactsClient,
+  GitHubHandoffProvider,
   type FetchLike,
 } from "../src/artifacts.ts";
 import { loadConfig } from "../src/config.ts";
-import type { AttemptRecord } from "../src/types.ts";
+import { BunCommandRunner, type CommandOptions, type CommandResult, type CommandRunner } from "../src/exec.ts";
+import { FarcastError, type AttemptRecord } from "../src/types.ts";
 
 function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
@@ -375,5 +380,207 @@ describe("ArtifactsHandoffProvider", () => {
     expect(cleaned).toEqual({ artifactsDeleted: true, tokensRevoked: 2 });
     expect(revokedTokens.sort()).toEqual(["tok_1", "tok_3"]);
     expect(deletedRepos).toEqual(["run-att-claude"]);
+  });
+});
+
+describe("GitHubHandoffProvider.cleanup", () => {
+  const attempt: AttemptRecord = {
+    id: "run1-codex",
+    runId: "run1",
+    agent: "codex",
+    sessionId: null,
+    link: null,
+    status: "done",
+    lastReportedStatus: null,
+    artifactsRepo: null,
+    artifactsRemote: null,
+    artifactsTokenId: null,
+    handoffBranch: "farcast/run1-codex",
+    resultSha: null,
+    baseSha: null,
+    worktreePath: null,
+    prUrl: null,
+    tmuxSession: null,
+    logPath: null,
+    error: null,
+    createdAt: "2026-12-12T00:00:00.000Z",
+    updatedAt: "2026-12-12T00:00:00.000Z",
+    startedAt: null,
+    finishedAt: null,
+  };
+  const pushResult = (result: Partial<CommandResult>, calls: Array<{ cmd: string[]; options?: CommandOptions }> = []): CommandRunner => ({
+    which: () => "/usr/bin/git",
+    run: async (cmd, options) => {
+      calls.push({ cmd, options });
+      const ok = { exitCode: 0, stdout: "", stderr: "", timedOut: false };
+      return cmd[1] === "init" ? ok : { ...ok, ...result };
+    },
+  });
+
+  test("pushes the deletion from a private empty repo, with a lease when the expected head is known", async () => {
+    const calls: Array<{ cmd: string[]; options?: CommandOptions }> = [];
+    const provider = new GitHubHandoffProvider(pushResult({}, calls));
+    await provider.cleanup({ attempt, repo: "acme/app" });
+    await provider.cleanup({ attempt, repo: "acme/app", expectedSha: "b".repeat(40) });
+    expect(calls.filter((c) => c.cmd[1] === "init")).toHaveLength(1);
+    const gitDir = calls[0]!.cmd.at(-1)!;
+    const [plain, leased] = calls.slice(1);
+    expect(plain!.cmd).toEqual([
+      "git", `--git-dir=${gitDir}`, "-c", "core.hooksPath=/dev/null", "push", "--no-verify",
+      "--delete", "--", "https://github.com/acme/app.git", "refs/heads/farcast/run1-codex",
+    ]);
+    expect(plain!.options).toEqual({ env: { GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" }, timeoutMs: 60_000 });
+    expect(leased!.cmd).toContain(`--force-with-lease=refs/heads/farcast/run1-codex:${"b".repeat(40)}`);
+  });
+
+  test("deletes a branch from outside any git checkout, and a lease keeps a newer push", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "farcast-gh-cleanup-"));
+    try {
+      const real = new BunCommandRunner();
+      const remote = path.join(root, "remote.git");
+      const outside = path.join(root, "not-a-repo");
+      fs.mkdirSync(outside);
+      const git = async (...args: string[]) => {
+        const res = await real.run(["git", ...args], {
+          env: { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" },
+        });
+        if (res.exitCode !== 0) throw new Error(res.stderr);
+        return res.stdout.trim();
+      };
+      await git("init", "-q", "--bare", remote);
+      const work = path.join(root, "work");
+      await git("init", "-q", work);
+      await git("-C", work, "commit", "-q", "--allow-empty", "-m", "one");
+      const first = await git("-C", work, "rev-parse", "HEAD");
+      await git("-C", work, "commit", "-q", "--allow-empty", "-m", "two");
+      const second = await git("-C", work, "rev-parse", "HEAD");
+      await git("-C", work, "push", "-q", remote, `${second}:refs/heads/${attempt.handoffBranch}`);
+      // Every command runs in a directory that is not a git checkout, as `farcast clean` from $HOME would.
+      const runner: CommandRunner = {
+        which: (bin) => real.which(bin),
+        run: (cmd, options) => real.run(cmd, { ...options, cwd: outside }),
+      };
+      const provider = new GitHubHandoffProvider(runner);
+      const has = async () =>
+        (await real.run(["git", "--git-dir", remote, "rev-parse", "--verify", "--quiet", `refs/heads/${attempt.handoffBranch}`]))
+          .exitCode === 0;
+
+      const stale = await provider.cleanup({ attempt, repo: remote, expectedSha: first }).catch((e: unknown) => e);
+      expect(stale).toBeInstanceOf(FarcastError);
+      expect(await has()).toBe(true);
+
+      expect(await provider.cleanup({ attempt, repo: remote, expectedSha: second })).toEqual({
+        artifactsDeleted: true,
+        tokensRevoked: 0,
+      });
+      expect(await has()).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("deletes the branch, and treats an already-absent branch as cleaned", async () => {
+    expect(await new GitHubHandoffProvider(pushResult({})).cleanup({ attempt, repo: "acme/app" })).toEqual({
+      artifactsDeleted: true,
+      tokensRevoked: 0,
+    });
+    const absent = pushResult({
+      exitCode: 1,
+      stderr: "error: unable to delete 'farcast/run1-codex': remote ref does not exist\n",
+    });
+    expect(await new GitHubHandoffProvider(absent).cleanup({ attempt, repo: "acme/app" })).toEqual({
+      artifactsDeleted: false,
+      tokensRevoked: 0,
+    });
+  });
+
+  test("throws a redacted error when the push fails for another reason", async () => {
+    const failing = pushResult({
+      exitCode: 128,
+      stderr: "fatal: Authentication failed for 'https://x-access-token:ghp_abcdefghijklmnopqrstuvwxyz0123456789@github.com/acme/app.git'\n",
+    });
+    const err = await new GitHubHandoffProvider(failing)
+      .cleanup({ attempt, repo: "acme/app" })
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(FarcastError);
+    expect((err as FarcastError).message).toContain("Authentication failed");
+    expect((err as FarcastError).message).not.toContain("ghp_abcdefghijklmnopqrstuvwxyz0123456789");
+  });
+});
+
+describe("GitHubHandoffProvider", () => {
+  const SHA = "a".repeat(40);
+  const providerWith = (result: Partial<CommandResult> | Error) => {
+    const calls: Array<{ cmd: string[]; options?: CommandOptions }> = [];
+    const runner: CommandRunner = {
+      which: () => "/usr/bin/git",
+      async run(cmd, options) {
+        calls.push({ cmd, options });
+        if (result instanceof Error) throw result;
+        return { exitCode: 0, stdout: "", stderr: "", timedOut: false, ...result };
+      },
+    };
+    return { provider: new GitHubHandoffProvider(runner), calls };
+  };
+  const params = {
+    runId: "run1",
+    attemptId: "run1-codex",
+    agent: "codex" as const,
+    repo: "acme/app",
+    baseBranch: "main",
+  };
+
+  test("prepare returns the base SHA without prompting for credentials", async () => {
+    const { provider, calls } = providerWith({ stdout: `${SHA}\trefs/heads/main\n` });
+    const creds = await provider.prepare(params);
+    expect(creds).toMatchObject({ mode: "github", branch: "farcast/run1-codex", baseSha: SHA });
+    expect(calls[0]?.cmd).toEqual(["git", "ls-remote", "--", "https://github.com/acme/app.git", "refs/heads/main"]);
+    expect(calls[0]?.options?.env).toEqual({ GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" });
+  });
+
+  test("prepare fails fast on an unreachable repo, a missing base branch, or a git error", async () => {
+    const token = "ghp_" + "x".repeat(36);
+    const notFound = providerWith({
+      exitCode: 128,
+      stderr: `remote: Repository not found.\nfatal: repository 'https://${token}@github.com/acme/app.git/' not found`,
+    });
+    const err1 = (await notFound.provider.prepare(params).catch((e) => e)) as FarcastError;
+    expect(err1).toBeInstanceOf(FarcastError);
+    expect(err1.code).toBe("NOT_FOUND");
+    expect(err1.message).toContain("Repository not found");
+    expect(err1.message).not.toContain(token);
+
+    const auth = providerWith({ exitCode: 128, stderr: "fatal: could not read Username for 'https://github.com'" });
+    expect(((await auth.provider.prepare(params).catch((e) => e)) as FarcastError).code).toBe("UNAVAILABLE");
+
+    const missingBase = providerWith({ stdout: "" });
+    const err3 = (await missingBase.provider.prepare(params).catch((e) => e)) as FarcastError;
+    expect(err3.code).toBe("NOT_FOUND");
+    expect(err3.message).toContain(`Base branch "main" does not exist`);
+
+    const spawnFail = providerWith(new Error("git: not found"));
+    expect(((await spawnFail.provider.prepare(params).catch((e) => e)) as FarcastError).code).toBe("UNAVAILABLE");
+  });
+
+  test("checkResultHead stays tolerant of ls-remote failures", async () => {
+    const { provider } = providerWith({ exitCode: 128, stderr: "fatal: unable to access" });
+    const attempt = { handoffBranch: "farcast/run1-codex" } as AttemptRecord;
+    expect(await provider.checkResultHead({ attempt, repo: "acme/app" })).toBeNull();
+  });
+});
+
+describe("loadConfig worktreesDir", () => {
+  test("defaults under farcastHome; config.json and FARCAST_WORKTREES_DIR override it", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "farcast-cfg-"));
+    try {
+      expect(loadConfig({ farcastHome: home }, {}).worktreesDir).toBe(path.join(home, "worktrees"));
+      fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ worktreesDir: path.join(home, "wt-file") }));
+      expect(loadConfig({ farcastHome: home }, {}).worktreesDir).toBe(path.join(home, "wt-file"));
+      expect(
+        loadConfig({ farcastHome: home }, { FARCAST_WORKTREES_DIR: path.join(home, "wt-env") }).worktreesDir
+      ).toBe(path.join(home, "wt-env"));
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   });
 });

@@ -1,5 +1,6 @@
 export type AgentName = "claude" | "codex" | "agy";
-export type AgentSelection = AgentName | "all";
+/** One agent, "all", or a subset (duplicates are ignored). */
+export type AgentSelection = AgentName | "all" | readonly AgentName[];
 export type HandoffMode = "artifacts" | "github";
 export type AttemptStatus =
   | "queued"
@@ -128,6 +129,26 @@ export interface AttemptRecord {
    * the user runs in a real terminal before `farcast attach`.
    */
   pendingCommand?: string;
+  /** Latest `farcast exec --run` result for this attempt's pulled worktree. */
+  execVerdict?: ExecVerdict | null;
+  /** Head branch of the attempt's PR. Once it is the handoff branch it stays so, keeping that branch protected. */
+  prBranch?: string | null;
+  /** Commit pushed by the latest `ship`. */
+  shippedSha?: string | null;
+  /** When clean or gc confirmed the handoff branch/repo deleted or already absent. */
+  handoffCleanedAt?: string | null;
+}
+
+export interface ExecVerdict {
+  passed: boolean;
+  /** First non-zero step exit code, or 0. */
+  exitCode: number;
+  durationMs: number;
+  /** HEAD of the worktree the commands ran against. */
+  headSha: string | null;
+  checkedAt: string;
+  /** True when the uploaded checkout had uncommitted changes; absent on older verdicts. */
+  dirty?: boolean;
 }
 
 export type EventKind =
@@ -141,6 +162,7 @@ export type EventKind =
   | "pulled"
   | "shipped"
   | "cleaned"
+  | "verified"
   | "output"
   | "error";
 
@@ -245,14 +267,14 @@ export interface AgentAdapter {
 
 export interface StartOptions {
   agent: AgentSelection;
-  repo: string;
+  /** Required unless `repoLocalPath` is a git checkout; then it defaults to that checkout's origin. */
+  repo?: string;
   base?: string;
   task: string;
   handoff?: HandoffMode;
   env?: string;
   project?: string;
   agyModel?: string;
-  timeoutSeconds?: number;
   /** Candidate local checkout (the CLI passes its cwd); used only if its git origin is `repo`. */
   repoLocalPath?: string;
 }
@@ -309,6 +331,8 @@ export interface StopOptions {
 export interface PullOptions {
   runId: string;
   agent?: AgentName;
+  /** Replace an existing checkout even when it has uncommitted changes or local commits. */
+  force?: boolean;
 }
 
 export interface PullResultItem {
@@ -342,13 +366,29 @@ export interface CompareEntry {
   deletions: number;
   statSummary: string;
   files: Array<{ path: string; insertions: number; deletions: number }>;
+  /** Commits on the result that are not on the base. */
+  commitCount: number;
+  /** Files only this attempt changed (empty unless at least two attempts have diffs). */
+  uniqueFiles: string[];
+  /** Latest recorded `farcast exec --run` verdict, if any. */
+  execVerdict: ExecVerdict | null;
+  /** Patch for `compare --file`, capped at COMPARE_FILE_PATCH_MAX_BYTES. */
+  filePatch?: { patch: string; truncated: boolean } | null;
   link: string | null;
   error?: string | null;
+}
+
+export interface CompareOptions {
+  /** Repo-relative path: also return each attempt's patch for this one file. */
+  file?: string;
 }
 
 export interface CompareResult {
   run: RunRecord;
   entries: CompareEntry[];
+  /** Files changed by every attempt that has a diff (empty unless at least two do). */
+  sharedFiles: string[];
+  file?: string;
 }
 
 export interface ShipOptions {
@@ -373,19 +413,30 @@ export interface CleanOptions {
   runId: string;
   agent?: AgentName;
   rotateAgySecret?: boolean;
+  /** Remove checkouts with local work and delete handoff branches that a shipped PR still uses. */
+  force?: boolean;
+  /** Report what would be deleted without deleting anything. */
+  dryRun?: boolean;
 }
 
 export interface CleanResult {
   runId: string;
+  dryRun?: boolean;
   cleanedAttempts: Array<{
     attemptId: string;
     agent: AgentName;
     artifactsDeleted: boolean;
     tokensRevoked: number;
     worktreeRemoved: boolean;
-    /** Set when Artifacts cleanup failed partway; the token ID is kept so `clean` can be re-run. */
+    /** Set when handoff cleanup failed partway; the token ID is kept so `clean` can be re-run. */
     warning?: string;
+    /** Why the handoff branch was kept (a shipped PR uses it as its head). */
+    handoffSkipped?: string;
+    /** With dryRun: what a real clean would delete. */
+    wouldDelete?: string[];
   }>;
+  /** Set when `rotateAgySecret` was requested: Farcast only records a reminder; the user rotates the secret. */
+  manualAction?: string;
 }
 
 export interface LogsOptions {
@@ -437,6 +488,12 @@ export interface GcResult {
   deletedArtifactsRepos: string[];
   removedWorktrees: string[];
   markedStaleAttempts: string[];
+  /** GitHub handoff branches (`owner/repo:branch`) of tracked, unshipped attempts past the cutoff. */
+  deletedHandoffBranches: string[];
+  /** Handoff branches kept because they hold a commit Farcast never pulled, with the reason. */
+  skippedHandoffBranches: string[];
+  /** Pending Claude prompt files left for unknown, cleaned, or finished attempts. */
+  removedPendingPrompts: string[];
   errors: string[];
 }
 
@@ -499,6 +556,7 @@ export interface MonitorAgentItem {
   worktreePath: string | null;
   prUrl: string | null;
   error: string | null;
+  execVerdict?: ExecVerdict | null;
 }
 
 export interface MonitorEventItem {

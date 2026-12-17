@@ -14,6 +14,16 @@ export interface InvocationRecord {
   message: string | null;
 }
 
+export interface ExecVerdict {
+  passed: boolean;
+  exitCode: number;
+  durationMs: number;
+  headSha: string | null;
+  checkedAt: string;
+  /** True when the uploaded checkout had uncommitted changes; absent on older verdicts. */
+  dirty?: boolean;
+}
+
 export type MonitorAgentStatus =
   | "running"
   | "ready"
@@ -46,6 +56,8 @@ export interface MonitorAgentItem {
   worktreePath: string | null;
   prUrl: string | null;
   error: string | null;
+  /** Latest `farcast exec --run` verdict for the pulled worktree. */
+  execVerdict?: ExecVerdict | null;
 }
 
 export interface MonitorEventItem {
@@ -103,6 +115,7 @@ export interface RunDetailsApiResponse {
       worktreePath: string | null;
       prUrl: string | null;
       error: string | null;
+      execVerdict?: ExecVerdict | null;
     }>;
     events: Array<{
       id: number;

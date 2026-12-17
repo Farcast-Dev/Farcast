@@ -10,7 +10,10 @@ const MCP_SERVER_NAME = "farcast-mcp";
 const MCP_SERVER_VERSION = "0.2.1";
 
 const AgentNameSchema = z.enum(["claude", "codex", "agy"]);
-const AgentSelectionSchema = z.enum(["claude", "codex", "agy", "all"]);
+const AgentSelectionSchema = z.union([
+  z.enum(["claude", "codex", "agy", "all"]),
+  z.array(AgentNameSchema).min(1),
+]);
 const HandoffModeSchema = z.enum(["artifacts", "github"]);
 const AttemptStatusSchema = z.enum([
   "queued",
@@ -71,7 +74,6 @@ export function buildCliCommandForTool(
       pushFlag(parts, "--env", args.env);
       pushFlag(parts, "--project", args.project);
       pushFlag(parts, "--agy-model", args.agyModel);
-      pushFlag(parts, "--timeout", args.timeoutSeconds);
       break;
     }
     case "farcast_list": {
@@ -112,6 +114,7 @@ export function buildCliCommandForTool(
       parts.push("pull");
       pushPositional(parts, args.runId);
       pushFlag(parts, "--agent", args.agent);
+      pushFlag(parts, "--force", args.force);
       break;
     }
     case "farcast_wait": {
@@ -125,6 +128,7 @@ export function buildCliCommandForTool(
     case "farcast_compare": {
       parts.push("compare");
       pushPositional(parts, args.runId);
+      pushFlag(parts, "--file", args.file);
       break;
     }
     case "farcast_ship": {
@@ -146,6 +150,8 @@ export function buildCliCommandForTool(
       pushPositional(parts, args.runId);
       pushFlag(parts, "--agent", args.agent);
       pushFlag(parts, "--rotate-agy-secret", args.rotateAgySecret);
+      pushFlag(parts, "--dry-run", args.dryRun);
+      pushFlag(parts, "--force", args.force);
       break;
     }
     case "farcast_logs": {
@@ -309,7 +315,9 @@ function summarizeToolSuccess(toolName: string, result: unknown): string | null 
       return null;
     case "farcast_clean":
       if (Array.isArray(rec.cleanedAttempts)) {
-        return `Cleaned ${rec.cleanedAttempts.length} attempt(s)`;
+        return rec.dryRun === true
+          ? `Dry-run clean of ${rec.cleanedAttempts.length} attempt(s)`
+          : `Cleaned ${rec.cleanedAttempts.length} attempt(s)`;
       }
       return null;
     case "farcast_logs":
@@ -473,10 +481,10 @@ export function createFarcastMcpServer(service: FarcastServiceApi): McpServer {
     {
       title: "Start Farcast Run",
       description:
-        "Launch one or all cloud coding agents (claude, codex, agy, or all) on a repository task. Non-blocking: immediately returns run ID, attempts, status, and remote links. The claude attempt returns a pendingCommand the user runs in their own terminal to start the Claude cloud session; its result is then picked up automatically.",
+        "Launch one, several, or all cloud coding agents (claude, codex, agy) on a repository task. Non-blocking: immediately returns run ID, attempts, status, and remote links. The claude attempt returns a pendingCommand the user runs in their own terminal to start the Claude cloud session; its result is then picked up automatically.",
       inputSchema: {
         agent: AgentSelectionSchema.describe(
-          "Agent to launch: 'claude', 'codex', 'agy', or 'all' for parallel fan-out.",
+          "Agent(s) to launch: 'claude', 'codex', 'agy', 'all' for parallel fan-out, or an array of names for a subset (e.g. ['claude', 'codex']).",
         ),
         repo: z
           .string()
@@ -510,11 +518,6 @@ export function createFarcastMcpServer(service: FarcastServiceApi): McpServer {
           .min(1)
           .optional()
           .describe("Antigravity (agy) model ID from `agy models`, e.g. 'gemini-4-neon-low' (optional; the effort level is part of the ID)."),
-        timeoutSeconds: z
-          .number()
-          .positive()
-          .optional()
-          .describe("Optional timeout in seconds for the launched attempt(s)."),
       },
       annotations: {
         readOnlyHint: false,
@@ -535,7 +538,6 @@ export function createFarcastMcpServer(service: FarcastServiceApi): McpServer {
             env: args.env,
             project: args.project,
             agyModel: args.agyModel,
-            timeoutSeconds: args.timeoutSeconds,
           }),
         };
         return service.start(options);
@@ -589,7 +591,7 @@ export function createFarcastMcpServer(service: FarcastServiceApi): McpServer {
     {
       title: "Check Farcast Run Status",
       description:
-        "Poll remote agent sessions and handoff artifacts to report current status for a specific run or all active runs.",
+        "Poll remote agent sessions and handoff artifacts to report current status for a specific run or all active runs. Without runId, attempts stale for longer than the stale timeout are listed but not re-checked; pass runId to check them.",
       inputSchema: {
         runId: z
           .string()
@@ -662,7 +664,7 @@ export function createFarcastMcpServer(service: FarcastServiceApi): McpServer {
     {
       title: "Attach Claude Cloud Session",
       description:
-        "Optional: attach the Claude cloud session the user started (from farcast_start's pendingCommand) to its queued attempt, to record its link and enable farcast_followup. Not needed for completion: results are picked up from the handoff branch.",
+        "Optional: attach the Claude cloud session the user started (from farcast_start's pendingCommand) to its attempt (queued, or done/stale with no session yet; a done result is kept), to record its link and enable farcast_followup. Not needed for completion: results are picked up from the handoff branch.",
       inputSchema: {
         runId: z.string().min(1).describe("Target run ID."),
         session: z
@@ -725,16 +727,20 @@ export function createFarcastMcpServer(service: FarcastServiceApi): McpServer {
     {
       title: "Pull Run Results into Local Worktree",
       description:
-        "Fetch completed commit(s) from handoff storage (Cloudflare Artifacts or GitHub) into local git worktree(s) for review.",
+        "Fetch completed commit(s) from handoff storage (Cloudflare Artifacts or GitHub) into local git worktree(s) for review. Refuses to replace a checkout that has uncommitted changes or local commits unless force is true.",
       inputSchema: {
         runId: z.string().min(1).describe("Target run ID."),
         agent: AgentNameSchema.optional().describe(
           "Optional agent name to pull only that attempt.",
         ),
+        force: z
+          .boolean()
+          .optional()
+          .describe("When true, replace an existing checkout even if it has local work (discards it)."),
       },
       annotations: {
         readOnlyHint: false,
-        destructiveHint: false,
+        destructiveHint: true,
         idempotentHint: true,
         openWorldHint: true,
       },
@@ -743,7 +749,7 @@ export function createFarcastMcpServer(service: FarcastServiceApi): McpServer {
       runTool("farcast_pull", args, async () =>
         service.pull({
           runId: args.runId,
-          ...omitUndefined({ agent: args.agent }),
+          ...omitUndefined({ agent: args.agent, force: args.force }),
         }),
       ),
   );
@@ -797,9 +803,14 @@ export function createFarcastMcpServer(service: FarcastServiceApi): McpServer {
     {
       title: "Compare Farcast Attempts",
       description:
-        "Compare diff statistics and changed files across all attempts in a Farcast run.",
+        "Compare diff statistics, commit counts, shared and unique changed files, and the latest `farcast exec --run` verdict across all attempts in a Farcast run. Diffs are against the merge-base with the base. Pass `file` to also get each attempt's patch for that one file (capped at 64 KiB per attempt).",
       inputSchema: {
         runId: z.string().min(1).describe("Target run ID."),
+        file: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Repo-relative file path; returns each attempt's patch for it."),
       },
       annotations: {
         readOnlyHint: true,
@@ -809,7 +820,9 @@ export function createFarcastMcpServer(service: FarcastServiceApi): McpServer {
       },
     },
     async (args) =>
-      runTool("farcast_compare", args, async () => service.compare(args.runId)),
+      runTool("farcast_compare", args, async () =>
+        service.compare(args.runId, omitUndefined({ file: args.file })),
+      ),
   );
 
   // 10. farcast_ship
@@ -818,7 +831,7 @@ export function createFarcastMcpServer(service: FarcastServiceApi): McpServer {
     {
       title: "Ship Farcast Attempt as Pull Request",
       description:
-        "Push a selected attempt's branch to the upstream repository and open a GitHub pull request.",
+        "Push a selected attempt's checkout HEAD to a new branch (default farcast-pr/<run>-<agent>) on the upstream repository and open a GitHub pull request. Refuses when the checkout has uncommitted changes.",
       inputSchema: {
         runId: z.string().min(1).describe("Target run ID."),
         agent: AgentNameSchema.optional().describe(
@@ -864,7 +877,7 @@ export function createFarcastMcpServer(service: FarcastServiceApi): McpServer {
     {
       title: "Clean Farcast Run Resources",
       description:
-        "Delete ephemeral handoff artifacts repositories, revoke scoped tokens, and remove local worktrees for a run.",
+        "Delete GitHub handoff branches or ephemeral Artifacts repositories, revoke scoped tokens, and remove local worktrees for a run. Refuses checkouts with local work and keeps a handoff branch that a shipped PR uses, unless force is true. Use dryRun to preview.",
       inputSchema: {
         runId: z.string().min(1).describe("Target run ID."),
         agent: AgentNameSchema.optional().describe(
@@ -873,7 +886,15 @@ export function createFarcastMcpServer(service: FarcastServiceApi): McpServer {
         rotateAgySecret: z
           .boolean()
           .optional()
-          .describe("When true, also rotate the agy network secret after cleanup."),
+          .describe("When true, record a reminder to rotate the agy ARTIFACTS_TOKEN network secret. Farcast cannot rotate it: the user must rotate it manually in their Antigravity project (the result's manualAction says so)."),
+        dryRun: z
+          .boolean()
+          .optional()
+          .describe("When true, report what would be deleted without deleting anything."),
+        force: z
+          .boolean()
+          .optional()
+          .describe("When true, remove checkouts with local work and delete handoff branches a PR still uses."),
       },
       annotations: {
         readOnlyHint: false,
@@ -889,6 +910,8 @@ export function createFarcastMcpServer(service: FarcastServiceApi): McpServer {
           ...omitUndefined({
             agent: args.agent,
             rotateAgySecret: args.rotateAgySecret,
+            dryRun: args.dryRun,
+            force: args.force,
           }),
         }),
       ),

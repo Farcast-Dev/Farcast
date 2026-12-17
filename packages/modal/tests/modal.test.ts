@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { ModalClient } from "modal";
 import type { ComputePlan } from "../../core/src/compute.ts";
 import { redactSecrets } from "../../core/src/redact.ts";
+import { FarcastError } from "../../core/src/types.ts";
 import { createModalProvider, nodeHeapLimitMiB, streamLines } from "../src/index.ts";
 
 function streamOf(chunks: string[]): ReadableStream<string> {
@@ -155,6 +156,40 @@ describe("createModalProvider", () => {
     expect(logs).toEqual(["url=[REDACTED]"]);
     expect(terminated).toBe(true);
     expect(closed).toBe(true);
+  });
+
+  test("an interrupt during the last command throws instead of returning a failed step", async () => {
+    let terminated = false;
+    const fakeClient = {
+      profile: { tokenId: "ak-12345678901234567890", tokenSecret: "as-12345678901234567890", imageBuilderVersion: "" },
+      apps: { fromName: async () => ({}) },
+      images: { fromRegistry: () => ({ dockerfileCommands: () => ({}) }) },
+      sandboxes: {
+        create: async () => ({
+          filesystem: { copyFromLocal: async () => {} },
+          exec: async (cmd: string[]) => ({
+            wait: async () => {
+              if (cmd[2]?.includes("tar xzf")) return 0;
+              process.emit("SIGINT");
+              return 130;
+            },
+            stdout: streamOf([]),
+            stderr: streamOf([]),
+          }),
+          terminate: async () => {
+            terminated = true;
+          },
+        }),
+      },
+      close: () => {},
+    } as unknown as ModalClient;
+
+    const provider = createModalProvider(() => fakeClient);
+    const error = await provider.run(samplePlan, "/tmp/src.tar.gz", ["echo test"], () => {}).catch((e) => e);
+    expect(error).toBeInstanceOf(FarcastError);
+    expect((error as FarcastError).code).toBe("UNAVAILABLE");
+    expect((error as FarcastError).message).toBe("Modal execution interrupted");
+    expect(terminated).toBe(true);
   });
 
   test("preserves original execution error when sandbox termination also fails", async () => {

@@ -166,6 +166,8 @@ export function createModalProvider(createClient: () => ModalClient = () => new 
           steps.push({ exitCode, durationMs: Math.round(performance.now() - start) });
           if (exitCode && !plan.keepGoing) break;
         }
+        // A signal during the last command must stop the caller, not record a failed step.
+        if (interrupted) throw new Error("Interrupted");
         return steps;
       } catch (error) {
         const detail = error instanceof Error ? redactSecrets(error.message, secrets) : "Unknown error";
@@ -189,6 +191,8 @@ export function createModalProvider(createClient: () => ModalClient = () => new 
           process.off("SIGTERM", interrupt);
           client.close();
         }
+        // Interrupted while the sandbox was being terminated after the last command.
+        if (interrupted && !runError) throw new FarcastError("UNAVAILABLE", "Modal execution interrupted");
       }
     },
   };

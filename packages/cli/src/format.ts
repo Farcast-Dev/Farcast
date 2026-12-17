@@ -6,6 +6,7 @@ import {
   type CleanResult,
   type CompareResult,
   type DoctorResult,
+  type ExecVerdict,
   type ExitCode,
   type GcResult,
   type LogsResult,
@@ -266,6 +267,19 @@ export function formatWaitResult(result: StatusResult, nowMs: number = Date.now(
   return formatStatusResult(result, nowMs);
 }
 
+function formatVerdict(verdict: ExecVerdict | null, resultSha: string | null): string {
+  if (!verdict) return "-";
+  const label = `${verdict.passed ? "pass" : `fail(${verdict.exitCode})`}${verdict.dirty ? "+dirty" : ""}`;
+  return isVerdictStale(verdict, resultSha) ? `${label}*` : label;
+}
+
+/** The verdict was recorded for a checkout HEAD other than the attempt's current result (same rule as the monitor). */
+function isVerdictStale(verdict: ExecVerdict, resultSha: string | null): boolean {
+  const head = verdict.headSha?.toLowerCase();
+  const result = resultSha?.toLowerCase();
+  return Boolean(head && result && !head.startsWith(result) && !result.startsWith(head));
+}
+
 export function formatCompareResult(result: CompareResult): string {
   const lines: string[] = [
     `Compare run ${result.run.id} (${result.run.repo}@${result.run.baseBranch})`,
@@ -282,13 +296,31 @@ export function formatCompareResult(result: CompareResult): string {
     entry.agent,
     formatStatusBadge(entry.status),
     shortSha(entry.resultSha),
+    String(entry.commitCount),
     String(entry.filesChanged),
     `+${entry.insertions}`,
     `-${entry.deletions}`,
+    formatVerdict(entry.execVerdict, entry.resultSha),
     entry.worktreePath ?? "-",
   ]);
 
-  lines.push(formatTable(["AGENT", "STATUS", "SHA", "FILES", "+INS", "-DEL", "WORKTREE"], summaryRows));
+  lines.push(
+    formatTable(
+      ["AGENT", "STATUS", "SHA", "COMMITS", "FILES", "+INS", "-DEL", "EXEC", "WORKTREE"],
+      summaryRows
+    )
+  );
+  if (result.entries.some((e) => e.execVerdict && isVerdictStale(e.execVerdict, e.resultSha))) {
+    lines.push("  * exec verdict was recorded for an older checkout");
+  }
+  if (result.entries.some((e) => e.execVerdict?.dirty)) {
+    lines.push("  +dirty: exec ran on a checkout with uncommitted changes");
+  }
+  if (result.sharedFiles.length > 0) {
+    lines.push("");
+    lines.push(`Changed by every attempt (${result.sharedFiles.length}):`);
+    for (const f of result.sharedFiles) lines.push(`    ${f}`);
+  }
 
   for (const entry of result.entries) {
     lines.push("");
@@ -307,6 +339,19 @@ export function formatCompareResult(result: CompareResult): string {
         lines.push(`    ${f.path} (+${f.insertions}/-${f.deletions})`);
       }
     }
+    if (entry.uniqueFiles.length > 0) {
+      lines.push(`  Only this attempt: ${entry.uniqueFiles.join(", ")}`);
+    }
+    if (result.file !== undefined) {
+      if (!entry.filePatch) {
+        lines.push(`  ${result.file}: no diff available`);
+      } else if (!entry.filePatch.patch) {
+        lines.push(`  ${result.file}: unchanged`);
+      } else {
+        lines.push(entry.filePatch.patch.replace(/\n$/, ""));
+        if (entry.filePatch.truncated) lines.push(`  [patch truncated at 64 KiB]`);
+      }
+    }
   }
 
   return lines.join("\n");
@@ -323,6 +368,19 @@ export function formatShipResult(result: ShipResult): string {
 }
 
 export function formatCleanResult(result: CleanResult): string {
+  if (result.dryRun) {
+    const lines: string[] = [`Dry run: clean ${result.runId} would delete:`];
+    for (const item of result.cleanedAttempts) {
+      const targets = item.wouldDelete ?? [];
+      lines.push(`  ${item.agent} (${item.attemptId}): ${targets.length ? targets.join(", ") : "nothing"}`);
+      if (item.handoffSkipped) lines.push(`    ${item.handoffSkipped}`);
+      if (item.warning) lines.push(`    WARNING ${item.warning}`);
+    }
+    if (result.cleanedAttempts.length === 0) lines.push("  (no attempts)");
+    if (result.manualAction) lines.push(`ACTION REQUIRED: ${result.manualAction}`);
+    return lines.join("\n");
+  }
+
   const lines: string[] = [`Cleaned run ${result.runId}:`];
   if (result.cleanedAttempts.length === 0) {
     lines.push("  (no attempts cleaned)");
@@ -338,8 +396,10 @@ export function formatCleanResult(result: CleanResult): string {
   ]);
   lines.push(formatTable(["AGENT", "ATTEMPT", "ARTIFACTS", "TOKENS REVOKED", "WORKTREE"], rows));
   for (const item of result.cleanedAttempts) {
+    if (item.handoffSkipped) lines.push(`NOTE ${item.agent} (${item.attemptId}): ${item.handoffSkipped}`);
     if (item.warning) lines.push(`WARNING ${item.agent} (${item.attemptId}): ${item.warning}`);
   }
+  if (result.manualAction) lines.push(`ACTION REQUIRED: ${result.manualAction}`);
   return lines.join("\n");
 }
 
@@ -423,6 +483,9 @@ export function formatGcResult(result: GcResult): string {
     `  Artifacts repos deleted: ${result.deletedArtifactsRepos.length}`,
     `  Worktrees removed:       ${result.removedWorktrees.length}`,
     `  Attempts marked stale:   ${result.markedStaleAttempts.length}`,
+    `  Branches deleted:        ${result.deletedHandoffBranches.length}`,
+    `  Branches kept:           ${result.skippedHandoffBranches.length}`,
+    `  Pending prompts removed: ${result.removedPendingPrompts.length}`,
     `  Errors:                  ${result.errors.length}`,
   ];
 
@@ -444,6 +507,27 @@ export function formatGcResult(result: GcResult): string {
     lines.push("", "  Marked stale attempts:");
     for (const id of result.markedStaleAttempts) {
       lines.push(`    - ${id}`);
+    }
+  }
+
+  if (result.deletedHandoffBranches.length > 0) {
+    lines.push("", "  Deleted handoff branches:");
+    for (const branch of result.deletedHandoffBranches) {
+      lines.push(`    - ${branch}`);
+    }
+  }
+
+  if (result.skippedHandoffBranches.length > 0) {
+    lines.push("", "  Kept handoff branches:");
+    for (const branch of result.skippedHandoffBranches) {
+      lines.push(`    - ${branch}`);
+    }
+  }
+
+  if (result.removedPendingPrompts.length > 0) {
+    lines.push("", "  Removed pending prompts:");
+    for (const file of result.removedPendingPrompts) {
+      lines.push(`    - ${file}`);
     }
   }
 
@@ -536,4 +620,22 @@ export function formatExecResult({ plan, steps, dryRun }: import("../../core/src
     `Files: ${plan.files.length}`,
     ...(dryRun ? plan.files : steps.map((s, i) => `Step ${i + 1}: exit ${s.exitCode} (${s.durationMs} ms)`)),
   ].join("\n");
+}
+
+export function formatExecRunResult(result: import("../../core/src/compute.ts").ExecRunResult): string {
+  const lines = [`Exec run ${result.runId}`];
+  const rows = result.attempts.map((a) => [
+    a.agent,
+    a.outcome,
+    a.verdict ? String(a.verdict.exitCode) : "-",
+    a.verdict ? `${(a.verdict.durationMs / 1000).toFixed(1)}s` : "-",
+    `${shortSha(a.verdict?.headSha ?? null)}${a.verdict?.dirty ? "+dirty" : ""}`,
+    a.reason ?? a.worktreePath ?? "-",
+  ]);
+  lines.push(formatTable(["AGENT", "RESULT", "EXIT", "TIME", "HEAD", "DETAIL"], rows));
+  for (const a of result.attempts) {
+    if (!a.result) continue;
+    lines.push("", `--- ${a.agent} (${a.attemptId}) ---`, formatExecResult(a.result));
+  }
+  return lines.join("\n");
 }

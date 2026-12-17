@@ -32,7 +32,9 @@ function makeFakeRepo(files: Record<string, string> = { "README.md": "hello\n" }
   const runner: CommandRunner = {
     which: () => null,
     run: async (cmd) => {
-      if (cmd[0] === "git" && cmd[1] === "ls-files") {
+      if (cmd[0] === "git" && cmd.includes("ls-files")) {
+        // Hooks and fsmonitor are disabled before reading an untrusted checkout.
+        expect(cmd.slice(0, 5)).toEqual(["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]);
         return {
           exitCode: 0,
           stdout: fileNames.join("\0") + "\0",

@@ -57,6 +57,37 @@ describe("redactSecrets and token helpers", () => {
     expect(redacted).toContain("[REDACTED_GH_TOKEN]");
   });
 
+  test("redacts URL passwords for any scheme, including passwords containing @", () => {
+    const redacted = redactSecrets(
+      "ssh://git:sshsecret1@host/o/r.git and https://user:p@ss@host/o/r.git and git+ssh://a:hunter22@h/x"
+    );
+    expect(redacted).toBe(
+      "ssh://git:[REDACTED]@host/o/r.git and https://user:[REDACTED]@host/o/r.git and git+ssh://a:[REDACTED]@h/x"
+    );
+    // A URL next to an email in JSON is not a credential.
+    const json = '{"url":"http://localhost:3000","email":"a@b.com"}';
+    expect(redactSecrets(json)).toBe(json);
+    // Glued to a word, with an apostrophe in the password, or with an empty username.
+    expect(redactSecrets("x_https://u:sekret@h/o 1https://u:sekret@h 2024Thttps://u:sekret@h")).toBe(
+      "x_https://u:[REDACTED]@h/o 1https://u:[REDACTED]@h 2024Thttps://u:[REDACTED]@h"
+    );
+    expect(redactSecrets("https://user:can't-guess@h/p https://:tok3n@h/p")).toBe(
+      "https://user:[REDACTED]@h/p https://:[REDACTED]@h/p"
+    );
+    // An oversized password is still masked whole.
+    const long = "s".repeat(5000);
+    expect(redactSecrets(`https://user:${long}@host/o/r.git`)).toBe("https://user:[REDACTED]@host/o/r.git");
+    // Stays linear on huge single-line logs.
+    const started = performance.now();
+    redactSecrets("a".repeat(1 << 20));
+    redactSecrets("ab://cd:".repeat(1 << 17));
+    redactSecrets("ab://cd:" + "e:".repeat(1 << 19));
+    redactSecrets("ab://cd:e@".repeat(1 << 17));
+    redactSecrets("a".repeat(1 << 20) + "://");
+    redactSecrets("ab://" + "c".repeat(1 << 20));
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+
   test("redacts explicit extraSecrets including stripped ?expires= variant", () => {
     const full = "opaque_secret_abc123456?expires=1999999999";
     const text = `Saw full=${full} and bare=opaque_secret_abc123456`;
