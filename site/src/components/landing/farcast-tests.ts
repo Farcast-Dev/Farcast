@@ -1,14 +1,15 @@
 // A flaky test rerun 200 times on main, then 200 times in the worktree of the attempt you picked.
 // Adapted from ASCII Magic's "test-runner-dots" piece (ascii-magic-art, MIT, Copyright (c) 2026 ASCII Magic).
-import { clamp, Grid, palette } from "ascii-magic-art/lib/kit.js";
+import { clamp, Grid } from "ascii-magic-art/lib/kit.js";
+import { TERMINAL_PALETTE } from "./terminal-palette";
 
 export const meta = {
   name: "Farcast tests",
   cols: 64,
   rows: 20,
   fps: 24,
-  // 0 text, 1 muted, 2 faint, 3 agy, 4 codex and ok, 5 claude, 6 warning, 8 white, 9 you, a Farcast blue, b lines
-  palette: palette(["#e6edf3", "#8b949e", "#30363d", "#79c0ff", "#7ee787", "#ffa657", "#ff7b72", "#d2a8ff", "#ffffff", "#56d4dd", "#4a83f7", "#6e7681"]),
+  // 0 text, 1 muted, 2 faint, 3 agy, 4 codex and ok, 5 claude, 6 failure, 8 white, 9 you, a Farcast, b lines
+  palette: TERMINAL_PALETTE,
 };
 
 const RUNS = 200, PER_ROW = 50;

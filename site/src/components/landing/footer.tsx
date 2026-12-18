@@ -5,7 +5,7 @@ import { FarcastMark } from "./farcast-mark";
 import type { LandingContent } from "./types";
 
 const FOOTER_LINK =
-  "rounded-sm text-sm text-white/60 outline-none hover:text-white focus-visible:ring-2 focus-visible:ring-brand";
+  "rounded-sm text-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring";
 
 interface LandingFooterProps {
   name: string;
@@ -13,23 +13,23 @@ interface LandingFooterProps {
   footer: LandingContent["footer"];
 }
 
-// The close and the footer on one near-black ground: the last call to connect a repo, then the brand with a contact
+// The close and the footer on one dark ground (the dark theme's card, in both themes): the last call to connect a repo, then the brand with a contact
 // address, link columns, the legal line, and the name set huge, cut by the bottom edge.
 export function LandingFooter({ name, closing, footer }: LandingFooterProps) {
   return (
-    <footer className="group/footer mt-24 overflow-hidden bg-neutral-950 font-inter text-white sm:mt-32">
+    <footer className="dark group/footer mt-24 overflow-hidden bg-card font-sans text-card-foreground sm:mt-32">
       <div className="mx-auto max-w-7xl px-5 sm:px-8">
-        <div className="grid gap-6 border-b border-white/10 py-16 sm:py-20 lg:grid-cols-12 lg:items-end">
+        <div className="grid gap-6 border-b border-input py-16 sm:py-20 lg:grid-cols-12 lg:items-end">
           <h2 className="text-4xl leading-tight font-semibold tracking-tight text-balance sm:text-5xl lg:col-span-7">
             {closing.title}
           </h2>
           <div className="lg:col-span-5">
-            <p className="max-w-md text-base text-white/70">{closing.body}</p>
+            <p className="max-w-md text-base text-muted-foreground">{closing.body}</p>
             <div className="mt-6 flex flex-wrap items-center gap-4">
               <BranchButton href={closing.primary.href} label={closing.primary.label} />
               <Link
                 href={closing.secondary.href}
-                className="rounded-sm text-sm text-white underline decoration-white/30 underline-offset-4 outline-none hover:decoration-white focus-visible:ring-2 focus-visible:ring-brand"
+                className="rounded-sm text-sm text-foreground underline decoration-foreground/30 underline-offset-4 outline-none hover:decoration-foreground focus-visible:ring-2 focus-visible:ring-ring"
               >
                 {closing.secondary.label}
               </Link>
@@ -39,10 +39,10 @@ export function LandingFooter({ name, closing, footer }: LandingFooterProps) {
         <div className="grid gap-10 pt-12 lg:grid-cols-12">
           <div className="flex flex-col items-start gap-3 lg:col-span-5">
             <p className="flex items-center gap-2 text-base font-semibold">
-              <FarcastMark className="rounded-md ring-1 ring-white/20" />
+              <FarcastMark className="rounded-[0.375rem] ring-1 ring-input" />
               {name}
             </p>
-            <p className="max-w-xs text-sm text-white/60">{footer.tagline}</p>
+            <p className="max-w-xs text-sm text-muted-foreground">{footer.tagline}</p>
             <Link href={footer.contact.href} className={FOOTER_LINK}>
               {footer.contact.label}
             </Link>
@@ -63,13 +63,13 @@ export function LandingFooter({ name, closing, footer }: LandingFooterProps) {
               </div>
             ))}
           </nav>
-          <div className="flex flex-wrap gap-x-6 gap-y-2 border-t border-white/10 pt-6 text-xs text-white/40 lg:col-span-12">
+          <div className="flex flex-wrap gap-x-6 gap-y-2 border-t border-input pt-6 text-xs text-muted-foreground lg:col-span-12">
             <p>{footer.legal}</p>
             {footer.legalLinks.map((link) => (
               <Link
                 key={link.label}
                 href={link.href}
-                className="rounded-sm outline-none hover:text-white focus-visible:ring-2 focus-visible:ring-brand"
+                className="rounded-sm outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
               >
                 {link.label}
               </Link>
@@ -79,8 +79,8 @@ export function LandingFooter({ name, closing, footer }: LandingFooterProps) {
       </div>
       <GiantWordmark
         name={name}
-        shadeClassName="from-white/15 to-neutral-950"
-        hoverShadeClassName="from-brand/60 to-neutral-950"
+        shadeClassName="from-foreground/15 to-card"
+        hoverShadeClassName="from-primary/60 to-card"
         className="mt-10"
       />
     </footer>

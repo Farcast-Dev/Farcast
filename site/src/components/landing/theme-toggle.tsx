@@ -19,7 +19,7 @@ export function ThemeToggle() {
       size="icon-lg"
       onClick={toggleTheme}
       aria-label="Switch between light and dark theme"
-      className="text-neutral-600 hover:text-neutral-950"
+      className="text-muted-foreground hover:text-foreground"
     >
       <Moon aria-hidden className="dark:hidden" />
       <Sun aria-hidden className="hidden dark:block" />

@@ -11,20 +11,20 @@ export function ProductMenu({ menu }: { menu: LandingContent["productMenu"] }) {
     <Menu modal={false}>
       <MenuTrigger
         openOnHover
-        render={<Button variant="ghost" className="group text-neutral-600 data-popup-open:bg-accent data-popup-open:text-neutral-950 hover:text-neutral-950" />}
+        render={<Button variant="ghost" className="group text-muted-foreground data-popup-open:bg-accent data-popup-open:text-foreground hover:text-foreground" />}
       >
         {menu.label}
         <ChevronDown aria-hidden className="size-3.5 transition-transform duration-200 group-data-popup-open:rotate-180" />
       </MenuTrigger>
-      <MenuPopup align="start" sideOffset={8} className="w-80 font-inter">
+      <MenuPopup align="start" sideOffset={8} className="w-80 border-input font-sans">
         {menu.items.map((item) => (
           <MenuLinkItem
             key={item.label}
             render={<Link href={item.href} />}
             className="flex-col items-start gap-0 px-3 py-2.5"
           >
-            <span className="text-sm font-medium text-neutral-950">{item.label}</span>
-            <span className="text-xs text-neutral-500">{item.note}</span>
+            <span className="text-sm font-medium text-foreground">{item.label}</span>
+            <span className="text-xs text-muted-foreground">{item.note}</span>
           </MenuLinkItem>
         ))}
       </MenuPopup>

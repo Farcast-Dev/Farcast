@@ -13,6 +13,8 @@ import {
 } from "lucide-react";
 import * as React from "react";
 import { AgentLogo } from "@/components/AgentIcons";
+import { AttemptChanges } from "@/components/AttemptChanges";
+import { attemptArtifactsRepo } from "@/components/repo/ArtifactsScope";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -50,6 +52,8 @@ export interface AgentInspectorDialogProps {
   updatedAt: number;
   paused: boolean;
   onClose: () => void;
+  /** Opens the attempt's Artifacts repo in the full-width repository browser. */
+  onBrowseRepo?: (agent: MonitorAgentItem) => void;
 }
 
 function CopyButton({ value, label }: { value: string; label: string }): React.ReactElement {
@@ -110,7 +114,7 @@ function LogTailBody({ agent }: { agent: MonitorAgentItem }): React.ReactElement
     return <p className="text-xs text-muted-foreground">No captured log output available yet.</p>;
   }
   return (
-    <pre className="max-h-48 overflow-auto rounded-xl border bg-muted/50 p-3 font-mono text-[11px] leading-relaxed text-foreground/90 whitespace-pre-wrap break-words">
+    <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-background p-3 font-mono text-[11px] text-foreground/90 leading-relaxed">
       {logTail}
     </pre>
   );
@@ -145,7 +149,7 @@ function MetadataField({ label, children }: { label: string; children: React.Rea
 
 function MetadataGrid({ agent }: { agent: MonitorAgentItem }): React.ReactElement {
   return (
-    <div className="grid grid-cols-1 gap-2.5 rounded-xl border bg-muted/40 p-3.5 text-xs sm:grid-cols-2">
+    <div className="grid grid-cols-1 gap-3 rounded-xl bg-background p-4 text-xs sm:grid-cols-2">
       <MetadataField label="Session ID">
         <span className="truncate">{agent.sessionId ?? "—"}</span>
         {agent.sessionId && <CopyButton value={agent.sessionId} label="session ID" />}
@@ -172,10 +176,22 @@ function MetadataGrid({ agent }: { agent: MonitorAgentItem }): React.ReactElemen
   );
 }
 
-function ExternalLinks({ agent }: { agent: MonitorAgentItem }): React.ReactElement {
+function ExternalLinks({
+  agent,
+  onBrowseRepo,
+}: {
+  agent: MonitorAgentItem;
+  onBrowseRepo?: (agent: MonitorAgentItem) => void;
+}): React.ReactElement {
   const remoteUrl = resolveRemoteSessionUrl(agent);
   return (
     <div className="flex flex-wrap gap-2">
+      {onBrowseRepo && attemptArtifactsRepo(agent) && (
+        <Button variant="outline" size="sm" onClick={() => onBrowseRepo(agent)}>
+          <FolderGit2 />
+          Browse repository
+        </Button>
+      )}
       {remoteUrl && (
         <Button
           variant="outline"
@@ -210,10 +226,10 @@ function SessionTimeline({ agent, events }: { agent: MonitorAgentItem; events: M
       {sessionEvents.length === 0 ? (
         <p className="text-xs text-muted-foreground">No recorded events for this attempt yet.</p>
       ) : (
-        <div className="divide-y divide-border/70 rounded-xl border bg-background/60">
+        <div className="divide-y overflow-hidden rounded-xl bg-background">
           {sessionEvents.map((ev) => (
             <div key={`${ev.id}-${ev.at}-${ev.kind}-${ev.text}`} className="flex items-start gap-3 px-3 py-2.5 text-xs">
-              <time className="shrink-0 font-mono text-muted-foreground">{formatClock(ev.at)}</time>
+              <time className="shrink-0 font-mono text-muted-foreground tabular-nums">{formatClock(ev.at)}</time>
               <p className="min-w-0 flex-1 text-foreground/90 break-words">{ev.text}</p>
             </div>
           ))}
@@ -233,7 +249,7 @@ function InspectorHeader({ agent, elapsed }: { agent: MonitorAgentItem; elapsed:
           {agent.agent}
           <span className="ml-2 font-mono font-normal text-sm text-muted-foreground">· {agent.id}</span>
         </DialogTitle>
-        <Badge variant={meta.badgeVariant} size="sm" className="rounded-full px-2">
+        <Badge variant={meta.badgeVariant}>
           <span className={cn("size-1.5 rounded-full", meta.dotClass)} />
           {meta.label}
         </Badge>
@@ -252,7 +268,7 @@ function InspectorHeader({ agent, elapsed }: { agent: MonitorAgentItem; elapsed:
           <Package className="size-3.5" />
           {agent.handoffMode} handoff
         </span>
-        <span className="inline-flex items-center gap-1 font-mono">
+        <span className="inline-flex items-center gap-1 font-mono tabular-nums">
           <Timer className="size-3.5" />
           {elapsed}
         </span>
@@ -269,6 +285,7 @@ export function AgentInspectorDialog({
   updatedAt,
   paused,
   onClose,
+  onBrowseRepo,
 }: AgentInspectorDialogProps): React.ReactElement {
   const handleOpenChange = (open: boolean) => {
     if (open) return;
@@ -278,7 +295,7 @@ export function AgentInspectorDialog({
 
   return (
     <Dialog open={agent !== null} onOpenChange={handleOpenChange}>
-      <DialogPopup className="max-w-xl">
+      <DialogPopup className="max-w-2xl">
         {agent && (
           <>
             <InspectorHeader
@@ -294,7 +311,8 @@ export function AgentInspectorDialog({
                 </Alert>
               )}
               <MetadataGrid agent={agent} />
-              <ExternalLinks agent={agent} />
+              <ExternalLinks agent={agent} onBrowseRepo={onBrowseRepo} />
+              <AttemptChanges agent={agent} isLive={isLive} />
               <Separator />
               <SessionTimeline agent={agent} events={events} />
               {isLive && <LogTail agent={agent} />}

@@ -1,15 +1,143 @@
 @import "tailwindcss";
 @custom-variant dark (&:is(.dark *));
 
+@font-face {
+  font-family: "Geist";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("@fontsource-variable/geist/files/geist-latin-wght-normal.woff2") format("woff2-variations");
+}
+
+@font-face {
+  font-family: "Geist Mono";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2") format("woff2-variations");
+}
+
+/* Neutral grays with a single blue primary. Borders equal the card color on purpose: surfaces separate by
+   background contrast, and `--input` is the hairline where an edge is genuinely needed. */
+:root {
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.2095 0.0019 286.2304);
+  --card: oklch(0.961 0.0029 264.5419);
+  --card-foreground: oklch(0.2095 0.0019 286.2304);
+  --popover: oklch(0.961 0.0029 264.5419);
+  --popover-foreground: oklch(0.2095 0.0019 286.2304);
+  --primary: oklch(0.5334 0.2049 258.8101);
+  --primary-foreground: oklch(1 0 0);
+  --secondary: oklch(0.925 0.0042 271.3671);
+  --secondary-foreground: oklch(0.2095 0.0019 286.2304);
+  --muted: oklch(0.925 0.0042 271.3671);
+  --muted-foreground: oklch(0.4996 0.0083 268.4779);
+  --accent: oklch(0.925 0.0042 271.3671);
+  --accent-foreground: oklch(0.2095 0.0019 286.2304);
+  --destructive: oklch(0.629 0.1902 23.0704);
+  --border: oklch(0.961 0.0029 264.5419);
+  --input: oklch(0.8946 0.0042 271.3653);
+  --ring: oklch(0.5334 0.2049 258.8101);
+  --chart-1: oklch(0.5334 0.2049 258.8101);
+  --chart-2: oklch(0.6221 0.1726 40.1122);
+  --chart-3: oklch(0.6212 0.1283 163.1147);
+  --chart-4: oklch(0.6402 0.1361 73.3684);
+  --chart-5: oklch(0.6224 0.1712 0.8378);
+  --sidebar: oklch(0.961 0.0029 264.5419);
+  --sidebar-foreground: oklch(0.2095 0.0019 286.2304);
+  --sidebar-primary: oklch(0.5334 0.2049 258.8101);
+  --sidebar-primary-foreground: oklch(1 0 0);
+  --sidebar-accent: oklch(0.925 0.0042 271.3671);
+  --sidebar-accent-foreground: oklch(0.2095 0.0019 286.2304);
+  --sidebar-border: oklch(0.961 0.0029 264.5419);
+  --sidebar-ring: oklch(0.5334 0.2049 258.8101);
+
+  /* Status tones derived from the chart hues. `*-foreground` is the readable text tone on background, card
+     and muted surfaces (coss/ui convention), not text-on-fill: solid fills use white text. */
+  --info: var(--primary);
+  --info-foreground: oklch(0.5 0.19 258.8);
+  --success: var(--chart-3);
+  --success-foreground: oklch(0.47 0.1 163);
+  --warning: var(--chart-4);
+  --warning-foreground: oklch(0.5 0.11 70);
+  --destructive-foreground: oklch(0.52 0.18 25);
+  --stage-dot: oklch(0.2095 0.0019 286.2304 / 0.08);
+
+  --font-sans: "Geist", ui-sans-serif, system-ui, sans-serif;
+  --font-serif: "Noto Serif Georgian", ui-serif, serif;
+  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --radius: 1.25rem;
+  --shadow-2xs: 0 1px 0px 0px hsl(0 0% 0% / 0);
+  --shadow-xs: 0 1px 0px 0px hsl(0 0% 0% / 0);
+  --shadow-sm: 0 1px 0px 0px hsl(0 0% 0% / 0), 0 1px 2px -1px hsl(0 0% 0% / 0);
+  --shadow: 0 1px 0px 0px hsl(0 0% 0% / 0), 0 1px 2px -1px hsl(0 0% 0% / 0);
+  --shadow-md: 0 1px 0px 0px hsl(0 0% 0% / 0), 0 2px 4px -1px hsl(0 0% 0% / 0);
+  --shadow-lg: 0 1px 0px 0px hsl(0 0% 0% / 0), 0 4px 6px -1px hsl(0 0% 0% / 0);
+  --shadow-xl: 0 1px 0px 0px hsl(0 0% 0% / 0), 0 8px 10px -1px hsl(0 0% 0% / 0);
+  --shadow-2xl: 0 1px 0px 0px hsl(0 0% 0% / 0);
+  --tracking-normal: 0em;
+  --spacing: 0.25rem;
+  color-scheme: light;
+}
+
+.dark {
+  --background: oklch(0.2095 0.0019 286.2304);
+  --foreground: oklch(1 0 0);
+  --card: oklch(0.2807 0.0039 264.5029);
+  --card-foreground: oklch(1 0 0);
+  --popover: oklch(0.2807 0.0039 264.5029);
+  --popover-foreground: oklch(1 0 0);
+  --primary: oklch(0.6586 0.1697 256.7129);
+  --primary-foreground: oklch(0 0 0);
+  --secondary: oklch(0.3254 0.0017 286.3025);
+  --secondary-foreground: oklch(1 0 0);
+  --muted: oklch(0.3254 0.0017 286.3025);
+  --muted-foreground: oklch(0.6894 0.0076 268.5199);
+  --accent: oklch(0.3254 0.0017 286.3025);
+  --accent-foreground: oklch(1 0 0);
+  --destructive: oklch(0.6897 0.1998 23.9818);
+  --border: oklch(0.2807 0.0039 264.5029);
+  --input: oklch(0.3826 0.0036 264.52);
+  --ring: oklch(0.6586 0.1697 256.7129);
+  --chart-1: oklch(0.6586 0.1697 256.7129);
+  --chart-2: oklch(0.6221 0.1726 40.1122);
+  --chart-3: oklch(0.6212 0.1283 163.1147);
+  --chart-4: oklch(0.6699 0.1425 73.2269);
+  --chart-5: oklch(0.6224 0.1712 0.8378);
+  --sidebar: oklch(0.2807 0.0039 264.5029);
+  --sidebar-foreground: oklch(1 0 0);
+  --sidebar-primary: oklch(0.6586 0.1697 256.7129);
+  --sidebar-primary-foreground: oklch(0 0 0);
+  --sidebar-accent: oklch(0.3254 0.0017 286.3025);
+  --sidebar-accent-foreground: oklch(1 0 0);
+  --sidebar-border: oklch(0.2807 0.0039 264.5029);
+  --sidebar-ring: oklch(0.6586 0.1697 256.7129);
+
+  --info-foreground: oklch(0.76 0.12 256.7);
+  --success-foreground: oklch(0.78 0.11 163);
+  --warning-foreground: oklch(0.82 0.12 78);
+  --destructive-foreground: oklch(0.76 0.14 23);
+  --stage-dot: oklch(1 0 0 / 0.07);
+  color-scheme: dark;
+}
+
+/* The palette's 1.25rem radius is the panel radius (cards, dialogs, frames: rounded-2xl). Controls step down
+   from it so buttons, badges, chips and tree rows stay rectangles instead of turning into pills. */
 @theme inline {
-  --font-sans: var(--font-sans);
-  --font-heading: var(--font-sans);
-  --font-mono: var(--font-mono);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --color-ring: var(--ring);
-  --color-input: var(--input);
-  --color-border: var(--border);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
   --color-info: var(--info);
@@ -18,157 +146,95 @@
   --color-success-foreground: var(--success-foreground);
   --color-warning: var(--warning);
   --color-warning-foreground: var(--warning-foreground);
-  --color-accent-foreground: var(--accent-foreground);
-  --color-accent: var(--accent);
-  --color-muted-foreground: var(--muted-foreground);
-  --color-muted: var(--muted);
-  --color-secondary-foreground: var(--secondary-foreground);
-  --color-secondary: var(--secondary);
-  --color-primary-foreground: var(--primary-foreground);
-  --color-primary: var(--primary);
-  --color-popover-foreground: var(--popover-foreground);
-  --color-popover: var(--popover);
-  --color-card-foreground: var(--card-foreground);
-  --color-card: var(--card);
-  --color-brand: var(--brand);
-  --color-brand-soft: var(--brand-soft);
-  --color-brand-border: var(--brand-border);
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
-  --radius-2xl: calc(var(--radius) + 8px);
-  --animate-skeleton: skeleton 2s -1s infinite linear;
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
 
-  @keyframes skeleton {
-    to {
-      background-position: -200% 0;
-    }
-  }
-}
+  --font-sans: var(--font-sans);
+  --font-heading: var(--font-sans);
+  --font-mono: var(--font-mono);
+  --font-serif: var(--font-serif);
 
-@font-face {
-  font-family: "Inter Variable";
-  font-style: normal;
-  font-display: swap;
-  font-weight: 100 900;
-  src: url("@fontsource-variable/inter/files/inter-latin-wght-normal.woff2") format("woff2-variations");
-}
+  --radius-sm: calc(var(--radius) * 0.3);
+  --radius-md: calc(var(--radius) * 0.45);
+  --radius-lg: calc(var(--radius) * 0.6);
+  --radius-xl: calc(var(--radius) * 0.8);
+  --radius-2xl: var(--radius);
+  --radius-3xl: calc(var(--radius) + 4px);
 
-@font-face {
-  font-family: "JetBrains Mono Variable";
-  font-style: normal;
-  font-display: swap;
-  font-weight: 100 800;
-  src: url("@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2") format("woff2-variations");
-}
+  --shadow-2xs: var(--shadow-2xs);
+  --shadow-xs: var(--shadow-xs);
+  --shadow-sm: var(--shadow-sm);
+  --shadow: var(--shadow);
+  --shadow-md: var(--shadow-md);
+  --shadow-lg: var(--shadow-lg);
+  --shadow-xl: var(--shadow-xl);
+  --shadow-2xl: var(--shadow-2xl);
 
-/* The landing page's palette (site/src/styles.css): the logo's blue as the one accent, slate grays, navy dark. */
-:root {
-  --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  --radius: 0.5rem;
-  --brand: #3572f6;
-  --brand-soft: #e8f0fe;
-  --brand-border: rgba(53, 114, 246, 0.3);
-  --background: #ffffff;
-  --foreground: #0b1120;
-  --card: #ffffff;
-  --card-foreground: #0b1120;
-  --popover: #ffffff;
-  --popover-foreground: #0b1120;
-  --primary: var(--brand);
-  --primary-foreground: #ffffff;
-  --secondary: #f1f5f9;
-  --secondary-foreground: #0b1120;
-  --muted: #f1f5f9;
-  --muted-foreground: #687e9c;
-  --accent: #f1f5f9;
-  --accent-foreground: #0b1120;
-  --destructive: #ef4444;
-  --destructive-foreground: #cf222e;
-  --info: var(--brand);
-  --info-foreground: #1f5ae0;
-  --success: #22c55e;
-  --success-foreground: #1a7f37;
-  --warning: #f59e0b;
-  --warning-foreground: #b45309;
-  --border: #e2e8f0;
-  --input: #cbd5e1;
-  --ring: var(--brand);
-  --stage-dot: rgba(15, 23, 42, 0.07);
-  color-scheme: light;
-}
-
-.dark {
-  --brand: #4a83f7;
-  --brand-soft: #16264a;
-  --brand-border: rgba(74, 131, 247, 0.4);
-  --background: #0b1120;
-  --foreground: #f8fafc;
-  --card: #0f172a;
-  --card-foreground: #f8fafc;
-  --popover: #0f172a;
-  --popover-foreground: #f8fafc;
-  --primary-foreground: #ffffff;
-  --secondary: #162036;
-  --secondary-foreground: #eef1f6;
-  --muted: #162036;
-  --muted-foreground: #8494ad;
-  --accent: #162036;
-  --accent-foreground: #eef1f6;
-  --destructive: #f87171;
-  --destructive-foreground: #f87171;
-  --info-foreground: #7aa5fa;
-  --success: #4ade80;
-  --success-foreground: #4ade80;
-  --warning: #fbbf24;
-  --warning-foreground: #fbbf24;
-  --border: #1f2a40;
-  --input: #2f3b54;
-  --stage-dot: rgba(248, 250, 252, 0.06);
-  color-scheme: dark;
+  --tracking-normal: var(--tracking-normal);
 }
 
 @layer base {
   * {
     @apply border-border outline-ring/50;
   }
+  /* The palette is flat: alpha-tinted elevation (`shadow-xs/5`, inset highlights) would bring shadows back,
+     so they are zeroed here. Focus rings use --tw-ring-shadow and are unaffected. */
+  *,
+  ::before,
+  ::after {
+    --tw-shadow: 0 0 #0000 !important;
+    --tw-inset-shadow: 0 0 #0000 !important;
+  }
   body {
     @apply bg-background text-foreground font-sans;
-    position: relative;
+    letter-spacing: var(--tracking-normal);
+    font-feature-settings: "ss01" off;
   }
   #root {
     isolation: isolate;
   }
 }
 
-/* Farcast Network Stage & Micro-animations */
-.farcast-stage {
-  background:
-    radial-gradient(ellipse at 50% 0%, color-mix(in srgb, var(--brand) 9%, transparent), transparent 58%),
-    radial-gradient(var(--stage-dot) 1px, transparent 1px) 0 0 / 17px 17px,
-    var(--card);
+@utility no-scrollbar {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
 }
 
-.farcast-hub {
-  background: linear-gradient(108deg, color-mix(in srgb, var(--brand) 10%, var(--card)), var(--card));
-  border-color: var(--brand-border);
-  box-shadow: 0 4px 28px color-mix(in srgb, var(--brand) 10%, transparent);
+/* Network stage: a flat card with a faint neutral dot grid. */
+.farcast-stage {
+  background:
+    radial-gradient(var(--stage-dot) 1px, transparent 1px) 0 0 / 16px 16px,
+    var(--card);
 }
 
 .farcast-route {
   stroke: currentColor;
-  stroke-width: 1.45;
+  stroke-width: 1.25;
   fill: none;
   vector-effect: non-scaling-stroke;
-  opacity: 0.36;
+  opacity: 0.4;
 }
 
 .farcast-signal {
   stroke-dasharray: 5 95;
   opacity: 1;
-  stroke-width: 2.5;
+  stroke-width: 2.25;
   stroke-linecap: round;
   animation: farcast-flow 2.8s linear infinite;
 }
@@ -187,7 +253,7 @@
 }
 
 .farcast-wave {
-  height: 16px;
+  height: 14px;
   display: flex;
   align-items: center;
   gap: 2px;
@@ -196,7 +262,7 @@
 
 .farcast-wave i {
   width: 2px;
-  background: var(--success-foreground);
+  background: var(--success);
   border-radius: 2px;
   display: block;
   animation: farcast-beat 0.95s ease-in-out alternate infinite;
@@ -216,11 +282,9 @@
   0%,
   100% {
     opacity: 1;
-    transform: scale(1);
   }
   50% {
-    opacity: 0.55;
-    transform: scale(0.9);
+    opacity: 0.45;
   }
 }
 

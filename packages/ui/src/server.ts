@@ -6,9 +6,11 @@ import {
   FarcastError,
   redactSecrets,
   type AgentName,
+  type ArtifactsBrowseAccess,
   type AttemptRecord,
   type FarcastServiceApi,
 } from "@farcast/core";
+import { ARTIFACTS_BASE_PATH, createArtifactsProxy, type ArtifactsProxy } from "./artifacts-proxy.ts";
 import builtHtml from "../dist/index.html" with { type: "text" };
 import type {
   MonitorAgentItem,
@@ -31,6 +33,28 @@ export interface StartFarcastUiServerOptions {
   accessToken?: string | null;
   /** Minimum time between `POST /api/refresh` calls for one run. Defaults to 10s. */
   refreshMinIntervalMs?: number;
+  /** Read-only `/api/artifacts` proxy access. Defaults to `service.getArtifactsBrowseAccess()`; `null` turns it off. */
+  artifacts?: ArtifactsBrowseAccess | null;
+  /** Fetch for the proxy's Artifacts `/content` reads. Defaults to the global `fetch`. */
+  artifactsFetch?: typeof fetch;
+}
+
+type ArtifactsProxyState = ArtifactsProxy | { namespace: null; reason: string };
+
+async function resolveArtifactsProxy(
+  service: FarcastServiceApi,
+  options: StartFarcastUiServerOptions,
+): Promise<ArtifactsProxyState> {
+  if (options.artifacts === null) return { namespace: null, reason: "Artifacts browsing is turned off" };
+  const access = options.artifacts ?? (await service.getArtifactsBrowseAccess?.());
+  if (!access) {
+    return {
+      namespace: null,
+      reason:
+        "Browsing Artifacts repos needs Cloudflare Artifacts access: CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN, or `cf auth login`",
+    };
+  }
+  return createArtifactsProxy(access, options.artifactsFetch);
 }
 
 export interface FarcastUiServerHandle {
@@ -41,7 +65,7 @@ export interface FarcastUiServerHandle {
   port: number;
   host: string;
   server: ReturnType<typeof Bun.serve>;
-  stop: () => void;
+  stop: () => Promise<void>;
 }
 
 const SECURITY_HEADERS = {
@@ -287,6 +311,15 @@ export function startFarcastUiServer(
   // Cookies are shared across ports, so key the cookie by port to keep concurrent monitors apart.
   let cookieName = "farcast_ui";
 
+  let artifactsProxy: Promise<ArtifactsProxyState> | null = null;
+  const getArtifactsProxy = () => {
+    artifactsProxy ??= resolveArtifactsProxy(service, options).catch((err: unknown) => {
+      artifactsProxy = null;
+      return { namespace: null, reason: errorMessage(err) };
+    });
+    return artifactsProxy;
+  };
+
   const activeClosers = new Set<() => void>();
   const encoder = new TextEncoder();
 
@@ -465,6 +498,23 @@ export function startFarcastUiServer(
         }
       }
 
+      if (pathname === "/api/artifacts-config") {
+        const proxy = await getArtifactsProxy();
+        return jsonResponse(
+          proxy.namespace === null
+            ? { available: false, reason: proxy.reason }
+            : { available: true, namespace: proxy.namespace, basePath: ARTIFACTS_BASE_PATH },
+        );
+      }
+
+      if (pathname === ARTIFACTS_BASE_PATH || pathname.startsWith(`${ARTIFACTS_BASE_PATH}/`)) {
+        const proxy = await getArtifactsProxy();
+        if (proxy.namespace === null) {
+          return jsonResponse({ error: proxy.reason }, 503);
+        }
+        return proxy.handle(req);
+      }
+
       if (pathname === "/api/stream") {
         const runId = url.searchParams.get("runId") ?? undefined;
         let pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -559,11 +609,13 @@ export function startFarcastUiServer(
     port: actualPort,
     host,
     server,
-    stop() {
+    async stop() {
       for (const closeStream of Array.from(activeClosers)) {
         closeStream();
       }
       server.stop(true);
+      const proxy = await artifactsProxy;
+      if (proxy && proxy.namespace !== null) await proxy.close();
     },
   };
 }

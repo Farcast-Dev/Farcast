@@ -1,4 +1,5 @@
 import type {
+  ArtifactsBrowseAccess,
   AttachOptions,
   CleanOptions,
   CleanResult,
@@ -58,5 +59,7 @@ export interface FarcastServiceApi {
   gc(options?: GcOptions): Promise<GcResult>;
   recordInvocation?(input: RecordInvocationInput): void;
   getMonitorSnapshot?(runId?: string): Promise<MonitorSnapshot>;
+  /** For the monitor's read-only Artifacts proxy; null when no Artifacts client (API token or `cf` login) is configured. */
+  getArtifactsBrowseAccess?(): Promise<ArtifactsBrowseAccess | null>;
   close(): void;
 }

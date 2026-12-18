@@ -13,16 +13,16 @@ export function MobileMenu({ content }: { content: LandingContent }) {
       <SheetTrigger render={<Button variant="ghost" size="icon-xl" aria-label="Open menu" className="md:hidden" />}>
         <Menu aria-hidden />
       </SheetTrigger>
-      <SheetPopup side="top" className="px-5 pt-4 pb-6 font-inter">
+      <SheetPopup side="top" className="px-5 pt-4 pb-6 font-sans">
         <SheetTitle className="text-base font-semibold">{content.name}</SheetTitle>
         <nav aria-label="Menu" className="mt-2">
-          <ul className="divide-y divide-neutral-100">
+          <ul className="divide-y divide-border">
             {links.map((link) => (
               <li key={link.label}>
                 <SheetClose
                   nativeButton={false}
                   render={<Link href={link.href} />}
-                  className="block py-3.5 text-base text-neutral-950 outline-none focus-visible:underline"
+                  className="block py-3.5 text-base text-foreground outline-none focus-visible:underline"
                 >
                   {link.label}
                 </SheetClose>

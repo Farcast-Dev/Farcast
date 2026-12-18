@@ -29,7 +29,7 @@ function Cell({ card, piece, startAt, wide }: CellProps) {
 
   return (
     <article className={cn(
-      "flex min-w-0 flex-col gap-5 rounded-2xl border border-neutral-200 bg-neutral-50 p-3 sm:gap-6 sm:p-5",
+      "flex min-w-0 flex-col gap-5 rounded-2xl bg-card text-card-foreground p-3 sm:gap-6 sm:p-5",
       wide && "lg:col-span-2",
     )}>
       <div className="px-1 pt-1 sm:px-2 sm:pt-2">
@@ -46,9 +46,9 @@ function Cell({ card, piece, startAt, wide }: CellProps) {
             </Button>
           </div>
         </div>
-        <p className="mt-2 max-w-[68ch] text-[0.9375rem] leading-relaxed text-pretty text-neutral-600 sm:text-base">{card.body}</p>
+        <p className="mt-2 max-w-[68ch] text-[0.9375rem] leading-relaxed text-pretty text-muted-foreground sm:text-base">{card.body}</p>
       </div>
-      <div className="mt-auto overflow-x-auto rounded-xl bg-[#0b1120] p-2 ring-1 ring-neutral-950/10 sm:p-5">
+      <div className="mt-auto overflow-x-auto rounded-xl bg-terminal p-2 sm:p-5">
         <AsciiArtFit piece={piece} startAt={startAt} paused={paused} zoomed={zoomed} maxSize={zoomed ? 20 : 16} />
       </div>
     </article>
@@ -63,7 +63,7 @@ export function FeatureBento({ bento }: { bento: LandingContent["bento"] }) {
     <section
       id="features"
       aria-labelledby="features-title"
-      className="mx-auto max-w-7xl scroll-mt-16 px-5 pt-14 font-inter sm:px-8 sm:pt-20"
+      className="mx-auto max-w-7xl scroll-mt-16 px-5 pt-14 font-sans sm:px-8 sm:pt-20"
     >
       <SectionHead id="features-title" title={bento.title} description={bento.description} />
       <div className="mt-8 grid grid-cols-1 gap-5 sm:mt-12 lg:grid-cols-2">

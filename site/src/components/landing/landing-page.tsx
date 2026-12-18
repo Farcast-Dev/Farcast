@@ -19,7 +19,7 @@ export function LandingPage({ content, className }: LandingPageProps) {
   return (
     <div
       className={cn(
-        "min-h-screen bg-white text-neutral-950 selection:bg-brand-soft selection:text-neutral-950",
+        "min-h-screen bg-background text-foreground selection:bg-primary/20 selection:text-foreground",
         className,
       )}
     >

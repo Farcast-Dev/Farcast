@@ -33,12 +33,12 @@ export function TermsPage({ content, title, html, sections }: TermsPageProps) {
   }, [sections]);
 
   return (
-    <div className="min-h-screen bg-white text-neutral-950 selection:bg-brand-soft selection:text-neutral-950">
+    <div className="min-h-screen bg-background text-foreground selection:bg-primary/20 selection:text-foreground">
       <LandingNav content={content} homeHref="/" />
-      <div className="mx-auto flex max-w-7xl gap-12 px-5 py-12 font-inter sm:px-8 sm:py-16">
+      <div className="mx-auto flex max-w-7xl gap-12 px-5 py-12 font-sans sm:px-8 sm:py-16">
         <aside className="hidden w-56 shrink-0 lg:block">
           <nav aria-label="Contents" className="sticky top-28">
-            <p className="mb-3 pl-6 text-xs font-medium tracking-[0.14em] text-neutral-500 uppercase">Contents</p>
+            <p className="mb-3 pl-6 text-xs font-medium tracking-[0.14em] text-muted-foreground uppercase">Contents</p>
             <BounceSidebar
               value={active}
               onChange={setActive}
@@ -48,7 +48,7 @@ export function TermsPage({ content, title, html, sections }: TermsPageProps) {
         </aside>
         <main className="min-w-0 max-w-3xl flex-1">
           <h1 className="text-4xl font-semibold tracking-tight sm:text-5xl">{title}</h1>
-          <p className="mt-3 text-base text-neutral-500">How Farcast stays within each provider's terms.</p>
+          <p className="mt-3 text-base text-muted-foreground">What leaves your machine, who can access it and when charges may apply.</p>
           {/* html is docs/terms-of-service.md from this repo, rendered by marked at build time; no user input reaches it. */}
           {/* react-doctor-disable-next-line react-doctor/dangerous-html-sink */}
           <article className="terms-prose mt-10" dangerouslySetInnerHTML={{ __html: html }} />

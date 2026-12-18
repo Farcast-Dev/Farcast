@@ -1,153 +1,81 @@
-# Terms of Service Compliance
+# Provider terms and data access
 
-Farcast drives cloud coding agents for you, so people reasonably ask whether it breaks the providers' terms. This page explains why we believe Farcast, used as described here, stays within the terms of each service it touches. Every point links to the provider text it relies on.
+Farcast runs on your machine. The agents you select run in their providers’ clouds. Before starting a task, check that you can share the repository, prompt and any follow-up messages with each selected provider. Running a build on Modal or choosing Cloudflare Artifacts sends code to an additional provider.
 
-> **Not legal advice.** This is our reading of public terms and docs, checked on **2026-12-13** (Anthropic’s on **2026-12-16**). Terms change, and where a provider's terms have no explicit carve-out we say that our position is an interpretation. Re-read the linked sources before relying on them, and ask the provider if your setup differs from the one described here.
+> **Reviewed December 18, 2026.** This guide describes Farcast’s behavior and our reading of the linked public terms. It is not legal advice or a statement of provider approval. Your plan, region and organization’s agreements may impose different requirements.
 
 ## Summary
 
-Farcast is a local, single-user tool. It runs each provider's **own, unmodified CLI**, signed in with **your own account**, on **your machine**. The one exception is the optional Claude routine, which Farcast starts through Anthropic's documented API trigger. It never logs in to Anthropic, OpenAI or Google itself. It does not look for, use, store or proxy their sign-in credentials; each CLI completes its own login and keeps its own session. Child processes inherit your shell environment as-is, as any command you type would; Farcast passes it through without reading credentials from it.
-
-The provider commands Farcast runs (see `packages/core/src/adapters/`):
-
-| Service | Commands | Provider docs |
-| --- | --- | --- |
-| Claude Code (Anthropic) | You run `claude --cloud` yourself, or, if you set one up, Farcast fires your own routine's API trigger (`POST /v1/claude_code/routines/<id>/fire`); Farcast also runs `claude -p --output-format json --cloud <session>` (message on stdin) for follow-ups after an optional `farcast attach`; completion is read from the handoff branch. `claude agents --json --all` is used by `doctor` as a sign-in check | [Use Claude Code in the cloud](https://code.claude.com/docs/en/claude-code-on-the-web), [CLI reference](https://code.claude.com/docs/en/cli-reference) |
-| Codex (OpenAI) | `codex exec --cloud --json`, `codex exec --cloud --json resume <id>` | [Codex CLI 0.175.0 release](https://github.com/openai/codex/releases/tag/rust-v0.175.0) |
-| Antigravity (Google) | `agy --remote-agent` inside a local `tmux` session | [Remote Agents](https://antigravity.google/docs/remote-agents/) |
-| Cloudflare Artifacts | Artifacts REST API, or the `cf` CLI with your login | [Artifacts REST API](https://developers.cloudflare.com/artifacts/api/rest-api/) |
-| GitHub | `git` and `gh pr create` with your own login | [GitHub Terms](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service) |
-
-Some adapter calls still need to be aligned with current provider docs; see [Known gaps](#known-gaps).
+- **Cloud tasks.** Claude Code, Codex and Antigravity use your own accounts. With `--agent all`, all three providers receive the task. Each applies its own usage limits.
+- **Returning code.** By default, agents push commits to branches on GitHub. With `--handoff artifacts`, Farcast copies the base branch to Cloudflare and creates a separate repository for each attempt.
+- **Build checks.** Only an explicit `farcast exec` command starts a [Modal sandbox](#modal). Check the upload with `farcast exec --dry-run` first.
+- **Publishing.** `farcast ship` opens a GitHub pull request. Its default title and body can reveal your task. Review [what gets published](#github) before shipping.
 
 ## Principles Farcast follows
 
-1. **Unmodified official binaries.** Farcast spawns `claude`, `codex` and `agy` as you installed them. It does not patch them, intercept their network traffic or impersonate them.
-2. **No credential handling for agent accounts.** Nothing in Farcast specifically reads `~/.claude`, `~/.codex`, Antigravity's credential files, or `ANTHROPIC_*`, `OPENAI_*` or `GEMINI_*` variables. Those names appear only in the log-redaction list (`packages/core/src/redact.ts`) and in the list of `CLAUDE_*`/`ANTHROPIC_*` variables Farcast removes from the `ssh` process for `--host ssh:`, so an `ssh_config` `SendEnv` rule cannot forward a local Claude login to the host.
-3. **One user, one account.** Farcast has no hosted service. It does not resell, pool or share usage, and it does not rotate accounts. All usage is billed to whoever signed in to each CLI.
-4. **No scraping or reverse engineering of provider services.** Farcast uses each provider's CLI and documented APIs. Results come back as Git commits the agent pushes. The one exception is the `agy` driver, which reads the local `tmux` pane to follow progress (see [Antigravity](#google-antigravity)).
-5. **No bypassing limits.** Farcast does not retry around rate limits, hide traffic or switch accounts. Every session counts against your own plan.
-6. **The agent stays itself.** Your task is wrapped in `<TASK>` delimiters, and a handoff contract (where to push the result) is appended after it. Farcast never strips or overrides the agent's own system instructions, and never uses an agent as a bare model proxy.
+Farcast is a single-user tool. Sign in through each provider’s official CLI. Farcast runs the unmodified binaries and leaves agent sign-in to them. Local commands can inherit your shell environment, so keep unrelated secrets out of the shell used to launch Farcast.
 
-These hold whether you drive Farcast from the CLI or let another agent call it through `farcast-mcp`. How clearly each provider's terms cover that second case differs; see the notes on MCP under each provider below.
+Farcast handles separate credentials for specific operations, including a Claude scheduled-task trigger, Cloudflare repository access and Modal SDK authentication. Never put passwords, login tokens or private keys in a task. Prompts and command output can appear in provider histories or logs.
+
+The CLI and `farcast-mcp` share the same agent workflows. An MCP client can request runs and follow-ups on your account. Review its tool permissions, especially if you enable automatic launches. Modal checks are CLI-only.
 
 ## Anthropic: Claude Code
 
-**Relevant terms.** The [Consumer Terms](https://www.anthropic.com/legal/consumer-terms) (section 3) forbid access "through automated or non-human means, whether through a bot, script, or otherwise", **"except when you are accessing our Services via an Anthropic API Key or where we otherwise explicitly permit it."** The [Claude Code legal and compliance page](https://code.claude.com/docs/en/legal-and-compliance) says developers may not "collect, store, or intermediate Claude.ai credentials or session tokens" or "route requests through Free, Pro, Max, or Ultra plan credentials on behalf of their users". Anthropic's [sign-in help article](https://support.claude.com/en/articles/13189465-log-in-to-your-claude-account) prohibits third-party tools that "misrepresent their identity to Anthropic's servers" or "route third-party traffic against subscription limits". The [Usage Policy](https://www.anthropic.com/legal/aup) (effective 2026-12-08) bans providing access to Claude "through unauthorized means, including services that route requests through consumer subscriptions or misrepresent the product or client being used".
+By default, Farcast prepares the prompt and you run `claude --cloud` in your terminal. Farcast checks the handoff branch for a result. To link the session and send follow-ups through Claude Code, use `farcast attach`. Farcast does not emulate an interactive terminal for Claude or copy your Claude login to another machine.
 
-**How Farcast runs Claude.** Only as a Claude Code cloud session in Anthropic's cloud. There are two ways to start one:
+**Optional automation.** You can configure an [API trigger for your own scheduled task](https://code.claude.com/docs/en/routines#add-an-api-trigger). Farcast reads the trigger token from the OS keyring or `FARCAST_CLAUDE_ROUTINE_TOKEN` and calls Anthropic’s API. The token can start that task, with its configured repositories and connectors. Keep it private and rotate or disable it in Claude if exposed.
 
-- **Default: you run `claude --cloud`.** Newer Claude Code CLIs only create cloud sessions from an interactive terminal, so Farcast prints the command (and the CLI copies it to your clipboard) and you run it. This is the lowest-risk option.
-- **Optional: Farcast fires your routine.** If you connect a [routine with an API trigger](https://code.claude.com/docs/en/routines#add-an-api-trigger) (Anthropic also calls these scheduled tasks) that you created on claude.ai, Farcast starts it for you.
+**What the terms cover.** Anthropic’s [Consumer Terms](https://www.anthropic.com/legal/consumer-terms) restrict automated access unless expressly permitted or made with an Anthropic API key. Its [Claude Code guidance](https://code.claude.com/docs/en/legal-and-compliance) distinguishes signing in to the official client from third parties collecting credentials or routing requests through users’ subscriptions. See also the [cloud session documentation](https://code.claude.com/docs/en/claude-code-on-the-web) and [Usage Policy](https://www.anthropic.com/legal/aup).
 
-Farcast learns the result from the handoff branch; `farcast attach` optionally records the session for its link and follow-ups.
-
-**Why we believe Farcast complies.**
-
-- The legal page states that its restrictions do not "prevent an end user from signing in to the unmodified Claude Code binary with their own Claude subscription, including where a platform hosts Claude Code". That is the default path: the stock `claude` binary on your machine, signed in by you through Anthropic's own login, starts the cloud session.
-- What the page forbids is a developer that "collect[s], store[s], or intermediate[s] Claude.ai credentials or session tokens"; "sign-in to a Claude account must complete through Anthropic's own flow" ([legal page](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use)). Farcast never sees a Claude credential, so there is nothing for it to collect, store or pass on.
-- Scheduled task API triggers are Anthropic's documented way to start cloud sessions from "alerting systems, deploy pipelines, internal tools, or anywhere you can make an authenticated HTTP request", with a token you store "somewhere secure such as your alerting tool's secret store" ([routines docs](https://code.claude.com/docs/en/routines#add-an-api-trigger)). That token is "scoped to triggering that task only": it is not a Claude.ai login or session token, and the task you configured (repos, environment, model, connectors) decides what the session can do. Farcast keeps it in your OS keyring and redacts it from every log and error.
-- Anthropic's docs show `claude --cloud` sessions started from a shell and follow-ups sent "from a CI script" ([cloud docs](https://code.claude.com/docs/en/claude-code-on-the-web#send-follow-ups-from-the-cli)).
-- Farcast respects the CLI's interactive-terminal check for new cloud sessions instead of working around it: it does not run `claude` under a pseudo-terminal or `tmux`, and leaves starting the session to you.
-- Sessions you start and follow-ups reach Anthropic from Claude Code itself, with its normal identity and telemetry. A routine is started by an HTTPS request Farcast sends directly to the documented endpoint, without claiming to be Claude Code. Either way, the session counts toward your plan's usage limits like any other.
-
-**Hard rules.** Farcast follows these, and forks should too:
-
-- Never read, copy, inject or store `~/.claude`, `CLAUDE_CODE_OAUTH_TOKEN`, a `claude setup-token` token or any other Claude credential, on any machine.
-- Never fake a terminal (`tmux`, `script`, a pty library) to get past a Claude Code check that requires a person at an interactive terminal.
-- Credentials stay where you signed in.
-- One person, one account: use only your own routine and its token, and never share them. Routines "belong to your individual claude.ai account" and "are not shared with teammates" ([routines docs](https://code.claude.com/docs/en/routines)), and the Consumer Terms forbid making your account available to anyone else.
-- Never claim to be Claude Code in requests Farcast sends itself.
-- Never retry a rate-limited routine automatically or switch accounts to get around a limit.
-
-**Why this differs from hosted sandbox platforms.** Some services ask you to paste a Claude setup-token or sign in through their page, then store that token or proxy your subscription into machines they run for you. That is the "collect, store, or intermediate" case the legal page rules out for third-party developers. With Farcast, the session starts from your own machine, through the unmodified CLI and your own login or through your own routine, and Farcast reads back the commits it pushes.
-
-**Keep in mind.**
-
-- **Routines are a gray area for distributed tools.** Anthropic documents the API trigger for "internal tools", but also tells developers building a "tool for others" to use API keys ([help article](https://support.claude.com/en/articles/13189465-log-in-to-your-claude-account)). We read each user firing their own routine with their own token as allowed. Anthropic has not confirmed that. If you want to avoid the question, use `claude --cloud`.
-- Pro, Max and Ultra limits "assume ordinary, individual usage" ([legal page](https://code.claude.com/docs/en/legal-and-compliance#acceptable-use)). Running large parallel fan-outs all day is your responsibility.
-- Anthropic says the "preferred" way to use third-party tools, "including open-source projects", is an API key or linked billing. It also reserves the right to charge third-party tool usage to usage credits rather than subscription limits ([help article](https://support.claude.com/en/articles/13189465-log-in-to-your-claude-account)).
-- Anthropic "may [enforce these restrictions] without prior notice" ([legal page](https://code.claude.com/docs/en/legal-and-compliance)).
-- **MCP use.** Anthropic's terms have no explicit carve-out for another AI agent driving Claude Code, unlike Antigravity's "tool or subagent from another harness". Launching Claude runs from an agent through `farcast-mcp` on a personal subscription is therefore less clearly covered than launching them from your own shell or CI script. Without a routine, you still start the session yourself in a terminal, whichever surface asked for it. With a routine, a run requested through MCP starts automatically, so leave the routine unset if you want to approve each Claude session.
-- Cloud sessions require a Claude account, not an API key. If you want to build a product for other people on top of Farcast, talk to Anthropic about Team, Enterprise or a commercial agreement.
+Anthropic documents scheduled-task triggers. We have no specific confirmation that every third-party MCP workflow using a personal subscription is covered. With a trigger configured, an MCP request can start a session automatically. Leave it unset to start each session yourself.
 
 ## OpenAI: Codex
 
-**Relevant terms.** OpenAI's [Terms of Use](https://openai.com/policies/row-terms-of-use/) forbid sharing account credentials, "Automatically or programmatically extract[ing] data or Output", and circumventing "any rate limits or restrictions". Residents of the EEA, Switzerland and the UK are covered by the [Europe Terms](https://openai.com/policies/eu-terms-of-use/) instead, which contain the same restrictions.
+Farcast uses `codex exec --cloud --json` and the CLI’s resume command for follow-ups. OpenAI’s [CLI release notes](https://github.com/openai/codex/releases/tag/rust-v0.175.0) describe scripted cloud tasks and JSON output. [Codex authentication](https://developers.openai.com/codex/auth) requires a ChatGPT sign-in for cloud tasks. Farcast leaves that login to Codex.
 
-**Why we believe Farcast complies.**
-
-- OpenAI shipped `codex exec --cloud` for scripted use. The Codex CLI 0.175.0 release notes say: "Run Cloud tasks from scripts with `codex exec --cloud`, resume existing Cloud threads, and stream results as JSON" ([release](https://github.com/openai/codex/releases/tag/rust-v0.175.0)). The [implementing commit](https://github.com/openai/codex/commit/0fce23f169002c1a4c81b8b5ee21aba831f8e523) submits prompts "with saved ChatGPT credentials", and the [Codex CLI page](https://learn.chatgpt.com/docs/codex/cli) promotes calling `codex exec` "from repeatable workflows and pipelines".
-- The Terms of Use have no explicit carve-out for this. Our position is an interpretation: using the official client's own scripting interface, as OpenAI designed it, is not the "programmatic extraction" the terms prohibit.
-- Farcast never reads `~/.codex/auth.json` and never shares credentials. Each run uses the signed-in user's own plan and limits.
-
-**Keep in mind.**
-
-- OpenAI says to "Use API key authentication for programmatic Codex CLI workflows, such as CI/CD jobs". However, "Codex cloud requires signing in with ChatGPT" ([Codex auth docs](https://developers.openai.com/codex/auth)), so cloud runs can't use an API key. OpenAI's Codex access tokens are documented for local workflows only, so there is no non-ChatGPT sign-in for cloud runs.
-- **MCP use.** OpenAI's terms say nothing specific about another AI agent driving Codex. As with Claude, launching runs from an agent through `farcast-mcp` is less clearly covered than launching them yourself.
-- The Terms also say you must not "Represent that Output was human-generated when it was not." Review the generated changes before you ship them; `farcast ship` opens draft PRs by default.
+OpenAI’s [Terms of Use](https://openai.com/policies/terms-of-use/) and [Europe Terms](https://openai.com/policies/eu-terms-of-use/) restrict automated extraction, credential sharing and bypassing limits. We interpret the documented scripting interface as supporting individual coding tasks. That interpretation does not establish permission for bulk extraction or every agent-driven workflow. Review generated changes before publishing and describe their origin accurately.
 
 ## Google: Antigravity
 
-**Relevant terms.** Section 6 of the [Antigravity Additional Terms](https://antigravity.google/terms/) forbids:
+Farcast starts `agy --remote-agent` in a local `tmux` session. It reads the CLI log and terminal output to follow progress. You answer interactive prompts, including folder trust requests. The remote conversation can continue after the local session exits.
 
-- using Antigravity "credentials (such as OAuth tokens) ... directly within third-party software ... outside the official Antigravity runtime";
-- modifying or bypassing the runtime, or repurposing the harness "as a raw model proxy for an external agent loop";
-- "sharing, pooling, or reselling individual entitlements across multiple users".
+Section 6 of the [Antigravity terms](https://antigravity.google/terms/) permits supported interfaces to the unmodified harness and restricts direct use of credentials outside it, account pooling and use as a raw model proxy. The examples do not specifically address Farcast’s interactive `tmux` workflow. Check [Remote Agents availability and limitations](https://antigravity.google/docs/remote-agents/) for your account.
 
-**Why we believe Farcast complies.**
+**Before sharing code**, review Google’s data-use terms and your account settings. Google warns against submitting confidential material and describes circumstances in which people may review interactions. Third-party models may have additional terms. Use the default GitHub handoff for Antigravity unless you can supply the correct [repository token](#cloudflare-artifacts).
 
-- Section 6 explicitly permits "running the unmodified Antigravity harness through its supported interfaces—such as wrapping it with a third-party user interface ..., calling it as a tool or subagent from another harness, using the Antigravity CLI in headless mode ...". The [FAQ](https://antigravity.google/docs/faq/) says the same about headless mode: "running the unmodified Antigravity CLI in headless mode (`agy -p`)—including calling it as a tool or subagent from another harness—is permitted".
-- In [antigravity-cli#2065](https://github.com/google-antigravity/antigravity-cli/issues/2065), an Antigravity maintainer applied the 2026-12-01 update to a single-user local tool. In that setup a coordinating agent runs parallel, unmodified `agy acp` workers, and "agy manages its own sign-in without reading, copying, proxying, rotating, or sharing credentials". The maintainer said this is permitted. That update supersedes stricter earlier guidance such as [#1493](https://github.com/google-antigravity/antigravity-cli/issues/1493). The same reply notes that Google "does not maintain a per-tool approval list". It also says parallel sessions remain "subject to standard plan rate limits and anti-abuse protections".
-- Farcast's setup matches those conditions. It does not bundle, modify or proxy `agy`, does not rotate accounts, and keeps the agent's identity intact. For `agy`, the prompt contains no token. The agent pushes using an `ARTIFACTS_TOKEN` network secret that you configure in your Antigravity project.
+## Modal
 
-**Interpretation and caveats.**
+Run `farcast exec` locally to send builds, tests or other commands to a disposable [Modal sandbox](https://modal.com/docs/guide/sandboxes). The local Modal SDK authenticates with your account. Farcast does not give cloud agents your Modal login or automatically run failed checks on your machine.
 
-- **How Farcast drives `agy` differs from the cited examples.** Remote Agents has no headless (`--print`) mode yet ([Remote Agents limitations](https://antigravity.google/docs/remote-agents/#current-limitations)). Farcast therefore starts the documented interactive command `agy --remote-agent` in a local `tmux` session, passing the prompt as a command-line argument (`-i`). It follows progress through `agy`'s `--log-file` output and the `tmux` pane, and never sends keystrokes to it. The FAQ and #2065 address headless mode and `agy acp`. Section 6's examples of supported interfaces include wrapping the harness "with a third-party user interface" and calling it "as a tool or subagent from another harness". We read running the interactive harness from a script as within that list, but it is not named explicitly.
-- **Farcast never answers `agy` prompts for you.** If `agy` asks a question such as folder trust, `farcast status` reports it and you answer it in the `tmux` session yourself. Under section 4 you remain responsible for "authorizing an AI Agent's access" to data and systems, so only run Farcast on repositories you intend to share with Antigravity.
-- **Plans.** Remote Agents is available only to personal Google AI Pro and Ultra accounts ([Remote Agents](https://antigravity.google/docs/remote-agents/)).
-- **Accounts.** Use one account per person. A support reply on Google's developer forum says automated account-switching launchers "are not supported, and we cannot guarantee they will not trigger automated abuse checks" ([forum](https://discuss.ai.google.dev/t/clarifying-the-terms-for-one-person-using-several-personal-plans-with-the-antigravity-cli/211347/1)).
-- **Data.** On personal accounts, section 5 lets Google review interactions and use them to improve its products unless you opt out in settings. It also asks you not to submit confidential information. Some third-party models require telemetry to stay on, are not eligible for zero data retention, and are subject to a 30-day safety retention period. If you choose a non-Google model, section 8 binds you to that model's terms, which for Anthropic models are the [Commercial Terms](https://www.anthropic.com/legal/commercial-terms).
+**Review the upload.** Run `farcast exec --dry-run` with the same `--repo` or `--run` selection you plan to use. With `--run`, Farcast checks each selected, pulled worktree separately. Under [Modal’s terms](https://modal.com/legal/terms), you are responsible for the data you upload and your rights to share it.
+
+- The snapshot includes tracked changes and non-ignored untracked files. It skips Git metadata, symlinks, hard links and common sensitive paths such as `.env` files. Filename filters cannot detect secrets or customer data inside ordinary files.
+- Modal receives your commands and explicit `--env` values. Use non-secret values only. Farcast does not forward your entire host environment. Review output before sharing it with an agent.
+- Image preparation uses the network. Sandbox commands can connect over TLS to detected package registries and hosts you add with `--allow`. Review those destinations before running unfamiliar code.
+
+**Billing and cleanup.** [Modal’s Starter plan](https://modal.com/pricing) includes $30 in compute credits each month. Additional compute and services outside that allowance can incur charges. These checks are billed separately from cloud agent usage. Farcast requests sandbox termination after the run. If it cannot confirm termination, check your Modal dashboard.
 
 ## Cloudflare Artifacts
 
-Artifacts is a developer product built for this pattern. Cloudflare recommends "one repository per agent, session, user task" ([Repositories](https://developers.cloudflare.com/artifacts/concepts/repositories/)), and the [REST API](https://developers.cloudflare.com/artifacts/api/rest-api/) exists to mint repo-scoped tokens for Git clients. Farcast uses your own account through that API or the `cf` CLI, under Cloudflare's [Terms](https://www.cloudflare.com/terms/).
+With `--handoff artifacts`, Farcast uses your Cloudflare account through the [Artifacts API](https://developers.cloudflare.com/artifacts/api/rest-api/) or the `cf` CLI. It imports the base branch once per run and forks a temporary repository for each attempt. Review [Cloudflare’s agreement](https://www.cloudflare.com/terms/) before transferring private code.
 
-**Keep in mind.**
-
-- Cloudflare says repo tokens are secrets. For `claude` and `codex`, Farcast puts a write token for that attempt's repo in the prompt so the agent can push. The prompt is then stored in the provider's session history.
-- That token can reach only the attempt's ephemeral repo. It expires after 2 hours by default and is revoked on `farcast clean` or `farcast gc`.
-- For `agy`, the push uses the `ARTIFACTS_TOKEN` network secret you set in your Antigravity project. Farcast does not create, scope or revoke that secret. Give it the narrowest scope and expiry you can, and rotate it yourself; `farcast clean --rotate-agy-secret` only records a reminder.
-- Only send repositories you are allowed to share with the cloud agent's provider.
+- **Claude and Codex.** Farcast includes a single-repository write token in the prompt. The provider may retain it in session history. The token expires after two hours by default. `farcast clean` and `farcast gc` request revocation when cleaning up the attempt.
+- **Antigravity.** Farcast expects an `ARTIFACTS_TOKEN` network secret in your project and omits the write token from the prompt. A token for an earlier repository cannot authorize a new attempt. You manage the project secret. `farcast clean --rotate-agy-secret` only records a reminder.
+- **Live monitor.** The local monitor proxies [read-only content requests](https://developers.cloudflare.com/artifacts/api/rest-api/#browser-and-cors-access) for Farcast attempt repositories in the configured namespace. It keeps short-lived read tokens on the server. The browser receives repository content. The proxy blocks repository listing, token management and writes. Protect the monitor URL and session cookie as access to that code.
 
 ## GitHub
 
-Farcast uses your own `git` and `gh` login. Its GitHub traffic is limited to:
+With the default handoff, agents use their GitHub connections to push to `farcast/<attempt-id>` or `claude/farcast-<attempt-id>`. Farcast uses your local Git and GitHub CLI access to check branches, fetch commits, clean up handoff branches and open pull requests. Review repository permissions, [GitHub’s API terms](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service#h-api-terms) and [acceptable use policies](https://docs.github.com/en/site-policy/acceptable-use-policies/github-acceptable-use-policies).
 
-- fetching the base branch;
-- one branch push and one pull request per `farcast ship`;
-- with GitHub handoff (the default), polling (`git ls-remote`) and deleting `farcast/<attempt-id>` and `claude/farcast-<attempt-id>` handoff branches, which the cloud agents push themselves.
-
-GitHub's [API terms (section H)](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service#h-api-terms) allow suspension for "excessively frequent requests" and forbid sharing tokens to exceed rate limits. Its [Acceptable Use Policies](https://docs.github.com/en/site-policy/acceptable-use-policies/github-acceptable-use-policies) target "excessive automated bulk activity", spam and inauthentic activity. Farcast does none of these. Its requests count against your account's normal [rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api) together with your other GitHub activity.
-
-By default, the PR body includes your full task text and the agent's session link. On a public repository, pass `--body` to `farcast ship` if the task is confidential.
+**Before publishing**, review the diff and supply both `--title` and `--body` to `farcast ship` if the task is sensitive. The default title includes the start of the task. The default body includes the full task and a session link when available. Draft pull requests are visible to people who can access the repository.
 
 ## Known gaps
 
-A few adapter calls don't match the latest provider docs yet. None of them involves credentials or limits, but they should be fixed:
+- **Codex.** Farcast still tries `codex cloud status` and `codex cloud cancel`. Support depends on your installed CLI. If remote cancellation is unavailable, a local stopped status does not confirm that cloud work ended.
+- **Antigravity.** Follow-ups use `-r <id>`. Check your installed CLI’s resume options if this fails. Stopping the local terminal does not cancel the remote conversation.
 
-- Codex status and cancel still call the legacy `codex cloud status` and `codex cloud cancel`, which Codex 0.175.0 removed. The follow-up has a fallback to `codex resume --cloud`.
-- The `agy` follow-up resumes with `-r <id>`. The documented flag is `--conversation=<id>`.
+Check the provider’s dashboard if you need to confirm that remote work and billing have stopped.
 
 ## What would break the terms
 
-Farcast is designed to avoid all of these. Don't add them in a fork or in your setup:
-
-- Extracting OAuth tokens from `claude`, `codex` or `agy` to call model APIs directly, or copying a Claude login (`~/.claude`, `CLAUDE_CODE_OAUTH_TOKEN`, setup-tokens) onto another machine instead of signing in there.
-- Running a CLI under a fake terminal to get past a check that requires a person at the keyboard.
-- Hosting Farcast as a service where other people's prompts run on your subscription, or reselling access.
-- Sharing one subscription across several people, or rotating accounts to get around limits.
-- Patching the agent binaries, stripping their system instructions, or using them as a bare model proxy.
-- Retrying around rate limits or hiding traffic from the provider.
-
-If you need any of these, use the provider's API, business or enterprise offering, under its own terms.
+Do not share personal accounts, pool subscriptions, rotate accounts to evade limits, extract agent login tokens or bypass interactive sign-in checks. If you plan to offer a hosted service or run tasks for others, confirm the applicable commercial terms with each provider first.

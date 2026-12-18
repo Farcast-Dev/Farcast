@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { ArtifactsHandoffProvider, type ArtifactsApi } from "../src/artifacts.ts";
+import {
+  ArtifactsHandoffProvider,
+  artifactsBaselineRepoName,
+  artifactsRepoDescription,
+  sanitizeArtifactsRepoName,
+  type ArtifactsApi,
+} from "../src/artifacts.ts";
 import { loadConfig } from "../src/config.ts";
 import type { CommandOptions, CommandResult, CommandRunner } from "../src/exec.ts";
 import { FarcastError } from "../src/types.ts";
@@ -26,17 +32,26 @@ class RecordingRunner implements CommandRunner {
 
 function fakeClient(importError: Error | null) {
   const log: string[] = [];
+  const requests: Record<string, unknown[]> = { createRepo: [], importRepo: [], forkRepo: [] };
   let tokenSeq = 0;
+  const remote = (name: string) => `https://acct.artifacts.cloudflare.net/git/farcast/${name}.git`;
   const client: ArtifactsApi = {
     namespace: "farcast",
     async createRepo(req) {
       log.push(`createRepo:${req.name}:${req.default_branch}`);
-      return { id: "r1", name: req.name, description: null, default_branch: req.default_branch ?? "main", remote: `https://acct.artifacts.cloudflare.net/git/farcast/${req.name}.git`, token: "art_v1_unused" };
+      requests.createRepo!.push(req);
+      return { id: "r1", name: req.name, description: req.description ?? null, default_branch: req.default_branch ?? "main", remote: remote(req.name), token: "art_v1_unused" };
     },
-    async importRepo(name) {
+    async importRepo(name, req) {
       log.push(`importRepo:${name}`);
+      requests.importRepo!.push(req);
       if (importError) throw importError;
-      return { id: "r1", name, description: null, default_branch: "main", remote: `https://acct.artifacts.cloudflare.net/git/farcast/${name}.git`, token: "art_v1_unused" };
+      return { id: "r1", name, description: null, default_branch: "main", remote: remote(name), token: "art_v1_unused" };
+    },
+    async forkRepo(source, req) {
+      log.push(`forkRepo:${source}->${req.name}`);
+      requests.forkRepo!.push(req);
+      return { id: `f_${req.name}`, name: req.name, description: req.description ?? null, default_branch: "main", remote: remote(req.name), token: "art_v1_unused", objects: 3 };
     },
     async getRepo() {
       return null;
@@ -44,15 +59,17 @@ function fakeClient(importError: Error | null) {
     async listRepos() {
       return { repos: [] };
     },
-    async deleteRepo() {
+    async deleteRepo(name) {
+      log.push(`deleteRepo:${name}`);
       return { deleted: true };
     },
-    async getCommitLog() {
+    async getCommitLog(name) {
+      log.push(`getCommitLog:${name}`);
       return [{ sha: "a".repeat(40) }];
     },
     async createToken(req) {
       tokenSeq++;
-      log.push(`createToken:${req.scope}:${req.ttl}`);
+      log.push(`createToken:${req.repo}:${req.scope}:${req.ttl}`);
       return { id: `tok${tokenSeq}`, plaintext: `art_v1_secret${tokenSeq}`, scope: req.scope, expires_at: "2030-01-01T00:00:00Z" };
     },
     async listTokens() {
@@ -66,8 +83,15 @@ function fakeClient(importError: Error | null) {
       return { ok: true, detail: "ok" };
     },
   };
-  return { client, log };
+  return { client, log, requests };
 }
+
+const runParams = {
+  runId: "run1",
+  repo: "acme/private",
+  baseBranch: "main",
+  task: "Fix the login bug",
+};
 
 const params = {
   attemptId: "run1-codex",
@@ -75,28 +99,125 @@ const params = {
   agent: "codex" as const,
   repo: "acme/private",
   baseBranch: "main",
+  task: "Fix the login bug",
 };
 
-describe("ArtifactsHandoffProvider with private GitHub repos", () => {
-  test("falls back to create + local push when Artifacts cannot import the repo", async () => {
-    const { client, log } = fakeClient(new FarcastError("ARTIFACTS_ERROR", PRIVATE_IMPORT_ERROR));
-    const runner = new RecordingRunner();
-    const provider = new ArtifactsHandoffProvider({ client, config: loadConfig({ farcastHome: "/tmp/farcast-test-home" }, {}), runner });
+const config = () => loadConfig({ farcastHome: "/tmp/farcast-test-home" }, {});
 
-    const creds = await provider.prepare(params);
+describe("ArtifactsHandoffProvider baseline + fork", () => {
+  test("imports a public repo once as a read-only baseline and forks it per agent with descriptions", async () => {
+    const { client, log, requests } = fakeClient(null);
+    const runner = new RecordingRunner();
+    const provider = new ArtifactsHandoffProvider({ client, config: config(), runner });
+
+    const baseline = await provider.prepareRun({ ...runParams, repo: "acme/app" });
+    expect(baseline).toEqual({ repoName: "base-run1", baseSha: "a".repeat(40) });
+    const creds = await Promise.all(
+      (["claude", "codex", "agy"] as const).map((agent) =>
+        provider.prepare({ ...params, repo: "acme/app", attemptId: `run1-${agent}`, agent, baseline })
+      )
+    );
+
+    expect(log.filter((l) => l.startsWith("importRepo"))).toEqual(["importRepo:base-run1"]);
+    expect(requests.importRepo).toEqual([{ url: "https://github.com/acme/app.git", branch: "main", read_only: true }]);
+    expect(log.filter((l) => l.startsWith("forkRepo")).sort()).toEqual([
+      "forkRepo:base-run1->run-run1-agy",
+      "forkRepo:base-run1->run-run1-claude",
+      "forkRepo:base-run1->run-run1-codex",
+    ]);
+    expect(requests.forkRepo).toContainEqual({
+      name: "run-run1-codex",
+      description: "farcast run run1 · codex · acme/app@main · Fix the login bug",
+      read_only: false,
+      default_branch_only: true,
+    });
+    expect(log.filter((l) => l.startsWith("getCommitLog"))).toEqual(["getCommitLog:base-run1"]);
+    expect(runner.calls).toEqual([]);
+    expect(creds.map((c) => c.repoName).sort()).toEqual(["run-run1-agy", "run-run1-claude", "run-run1-codex"]);
+    expect(creds.every((c) => c.baseSha === "a".repeat(40))).toBe(true);
+    expect(creds.find((c) => c.repoName === "run-run1-codex")?.remoteUrl).toBe(
+      "https://acct.artifacts.cloudflare.net/git/farcast/run-run1-codex.git"
+    );
+    expect(log).toContain("createToken:run-run1-agy:write:86400");
+    expect(log).toContain("createToken:run-run1-codex:write:7200");
+  });
+
+  test("prepare refuses to run without the run's baseline", async () => {
+    const { client, log } = fakeClient(null);
+    const provider = new ArtifactsHandoffProvider({ client, config: config(), runner: new RecordingRunner() });
+    await expect(provider.prepare(params)).rejects.toThrow(/prepareRun/);
+    expect(log).toEqual([]);
+  });
+
+  test("descriptions are redacted and capped", () => {
+    const token = `ghp_${"A".repeat(36)}`;
+    const description = artifactsRepoDescription({
+      runId: "run1",
+      agent: "claude",
+      repo: "https://user:hunter2secret@github.com/acme/app.git",
+      baseBranch: "main",
+      task: `${"x".repeat(110)} ${token} ${"y".repeat(300)}`,
+    });
+    expect(description).not.toContain(token.slice(0, 20));
+    expect(description).not.toContain("hunter2secret");
+    expect(Array.from(description).length).toBeLessThanOrEqual(200);
+    expect(description.startsWith("farcast run run1 · claude · ")).toBe(true);
+    expect(artifactsRepoDescription({ runId: "r", repo: "o/r", baseBranch: "dev", task: "a\n  b" })).toBe(
+      "farcast run r · o/r@dev · a b"
+    );
+  });
+
+  test("repo names stay within Cloudflare's 63-character limit", () => {
+    expect(artifactsBaselineRepoName("Run_1")).toBe("base-run-1");
+    expect(sanitizeArtifactsRepoName("x".repeat(80))).toHaveLength(63);
+  });
+
+  test("cleanupRun deletes the baseline and gc lists stale base-* repos", async () => {
+    const { client, log } = fakeClient(null);
+    client.listRepos = async () => ({
+      repos: ["run-old-claude", "base-old", "unrelated"].map((name) => ({
+        id: name, name, description: null, default_branch: "main", created_at: "2020-01-01T00:00:00Z",
+        updated_at: "2020-01-01T00:00:00Z", last_push_at: null, source: null, read_only: false, remote: "r",
+      })),
+    });
+    const provider = new ArtifactsHandoffProvider({ client, config: config(), runner: new RecordingRunner() });
+
+    expect(await provider.cleanupRun("run1")).toEqual({ artifactsDeleted: true, tokensRevoked: 0 });
+    expect(log).toContain("deleteRepo:base-run1");
+    expect((await provider.listStaleRepos(7)).map((r) => r.name)).toEqual(["run-old-claude", "base-old"]);
+  });
+});
+
+describe("ArtifactsHandoffProvider with private GitHub repos", () => {
+  test("seeds the baseline once by create + local push when Artifacts cannot import the repo, then forks", async () => {
+    const { client, log, requests } = fakeClient(new FarcastError("ARTIFACTS_ERROR", PRIVATE_IMPORT_ERROR));
+    const runner = new RecordingRunner();
+    const provider = new ArtifactsHandoffProvider({ client, config: config(), runner });
+
+    const baseline = await provider.prepareRun(runParams);
+    const creds = await provider.prepare({ ...params, baseline });
+    await provider.prepare({ ...params, attemptId: "run1-claude", agent: "claude", baseline });
 
     expect(creds.remoteUrl).toBe("https://acct.artifacts.cloudflare.net/git/farcast/run-run1-codex.git");
     expect(log).toEqual([
-      "importRepo:run-run1-codex",
-      "createRepo:run-run1-codex:main",
-      "createToken:write:900", // seed token for the local push
+      "importRepo:base-run1",
+      "createRepo:base-run1:main",
+      "createToken:base-run1:write:900", // seed token for the local push
       "revoke:tok1", // seed token revoked straight after the push
-      "createToken:write:7200", // the agent's own token
+      "getCommitLog:base-run1",
+      "forkRepo:base-run1->run-run1-codex",
+      "createToken:run-run1-codex:write:7200", // the agent's own token
+      "forkRepo:base-run1->run-run1-claude",
+      "createToken:run-run1-claude:write:7200",
     ]);
+    expect(requests.createRepo).toEqual([
+      { name: "base-run1", default_branch: "main", description: "farcast run run1 · acme/private@main · Fix the login bug" },
+    ]);
+    expect(runner.calls.filter((c) => c.includes("push"))).toHaveLength(1);
     const fetchCmd = runner.calls.find((c) => c.includes("fetch"));
     expect(fetchCmd).toContain("https://github.com/acme/private.git");
     const pushCmd = runner.calls.find((c) => c.includes("push"));
-    expect(pushCmd).toContain("https://acct.artifacts.cloudflare.net/git/farcast/run-run1-codex.git");
+    expect(pushCmd).toContain("https://acct.artifacts.cloudflare.net/git/farcast/base-run1.git");
     expect(pushCmd).toContain("refs/heads/main:refs/heads/main");
     // The seed token travels in git's env config, never in world-readable argv.
     expect(pushCmd?.join(" ")).not.toContain("Bearer");
@@ -107,23 +228,22 @@ describe("ArtifactsHandoffProvider with private GitHub repos", () => {
 
   test("surfaces a clear error (without the token) when the local fetch fails", async () => {
     const { client, log } = fakeClient(new FarcastError("ARTIFACTS_ERROR", PRIVATE_IMPORT_ERROR));
-    const provider = new ArtifactsHandoffProvider({
-      client,
-      config: loadConfig({ farcastHome: "/tmp/farcast-test-home" }, {}),
-      runner: new RecordingRunner("fetch"),
-    });
+    const provider = new ArtifactsHandoffProvider({ client, config: config(), runner: new RecordingRunner("fetch") });
 
-    const err = (await provider.prepare(params).then(() => null, (e: unknown) => e)) as Error | null;
+    const err = (await provider.prepareRun(runParams).then(() => null, (e: unknown) => e)) as FarcastError | null;
+    expect(err?.code).toBe("ARTIFACTS_ERROR");
+    expect(err?.message).toContain("baseline repo base-run1");
     expect(err?.message).toContain("git fetch from source");
     expect(err?.message).not.toContain("art_v1_secret");
     expect(log).toContain("revoke:tok1");
+    expect(log.some((l) => l.startsWith("forkRepo"))).toBe(false);
   });
 
   test("other import errors are not swallowed", async () => {
     const { client, log } = fakeClient(new FarcastError("ARTIFACTS_ERROR", "status 500: internal error"));
-    const provider = new ArtifactsHandoffProvider({ client, config: loadConfig({ farcastHome: "/tmp/farcast-test-home" }, {}), runner: new RecordingRunner() });
-    await expect(provider.prepare(params)).rejects.toThrow("internal error");
-    expect(log).not.toContain("createRepo:run-run1-codex:main");
+    const provider = new ArtifactsHandoffProvider({ client, config: config(), runner: new RecordingRunner() });
+    await expect(provider.prepareRun(runParams)).rejects.toThrow("internal error");
+    expect(log).not.toContain("createRepo:base-run1:main");
   });
 });
 

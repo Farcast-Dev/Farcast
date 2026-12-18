@@ -146,22 +146,54 @@ function AgentProgress({ agent }: { agent: MonitorAgentItem }): React.ReactEleme
   );
 }
 
-const GRID_COLS: Record<number, string> = {
-  1: "grid-cols-1 max-w-md mx-auto w-full",
-  2: "grid-cols-1 md:grid-cols-2 max-w-3xl mx-auto w-full",
-  3: "grid-cols-1 md:grid-cols-3",
+// Columns follow the stage's own width (container queries): the sidebar takes part of the viewport. Below the
+// breakpoint the cards stack as a branch off the hub instead of drawing route lines.
+interface StageLayout {
+  grid: string;
+  routes: string;
+  branch: string;
+  twig: string;
+}
+
+const STAGE_LAYOUTS: Record<number, StageLayout> = {
+  1: {
+    grid: "mx-auto w-full max-w-md grid-cols-1",
+    routes: "block",
+    branch: "",
+    twig: "",
+  },
+  2: {
+    grid: "mx-auto w-full max-w-3xl grid-cols-1 @xl:grid-cols-2",
+    routes: "hidden @xl:block",
+    branch: "@max-xl:mt-4 @max-xl:ml-3 @max-xl:border-input @max-xl:border-l @max-xl:pl-3.5",
+    twig: "@max-xl:before:pointer-events-none @max-xl:before:absolute @max-xl:before:top-6 @max-xl:before:right-full @max-xl:before:h-px @max-xl:before:w-3.5 @max-xl:before:bg-input",
+  },
+  3: {
+    grid: "grid-cols-1 @3xl:grid-cols-3",
+    routes: "hidden @3xl:block",
+    branch: "@max-3xl:mt-4 @max-3xl:ml-3 @max-3xl:border-input @max-3xl:border-l @max-3xl:pl-3.5",
+    twig: "@max-3xl:before:pointer-events-none @max-3xl:before:absolute @max-3xl:before:top-6 @max-3xl:before:right-full @max-3xl:before:h-px @max-3xl:before:w-3.5 @max-3xl:before:bg-input",
+  },
+  4: {
+    grid: "grid-cols-1 @5xl:grid-cols-4",
+    routes: "hidden @5xl:block",
+    branch: "@max-5xl:mt-4 @max-5xl:ml-3 @max-5xl:border-input @max-5xl:border-l @max-5xl:pl-3.5",
+    twig: "@max-5xl:before:pointer-events-none @max-5xl:before:absolute @max-5xl:before:top-6 @max-5xl:before:right-full @max-5xl:before:h-px @max-5xl:before:w-3.5 @max-5xl:before:bg-input",
+  },
 };
 
 interface AgentCardProps {
   agent: MonitorAgentItem;
   elapsed: string;
   onInspect: () => void;
+  /** Connector drawn to the branch line when the stage stacks its cards. */
+  twig?: string;
 }
 
 function AgentStatusBadge({ agent, className }: { agent: MonitorAgentItem; className?: string }): React.ReactElement {
   const meta = STATUS_META[agent.status];
   return (
-    <Badge variant={meta.badgeVariant} size="sm" className={cn("ml-auto rounded-full px-2", className)}>
+    <Badge variant={meta.badgeVariant} className={cn("ml-auto", className)}>
       <StatusDot className={meta.dotClass} />
       {meta.label}
     </Badge>
@@ -185,7 +217,7 @@ function SessionLink({ agent, className, iconClassName }: { agent: MonitorAgentI
       rel="noopener noreferrer"
       title={`Open ${agent.agent} remote session (${remoteUrl})`}
       className={cn(
-        "inline-flex min-w-0 items-center gap-1.5 font-semibold tracking-tight text-foreground outline-none after:absolute after:inset-0 after:rounded-xl after:content-['']",
+        "inline-flex min-w-0 items-center gap-1.5 font-semibold tracking-tight text-foreground outline-none after:absolute after:inset-0 after:rounded-[inherit] after:content-['']",
         className,
       )}
     >
@@ -210,8 +242,7 @@ function VerdictBadge({ agent, className }: { agent: MonitorAgentItem; className
     return (
       <Badge
         variant="outline"
-        size="sm"
-        className={cn("rounded-md px-1.5 font-sans text-muted-foreground", className)}
+        className={cn("font-sans text-muted-foreground", className)}
         title={`${outcome}, an older commit than the current result ${agent.resultSha?.slice(0, 8) ?? ""}; pull and rerun farcast exec --run`}
       >
         Checks stale
@@ -221,8 +252,7 @@ function VerdictBadge({ agent, className }: { agent: MonitorAgentItem; className
   return (
     <Badge
       variant={verdict.passed ? "success" : "error"}
-      size="sm"
-      className={cn("rounded-md px-1.5 font-sans", className)}
+      className={cn("font-sans", className)}
       title={outcome}
     >
       {verdict.passed ? "Checks pass" : "Checks fail"}
@@ -252,7 +282,7 @@ function InspectButton({ agent, onInspect }: { agent: MonitorAgentItem; onInspec
 
 function CompactAgentCard({ agent, elapsed, onInspect }: AgentCardProps): React.ReactElement {
   return (
-    <Card className="group relative grid w-full grid-cols-1 items-center gap-2.5 rounded-xl px-4 py-3 text-left transition-colors hover:border-brand-border focus-within:ring-2 focus-within:ring-ring md:grid-cols-[230px_minmax(0,1fr)_220px_116px] md:gap-4">
+    <Card className="group relative grid w-full grid-cols-1 items-center gap-2.5 rounded-xl px-4 py-3 text-left transition-colors focus-within:ring-2 focus-within:ring-ring hover:border-input md:grid-cols-[230px_minmax(0,1fr)_220px_116px] md:gap-4">
       <div className="flex min-w-0 items-center gap-2.5">
         <AgentLogo agent={agent.agent} className="size-5 shrink-0" />
         <SessionLink agent={agent} className="text-sm" iconClassName="size-3 opacity-55" />
@@ -264,7 +294,7 @@ function CompactAgentCard({ agent, elapsed, onInspect }: AgentCardProps): React.
         <VerdictBadge agent={agent} className="ml-auto" />
       </div>
       <div className="flex items-center justify-end gap-2 font-mono text-xs text-muted-foreground">
-        <span className="inline-flex items-center gap-1">
+        <span className="inline-flex items-center gap-1 tabular-nums">
           <Timer className="size-3.5 shrink-0 opacity-75" />
           <span>{elapsed}</span>
         </span>
@@ -274,21 +304,22 @@ function CompactAgentCard({ agent, elapsed, onInspect }: AgentCardProps): React.
   );
 }
 
-function AgentCard({ agent, elapsed, onInspect }: AgentCardProps): React.ReactElement {
+function AgentCard({ agent, elapsed, onInspect, twig }: AgentCardProps): React.ReactElement {
   return (
     <Card
       className={cn(
-        "group relative flex w-full min-w-0 flex-col rounded-xl p-4.5 text-left transition-colors hover:border-brand-border focus-within:ring-2 focus-within:ring-ring",
-        "max-md:before:pointer-events-none max-md:before:absolute max-md:before:top-6 max-md:before:right-full max-md:before:h-px max-md:before:w-3.5 max-md:before:bg-brand-border",
+        "group relative flex w-full min-w-0 flex-col gap-4 rounded-xl bg-background p-4 text-left transition-colors focus-within:ring-2 focus-within:ring-ring hover:border-input",
+        twig,
       )}
     >
       <div className="flex items-center gap-2.5">
         <AgentLogo agent={agent.agent} className="size-6 shrink-0" />
         <SessionLink agent={agent} className="text-[15px]" iconClassName="size-3.5 opacity-50" />
-        <AgentStatusBadge agent={agent} className="py-0.5 text-[11px]" />
+        <AgentStatusBadge agent={agent} />
       </div>
 
-      <h3 className="mt-4 mb-2 line-clamp-2 font-medium text-[15px] leading-snug tracking-tight text-foreground break-words">
+      <div className="flex flex-col gap-2">
+      <h3 className="line-clamp-2 font-medium text-[15px] leading-snug tracking-tight text-foreground break-words">
         {agent.task}
       </h3>
 
@@ -304,16 +335,13 @@ function AgentCard({ agent, elapsed, onInspect }: AgentCardProps): React.ReactEl
           <GitBranch className="size-3.5 shrink-0 opacity-75" />
           <span className="truncate max-w-[96px]">{agent.branch}</span>
         </span>
-        <Badge
-          variant="secondary"
-          size="sm"
-          className="ml-auto rounded-md px-1.5 font-normal text-[10px] capitalize text-muted-foreground"
-        >
+        <Badge variant="secondary" className="ml-auto font-normal text-muted-foreground">
           {agent.handoffMode === "artifacts" ? "Artifacts" : "GitHub"}
         </Badge>
       </div>
+      </div>
 
-      <div className="mt-4 flex items-center gap-2.5 border-t border-border/75 pt-3.5 pb-3 text-xs">
+      <div className="flex min-h-5 items-center gap-2.5 border-t pt-3.5 text-xs">
         <AgentProgress agent={agent} />
       </div>
 
@@ -321,7 +349,7 @@ function AgentCard({ agent, elapsed, onInspect }: AgentCardProps): React.ReactEl
         <span className="truncate">{agent.id}</span>
         <div className="flex shrink-0 items-center gap-2">
           <VerdictBadge agent={agent} />
-          <span className="inline-flex items-center gap-1">
+          <span className="inline-flex items-center gap-1 tabular-nums">
             <Timer className="size-3.5 opacity-75" />
             <span>{elapsed}</span>
           </span>
@@ -336,7 +364,7 @@ function LatestInvocation({ invocation, icon }: { invocation: InvocationRecord; 
   return (
     <span
       title={`Latest ${invocation.source.toUpperCase()}: ${invocation.action}`}
-      className="inline-flex max-w-[220px] items-center gap-1.5 rounded-md bg-secondary/80 px-2 py-0.5 font-mono text-[11px] text-muted-foreground"
+      className="inline-flex max-w-[220px] items-center gap-1.5 rounded-sm bg-muted px-2 py-0.5 font-mono text-[11px] text-muted-foreground"
     >
       {icon}
       <span className="truncate">{invocation.action}</span>
@@ -352,9 +380,9 @@ function OrchestratorHub({
   const latestMcp = invocations.find((inv) => inv.source === "mcp");
   const latestCli = invocations.find((inv) => inv.source === "cli");
   return (
-    <div className="farcast-hub mx-auto flex w-fit max-w-full flex-col gap-2.5 rounded-xl border px-4 py-3.5 sm:px-5">
+    <div className="mx-auto flex w-fit max-w-full flex-col gap-3 rounded-xl bg-background px-4 py-3.5 sm:px-5">
       <div className="flex items-center gap-3">
-        <div className="grid size-10 shrink-0 place-items-center rounded-[11px] bg-brand font-bold text-lg tracking-tighter text-white shadow-xs">
+        <div className="grid size-9 shrink-0 place-items-center rounded-lg bg-primary font-semibold text-base tracking-tight text-primary-foreground">
           T3
         </div>
         <div className="min-w-0">
@@ -364,16 +392,16 @@ function OrchestratorHub({
         {!paused && (
           <span
             title="Orchestrator live"
-            className="farcast-pulse-dot ml-2 size-2 shrink-0 rounded-full bg-success shadow-[0_0_10px_var(--success)]"
+            className="farcast-pulse-dot ml-2 size-2 shrink-0 rounded-full bg-success"
           />
         )}
       </div>
 
       {(latestMcp || latestCli) && (
-        <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2">
-          {latestMcp && <LatestInvocation invocation={latestMcp} icon={<Plug className="size-3 shrink-0 text-brand" />} />}
+        <div className="flex flex-wrap items-center gap-1.5 border-t pt-2.5">
+          {latestMcp && <LatestInvocation invocation={latestMcp} icon={<Plug className="size-3 shrink-0 text-primary" />} />}
           {latestCli && (
-            <LatestInvocation invocation={latestCli} icon={<Terminal className="size-3 shrink-0 text-info-foreground" />} />
+            <LatestInvocation invocation={latestCli} icon={<Terminal className="size-3 shrink-0" />} />
           )}
         </div>
       )}
@@ -381,10 +409,10 @@ function OrchestratorHub({
   );
 }
 
-function RouteLines({ agents }: { agents: MonitorAgentItem[] }): React.ReactElement {
+function RouteLines({ agents, className }: { agents: MonitorAgentItem[]; className: string }): React.ReactElement {
   const colCount = Math.min(Math.max(agents.length, 1), 4);
   return (
-    <div className="hidden md:block">
+    <div className={className}>
       <svg viewBox="0 0 900 78" preserveAspectRatio="none" aria-hidden="true" className="block h-[76px] w-full overflow-visible">
         {agents.slice(0, colCount).map((agent, idx) => {
           const targetX = colCount === 1 ? 450 : Math.round(((idx + 0.5) / colCount) * 900);
@@ -422,7 +450,7 @@ function StageEmpty({
   return (
     <Empty className={className}>
       <EmptyHeader>
-        <EmptyMedia variant="icon">
+        <EmptyMedia variant="icon" className="bg-background">
           <Radio />
         </EmptyMedia>
         <EmptyTitle className="text-base">{title}</EmptyTitle>
@@ -452,6 +480,7 @@ export function NetworkStage({
   onSwitchToDemo,
 }: NetworkStageProps): React.ReactElement {
   const switchToDemo = isLive ? onSwitchToDemo : undefined;
+  const layout = STAGE_LAYOUTS[Math.min(Math.max(agents.length, 1), 4)] ?? STAGE_LAYOUTS[1];
   const AgentCardView = compact ? CompactAgentCard : AgentCard;
   const cards = agents.map((agent) => (
     <AgentCardView
@@ -459,14 +488,15 @@ export function NetworkStage({
       agent={agent}
       elapsed={formatElapsed(agent.startedAt, attemptEndAt(agent, paused, nowMs, updatedAt))}
       onInspect={() => onSelectAgent(agent)}
+      twig={layout?.twig}
     />
   ));
 
   if (compact) {
     return (
-      <section aria-label="Remote agents compact list" className="my-5">
+      <section aria-label="Remote agents compact list">
         {agents.length === 0 ? (
-          <div className="rounded-2xl border bg-card">
+          <div className="rounded-2xl bg-card">
             <StageEmpty title="No remote agents yet" onSwitchToDemo={switchToDemo} className="py-12">
               Dispatch a run with <code className="font-mono text-xs">farcast start</code> or preview simulated traffic.
             </StageEmpty>
@@ -481,18 +511,13 @@ export function NetworkStage({
   return (
     <section
       aria-label="Orchestrator network stage"
-      className="farcast-stage relative my-5 overflow-hidden rounded-2xl border p-4 sm:p-6 md:p-7"
+      className="farcast-stage @container relative overflow-hidden rounded-2xl p-4 sm:p-6 md:p-7"
     >
       <OrchestratorHub thread={thread} invocations={invocations} paused={paused} />
       {agents.length > 0 ? (
         <>
-          <RouteLines agents={agents} />
-          <div
-            className={cn(
-              "grid gap-3.5 sm:gap-4.5 max-md:mt-4 max-md:ml-3 max-md:border-l max-md:border-brand-border max-md:pl-3.5",
-              GRID_COLS[agents.length] ?? "grid-cols-1 md:grid-cols-2 lg:grid-cols-4",
-            )}
-          >
+          <RouteLines agents={agents} className={layout?.routes ?? "block"} />
+          <div className={cn("grid gap-3 sm:gap-4", layout?.grid, layout?.branch)}>
             {cards}
           </div>
         </>

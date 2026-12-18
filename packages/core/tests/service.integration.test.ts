@@ -8,12 +8,15 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { runCli } from "../../cli/src/commands.ts";
 import { createFarcastMcpServer } from "../../mcp/src/server.ts";
 import {
+  artifactsBaselineRepoName,
   sanitizeArtifactsRepoName,
   type CheckResultHeadParams,
   type CleanupHandoffParams,
   type CleanupHandoffResult,
   type HandoffProvider,
   type PrepareHandoffParams,
+  type PrepareRunHandoffParams,
+  type RunHandoffBaseline,
   type StaleHandoffRepo,
 } from "../src/artifacts.ts";
 import type { ComputeProvider } from "../src/compute.ts";
@@ -135,6 +138,9 @@ class LocalBareArtifactsHandoffProvider implements HandoffProvider {
   readonly repos = new Map<string, BareArtifactsEntry>();
   readonly revokedTokenIds = new Set<string>();
   readonly mintedTokens = new Map<string, string>(); // attemptId -> writeToken
+  readonly prepareRunCalls: PrepareRunHandoffParams[] = [];
+  readonly preparedBaselines: Array<RunHandoffBaseline | undefined> = [];
+  failPrepareRun: Error | null = null;
   private tokenSeq = 0;
 
   constructor(
@@ -145,18 +151,43 @@ class LocalBareArtifactsHandoffProvider implements HandoffProvider {
     fs.mkdirSync(artifactsRootDir, { recursive: true });
   }
 
+  /** Mirrors the real provider: one baseline per run, which every attempt repo is cloned ("forked") from. */
+  async prepareRun(params: PrepareRunHandoffParams): Promise<RunHandoffBaseline> {
+    this.prepareRunCalls.push(params);
+    if (this.failPrepareRun) throw this.failPrepareRun;
+    const repoName = artifactsBaselineRepoName(params.runId);
+    const barePath = path.join(this.artifactsRootDir, `${repoName}.git`);
+    await runGit(this.artifactsRootDir, "clone", "--bare", this.originBareRepoPath, barePath);
+    const iso = this.nowImpl().toISOString();
+    this.repos.set(repoName, {
+      name: repoName,
+      barePath,
+      remoteUrl: `file://${barePath}`,
+      createdAt: iso,
+      updatedAt: iso,
+      activeTokens: new Map(),
+    });
+    return { repoName, baseSha: await runGit(barePath, "rev-parse", `refs/heads/${params.baseBranch}`) };
+  }
+
+  async cleanupRun(runId: string): Promise<CleanupHandoffResult> {
+    return { artifactsDeleted: await this.deleteRepoByName(artifactsBaselineRepoName(runId)), tokensRevoked: 0 };
+  }
+
   async prepare(params: PrepareHandoffParams): Promise<HandoffCredentials> {
+    this.preparedBaselines.push(params.baseline);
     const repoName = sanitizeArtifactsRepoName(params.attemptId);
     const barePath = path.join(this.artifactsRootDir, `${repoName}.git`);
     if (fs.existsSync(barePath)) {
       fs.rmSync(barePath, { recursive: true, force: true });
     }
 
+    const baselinePath = params.baseline ? this.repos.get(params.baseline.repoName)?.barePath : undefined;
     const cloneRes = await realRunner.run([
       "git",
       "clone",
       "--bare",
-      this.originBareRepoPath,
+      baselinePath ?? this.originBareRepoPath,
       barePath,
     ]);
     if (cloneRes.exitCode !== 0) {
@@ -269,7 +300,7 @@ class LocalBareArtifactsHandoffProvider implements HandoffProvider {
     const cutoffMs = this.nowImpl().getTime() - maxAgeDays * 24 * 60 * 60 * 1000;
     const stale: StaleHandoffRepo[] = [];
     for (const entry of this.repos.values()) {
-      if (!entry.name.startsWith("run-")) continue;
+      if (!/^(?:run|base)-/.test(entry.name)) continue;
       const ts = Date.parse(entry.updatedAt || entry.createdAt);
       if (Number.isFinite(ts) && ts < cutoffMs) {
         stale.push({
@@ -879,6 +910,59 @@ describe("FarcastService end-to-end integration", () => {
     expect(harness.artifactsProvider.repos.size).toBe(0);
   });
 
+  test("artifacts handoff prepares one baseline per run, forks it per agent, and deletes it once the whole run is cleaned", async () => {
+    const harness = await createIntegrationHarness();
+    const provider = harness.artifactsProvider;
+
+    const started = await harness.service.start({
+      handoff: "artifacts",
+      agent: "all",
+      repo: harness.originBareRepo,
+      base: "main",
+      task: "Optimize greeting utility",
+    });
+    const baselineName = `base-${started.id}`;
+
+    expect(provider.prepareRunCalls).toEqual([
+      { runId: started.id, repo: harness.originBareRepo, baseBranch: "main", task: "Optimize greeting utility" },
+    ]);
+    expect(provider.preparedBaselines).toEqual([
+      { repoName: baselineName, baseSha: harness.baseSha },
+      { repoName: baselineName, baseSha: harness.baseSha },
+      { repoName: baselineName, baseSha: harness.baseSha },
+    ]);
+    expect(started.attempts.map((a) => a.baseSha)).toEqual([harness.baseSha, harness.baseSha, harness.baseSha]);
+
+    const partial = await harness.service.clean({ runId: started.id, agent: "codex" });
+    expect(partial.cleanedAttempts.map((a) => a.agent)).toEqual(["codex"]);
+    expect(provider.repos.has(baselineName)).toBe(true);
+    const preview = await harness.service.clean({ runId: started.id, dryRun: true });
+    expect(preview.cleanedAttempts.at(-1)!.wouldDelete).toContain(
+      `Artifacts baseline repo ${baselineName} and its tokens (if present)`
+    );
+
+    await harness.service.clean({ runId: started.id });
+    expect(provider.repos.size).toBe(0);
+  });
+
+  test("a failed baseline fails every attempt before any fork", async () => {
+    const harness = await createIntegrationHarness();
+    harness.artifactsProvider.failPrepareRun = new FarcastError(
+      "ARTIFACTS_ERROR",
+      "Could not prepare the run's Artifacts baseline repo base-x: import 500"
+    );
+
+    const err = await harness.service
+      .start({ handoff: "artifacts", agent: "all", repo: harness.originBareRepo, base: "main", task: "t" })
+      .then(() => null, (e: unknown) => e);
+
+    expect((err as FarcastError).code).toBe("ARTIFACTS_ERROR");
+    expect(harness.artifactsProvider.preparedBaselines).toEqual([]);
+    const run = harness.service.db.listRuns()[0]!;
+    expect(run.attempts.map((a) => a.status)).toEqual(["failed", "failed", "failed"]);
+    expect(run.attempts.every((a) => a.error?.includes("baseline repo base-x"))).toBe(true);
+  });
+
   test("exec --run checks each pulled worktree, records verdicts, and skips unpulled attempts", async () => {
     const seen: Array<{ files: string[]; commands: string[] }> = [];
     let exitCodes = [0, 0];
@@ -1147,6 +1231,7 @@ describe("FarcastService end-to-end integration", () => {
     expect(preview.cleanedAttempts[0]!.wouldDelete).toEqual([
       `Artifacts repo ${repoName} and its tokens`,
       `worktree ${wt}`,
+      `Artifacts baseline repo base-${started.id} and its tokens (if present)`,
     ]);
     expect(preview.cleanedAttempts[0]!.warning).toContain("uncommitted changes");
     await expectUsageError(() => harness.service.clean({ runId: started.id }), "uncommitted changes");
@@ -1587,6 +1672,99 @@ describe("FarcastService end-to-end integration", () => {
       .catch((e) => e);
     expect(String((failed as Error).message ?? "")).toContain("claude_routine_token");
     expect(fired).toHaveLength(1);
+  });
+
+  test("artifacts browse access mints short-lived read tokens for attempt repos only, with an API token or a cf login", async () => {
+    const remote = "https://acct-123.artifacts.cloudflare.net/git/farcast/run-browse-codex.git";
+    const browseService = (deps: { secretStore: SecretStore; runner: CommandRunner; fetch?: typeof fetch }) => {
+      const dir = makeTempDir("farcast-browse-");
+      const service = new FarcastService({
+        config: {
+          farcastHome: dir,
+          dbPath: path.join(dir, "farcast.db"),
+          logsDir: path.join(dir, "logs"),
+          worktreesDir: path.join(dir, "worktrees"),
+          reposCacheDir: path.join(dir, "repos"),
+        },
+        ...deps,
+      });
+      openServices.push(service);
+      const now = "2026-12-12T10:00:00.000Z";
+      const base = {
+        sessionId: null, link: null, status: "done", lastReportedStatus: null, artifactsTokenId: null,
+        handoffBranch: "result", resultSha: null, baseSha: null, worktreePath: null, prUrl: null,
+        tmuxSession: null, logPath: null, error: null, createdAt: now, updatedAt: now, startedAt: null, finishedAt: null,
+      } as const;
+      service.db.createRun({ id: "browse", task: "Browse", repo: "acme/app", baseBranch: "main", handoffMode: "artifacts", groupId: "grp-browse", createdAt: now, updatedAt: now });
+      service.db.createAttempt({ ...base, id: "browse-codex", runId: "browse", agent: "codex", artifactsRepo: "run-browse-codex", artifactsRemote: remote });
+      service.db.createRun({ id: "gh", task: "Browse", repo: "acme/app", baseBranch: "main", handoffMode: "github", groupId: "grp-gh", createdAt: now, updatedAt: now });
+      service.db.createAttempt({ ...base, id: "gh-agy", runId: "gh", agent: "agy", artifactsRepo: "run-gh-agy", artifactsRemote: remote });
+      return service;
+    };
+    const noCf: CommandRunner = { which: () => null, run: async () => { throw new Error("unexpected command"); } };
+
+    expect(await browseService({ secretStore: new MemorySecretStore({}), runner: noCf }).getArtifactsBrowseAccess()).toBeNull();
+
+    const apiCalls: Array<{ url: string; method: string; body: unknown }> = [];
+    const apiFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      apiCalls.push({ url: String(input), method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : null });
+      const result = init?.method === "DELETE"
+        ? { id: "tok_read_1" }
+        : { id: "tok_read_1", plaintext: "art_v2_x_readtoken0123456789?expires=1797000000", scope: "read", expires_at: "2026-12-12T10:15:00.000Z" };
+      return Response.json({ success: true, errors: [], messages: [], result });
+    }) as typeof fetch;
+    const api = await browseService({
+      secretStore: new MemorySecretStore({
+        [SECRET_KEYS.CLOUDFLARE_ACCOUNT_ID]: "acct-123",
+        [SECRET_KEYS.CLOUDFLARE_API_TOKEN]: "cf-token-0123456789abcdef",
+      }),
+      runner: noCf,
+      fetch: apiFetch,
+    }).getArtifactsBrowseAccess();
+    expect(api).not.toBeNull();
+    expect(JSON.stringify(api)).not.toContain("cf-token-0123456789abcdef");
+    expect(api!.namespace).toBe("farcast");
+    expect(api!.hasRepo("run-browse-codex")).toBe(true);
+    expect(api!.hasRepo("run-gh-agy")).toBe(false);
+    expect(api!.hasRepo("run-not-ours")).toBe(false);
+
+    const minted = await api!.mintReadToken("run-browse-codex");
+    expect(minted).toEqual({
+      token: "art_v2_x_readtoken0123456789?expires=1797000000",
+      tokenId: "tok_read_1",
+      expiresAt: Date.parse("2026-12-12T10:15:00.000Z"),
+      contentBaseUrl: "https://acct-123.artifacts.cloudflare.net/content/farcast/run-browse-codex",
+    });
+    expect(apiCalls).toHaveLength(1);
+    expect(apiCalls[0]!.url).toEndWith("/accounts/acct-123/artifacts/namespaces/farcast/tokens");
+    expect(apiCalls[0]!.body).toEqual({ repo: "run-browse-codex", scope: "read", ttl: 900 });
+    await api!.revokeReadToken("tok_read_1");
+    expect(apiCalls[1]).toMatchObject({ method: "DELETE" });
+    expect(apiCalls[1]!.url).toEndWith("/namespaces/farcast/tokens/tok_read_1");
+
+    for (const repo of ["run-not-ours", "run-gh-agy"]) {
+      const err = await api!.mintReadToken(repo).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(FarcastError);
+      expect((err as FarcastError).code).toBe("NOT_FOUND");
+    }
+    expect(apiCalls).toHaveLength(2);
+
+    const cfCalls: string[][] = [];
+    const cfRunner: CommandRunner = {
+      which: (binary) => (binary === "cf" ? "/usr/local/bin/cf" : null),
+      run: async (cmd) => {
+        cfCalls.push(cmd);
+        const stdout = JSON.stringify({ id: "tok_cf_1", plaintext: "art_v2_x_cfreadtoken012345?expires=1797000000", scope: "read", expires_at: "2026-12-12T10:15:00.000Z" });
+        return { exitCode: 0, stdout, stderr: "", timedOut: false };
+      },
+    };
+    const cf = await browseService({ secretStore: new MemorySecretStore({}), runner: cfRunner }).getArtifactsBrowseAccess();
+    expect(cf).not.toBeNull();
+    const cfToken = await cf!.mintReadToken("run-browse-codex");
+    expect(cfToken).toMatchObject({ tokenId: "tok_cf_1", contentBaseUrl: "https://acct-123.artifacts.cloudflare.net/content/farcast/run-browse-codex" });
+    expect(cfCalls).toHaveLength(1);
+    expect(cfCalls[0]).toContain("tokens");
+    expect(JSON.parse(cfCalls[0]![cfCalls[0]!.indexOf("--body") + 1]!)).toEqual({ repo: "run-browse-codex", scope: "read", ttl: 900 });
   });
 
   test("h) Claude cloud attempt completes from its handoff branch without attach, attach stays optional", async () => {

@@ -17,21 +17,26 @@ type ActivityFilter = "all" | "agent" | "mcp" | "cli";
 
 export interface ActivityFeedProps {
   events: MonitorEventItem[];
+  /** A short, filterless list of the latest events (the overview's recent activity). */
+  preview?: boolean;
 }
+
+const PREVIEW_COUNT = 5;
+const COLLAPSED_COUNT = 8;
 
 const KNOWN_AGENTS = new Set(["claude", "codex", "antigravity", "agy"]);
 
 function EventIcon({ event }: { event: MonitorEventItem }): React.ReactElement {
   if (event.source === "mcp") {
     return (
-      <span className="grid size-5 shrink-0 place-items-center rounded-md bg-brand-soft text-brand">
+      <span className="grid size-5 shrink-0 place-items-center rounded-sm bg-primary/12 text-primary">
         <Plug className="size-3" />
       </span>
     );
   }
   if (event.source === "cli") {
     return (
-      <span className="grid size-5 shrink-0 place-items-center rounded-md bg-info/12 text-info-foreground">
+      <span className="grid size-5 shrink-0 place-items-center rounded-sm bg-muted text-foreground/80">
         <Terminal className="size-3" />
       </span>
     );
@@ -40,13 +45,67 @@ function EventIcon({ event }: { event: MonitorEventItem }): React.ReactElement {
     return <AgentLogo agent={event.actor} className="size-4.5 shrink-0" />;
   }
   return (
-    <span className="grid size-5 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground">
+    <span className="grid size-5 shrink-0 place-items-center rounded-sm bg-muted text-muted-foreground">
       <Network className="size-3.5" />
     </span>
   );
 }
 
-export function ActivityFeed({ events }: ActivityFeedProps): React.ReactElement {
+function EventRow({ event }: { event: MonitorEventItem }): React.ReactElement {
+  return (
+    <li className="flex flex-wrap items-center gap-x-4 gap-y-1.5 px-4 py-3 text-[13px] sm:flex-nowrap">
+      <time className="shrink-0 font-mono text-muted-foreground text-xs tabular-nums">{formatClock(event.at)}</time>
+
+      <div className="flex min-w-28 shrink-0 items-center gap-2">
+        <EventIcon event={event} />
+        <span className="truncate font-medium text-foreground">{event.actor}</span>
+      </div>
+
+      <p className="min-w-0 flex-1 break-words text-foreground/80 max-sm:basis-full">
+        {(event.source === "mcp" || event.source === "cli") && event.kind && event.kind !== event.source && (
+          <span className="mr-1.5 font-medium font-mono text-foreground text-xs">{event.kind}</span>
+        )}
+        {event.text}
+      </p>
+
+      <div className="ml-auto flex shrink-0 items-center gap-2">
+        {event.status && (
+          <Badge
+            variant={event.status === "ok" ? "success" : event.status === "error" ? "error" : "warning"}
+            className="font-mono"
+          >
+            {event.status}
+          </Badge>
+        )}
+        {event.durationMs !== null && event.durationMs !== undefined && (
+          <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+            {formatDurationMs(event.durationMs)}
+          </span>
+        )}
+        <code className="hidden rounded-sm bg-background px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground sm:inline-block">
+          {event.id}
+        </code>
+      </div>
+    </li>
+  );
+}
+
+function EventList({ events, emptyLabel }: { events: MonitorEventItem[]; emptyLabel: string }): React.ReactElement {
+  if (events.length === 0) {
+    return (
+      <div className="rounded-2xl bg-card px-4 py-10 text-center text-muted-foreground text-sm">{emptyLabel}</div>
+    );
+  }
+  return (
+    <ul className="divide-y divide-background overflow-hidden rounded-2xl bg-card">
+      {events.map((event) => (
+        <EventRow key={`${event.id}-${event.at}-${event.kind}-${event.text}`} event={event} />
+      ))}
+    </ul>
+  );
+}
+
+export function ActivityFeed({ events, preview = false }: ActivityFeedProps): React.ReactElement {
   const [filter, setFilter] = React.useState<ActivityFilter>("all");
   const [expanded, setExpanded] = React.useState(false);
 
@@ -70,7 +129,11 @@ export function ActivityFeed({ events }: ActivityFeedProps): React.ReactElement 
     return events.filter((ev) => ev.source === filter);
   }, [events, filter]);
 
-  const visible = expanded ? filtered : filtered.slice(0, 6);
+  if (preview) {
+    return <EventList events={events.slice(0, PREVIEW_COUNT)} emptyLabel="No orchestrator activity yet." />;
+  }
+
+  const visible = expanded ? filtered : filtered.slice(0, COLLAPSED_COUNT);
 
   const filterButtons: Array<{ key: ActivityFilter; label: string; count: number }> = [
     { key: "all", label: "All", count: counts.all },
@@ -80,9 +143,9 @@ export function ActivityFeed({ events }: ActivityFeedProps): React.ReactElement 
   ];
 
   return (
-    <div className="space-y-3">
+    <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div role="group" aria-label="Filter activity" className="flex flex-wrap items-center gap-1">
           {filterButtons.map((item) => {
             const active = filter === item.key;
             return (
@@ -90,26 +153,18 @@ export function ActivityFeed({ events }: ActivityFeedProps): React.ReactElement 
                 key={item.key}
                 size="xs"
                 variant={active ? "secondary" : "ghost"}
+                aria-pressed={active}
                 onClick={() => setFilter(item.key)}
-                className={cn(
-                  "rounded-md",
-                  active && "text-foreground font-medium",
-                )}
+                className={cn(!active && "text-muted-foreground")}
               >
                 {item.label}
-                <Badge
-                  variant={active ? "outline" : "secondary"}
-                  size="sm"
-                  className="ml-0.5 rounded-sm px-1 font-mono text-[10px]"
-                >
-                  {item.count}
-                </Badge>
+                <span className="font-mono text-[11px] tabular-nums opacity-70">{item.count}</span>
               </Button>
             );
           })}
         </div>
 
-        {filtered.length > 6 && (
+        {filtered.length > COLLAPSED_COUNT && (
           <Button
             variant="ghost"
             size="xs"
@@ -122,68 +177,7 @@ export function ActivityFeed({ events }: ActivityFeedProps): React.ReactElement 
         )}
       </div>
 
-      {visible.length === 0 ? (
-        <div className="rounded-xl border border-dashed py-10 text-center text-sm text-muted-foreground">
-          No activity matching this filter yet.
-        </div>
-      ) : (
-        <div className="divide-y divide-border/80 rounded-xl border bg-card/50">
-          {visible.map((event) => (
-            <div
-              key={`${event.id}-${event.at}-${event.kind}-${event.text}`}
-              className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 px-3.5 py-3 text-[13px] transition-colors hover:bg-muted/35 sm:flex-nowrap"
-            >
-              <time className="shrink-0 font-mono text-xs text-muted-foreground">
-                {formatClock(event.at)}
-              </time>
-
-              <div className="flex min-w-[116px] shrink-0 items-center gap-2">
-                <EventIcon event={event} />
-                <span className="truncate font-medium text-foreground">
-                  {event.actor}
-                </span>
-              </div>
-
-              <p className="min-w-0 flex-1 text-foreground/80 break-words max-sm:basis-full">
-                {(event.source === "mcp" || event.source === "cli") &&
-                  event.kind &&
-                  event.kind !== event.source && (
-                    <span className="mr-1.5 font-mono text-xs font-medium text-foreground">
-                      {event.kind}
-                    </span>
-                  )}
-                {event.text}
-              </p>
-
-              <div className="ml-auto flex shrink-0 items-center gap-2">
-                {event.status && (
-                  <Badge
-                    variant={
-                      event.status === "ok"
-                        ? "success"
-                        : event.status === "error"
-                          ? "error"
-                          : "warning"
-                    }
-                    size="sm"
-                    className="font-mono text-[10px]"
-                  >
-                    {event.status}
-                  </Badge>
-                )}
-                {event.durationMs !== null && event.durationMs !== undefined && (
-                  <span className="font-mono text-[11px] text-muted-foreground">
-                    {formatDurationMs(event.durationMs)}
-                  </span>
-                )}
-                <code className="hidden rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground sm:inline-block">
-                  {event.id}
-                </code>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
+      <EventList events={visible} emptyLabel="No activity matching this filter yet." />
     </div>
   );
 }

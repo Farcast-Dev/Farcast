@@ -85,8 +85,13 @@ export function RunsTable({
                       {run.id}
                     </span>
                   </TableCell>
-                  <TableCell className="max-w-[320px] truncate font-medium text-foreground">
-                    {run.task}
+                  <TableCell className="whitespace-normal font-medium text-foreground">
+                    <span
+                      className="line-clamp-2 min-w-[180px] max-w-[420px] break-words leading-snug"
+                      title={run.task}
+                    >
+                      {run.task}
+                    </span>
                   </TableCell>
                   <TableCell className="text-xs text-muted-foreground">
                     <span className="inline-flex items-center gap-1.5">
@@ -129,7 +134,7 @@ export function RunsTable({
                   </TableCell>
                   <TableCell className="text-right">
                     {isActive ? (
-                      <Badge variant="info" size="sm">
+                      <Badge variant="info">
                         Focused
                       </Badge>
                     ) : (
