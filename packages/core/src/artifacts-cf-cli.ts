@@ -1,4 +1,6 @@
 import {
+  createdRepo,
+  isAlreadyExists,
   normalizeCommitEntries,
   type ArtifactsApi,
   type ArtifactsCommitLogEntry,
@@ -94,7 +96,7 @@ export class CfCliArtifactsClient implements ArtifactsApi {
 
   private async run<T>(
     args: string[],
-    options: { allowNotFound?: boolean; retryOnConflict?: boolean; secrets?: string[] } = {}
+    options: { allowNotFound?: boolean; retryOnConflict?: boolean; createsRepo?: boolean; secrets?: string[] } = {}
   ): Promise<CfResult<T>> {
     const cmd = [this.binary, "artifacts", "namespaces", ...args];
     if (this.profile) cmd.push("--profile", this.profile);
@@ -128,7 +130,11 @@ export class CfCliArtifactsClient implements ArtifactsApi {
       }
 
       const status = parseCfErrorStatus(res.stderr);
-      if (status === 409 && attempt < maxAttempts - 1) return undefined;
+      const alreadyExists = status === 409 && isAlreadyExists(res.stderr);
+      if (alreadyExists && options.createsRepo && attempt > 0) {
+        return { status: 409, data: null, resultInfo: null };
+      }
+      if (status === 409 && !alreadyExists && attempt < maxAttempts - 1) return undefined;
       if (status === 404 && options.allowNotFound) {
         return { status: 404, data: null, resultInfo: null };
       }
@@ -159,10 +165,11 @@ export class CfCliArtifactsClient implements ArtifactsApi {
   }
 
   async createRepo(req: ArtifactsCreateRepoRequest): Promise<ArtifactsCreateRepoResult> {
-    const { data } = await this.run<ArtifactsCreateRepoResult>(
+    const { status, data } = await this.run<ArtifactsCreateRepoResult>(
       ["repos", "create", this.namespace, "--body", JSON.stringify(req)],
-      { retryOnConflict: true }
+      { retryOnConflict: true, createsRepo: true }
     );
+    if (status === 409) return createdRepo(this, req.name);
     if (!data?.remote) {
       throw new FarcastError("ARTIFACTS_ERROR", "cf artifacts repos create returned empty result");
     }
@@ -170,10 +177,11 @@ export class CfCliArtifactsClient implements ArtifactsApi {
   }
 
   async importRepo(name: string, req: ArtifactsImportRepoRequest): Promise<ArtifactsCreateRepoResult> {
-    const { data } = await this.run<ArtifactsCreateRepoResult>(
+    const { status, data } = await this.run<ArtifactsCreateRepoResult>(
       ["repos", "import", name, "--namespace", this.namespace, "--body", JSON.stringify(req)],
-      { retryOnConflict: true }
+      { retryOnConflict: true, createsRepo: true }
     );
+    if (status === 409) return createdRepo(this, name);
     if (!data) {
       throw new FarcastError("ARTIFACTS_ERROR", "cf artifacts repos import returned empty result");
     }
@@ -182,10 +190,11 @@ export class CfCliArtifactsClient implements ArtifactsApi {
 
   /** The positional argument is the source repo; the new repo's name goes in `--body`. */
   async forkRepo(source: string, req: ArtifactsForkRepoRequest): Promise<ArtifactsForkRepoResult> {
-    const { data } = await this.run<ArtifactsForkRepoResult>(
+    const { status, data } = await this.run<ArtifactsForkRepoResult>(
       ["repos", "fork", source, "--namespace", this.namespace, "--body", JSON.stringify(req)],
-      { retryOnConflict: true }
+      { retryOnConflict: true, createsRepo: true }
     );
+    if (status === 409) return createdRepo(this, req.name);
     if (!data?.remote) {
       throw new FarcastError("ARTIFACTS_ERROR", "cf artifacts repos fork returned empty result");
     }

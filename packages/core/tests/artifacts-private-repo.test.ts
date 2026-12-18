@@ -16,14 +16,14 @@ const PRIVATE_IMPORT_ERROR =
 class RecordingRunner implements CommandRunner {
   calls: string[][] = [];
   envs: Array<CommandOptions["env"]> = [];
-  constructor(private readonly failOn?: string) {}
+  constructor(private readonly failOn: string[] = []) {}
   which(): string | null {
     return "/usr/bin/git";
   }
   async run(cmd: string[], options?: CommandOptions): Promise<CommandResult> {
     this.calls.push(cmd);
     this.envs.push(options?.env);
-    if (this.failOn && cmd.includes(this.failOn)) {
+    if (this.failOn.some((sub) => cmd.includes(sub))) {
       return { exitCode: 128, stdout: "", stderr: "fatal: could not read Username", timedOut: false };
     }
     return { exitCode: 0, stdout: "", stderr: "", timedOut: false };
@@ -132,7 +132,9 @@ describe("ArtifactsHandoffProvider baseline + fork", () => {
       default_branch_only: true,
     });
     expect(log.filter((l) => l.startsWith("getCommitLog"))).toEqual(["getCommitLog:base-run1"]);
-    expect(runner.calls).toEqual([]);
+    // Visibility is checked anonymously, as Cloudflare's importer sees it: the user's git config is ignored.
+    expect(runner.calls).toEqual([["git", "ls-remote", "--", "https://github.com/acme/app.git", "HEAD"]]);
+    expect(runner.envs[0]).toMatchObject({ GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" });
     expect(creds.map((c) => c.repoName).sort()).toEqual(["run-run1-agy", "run-run1-claude", "run-run1-codex"]);
     expect(creds.every((c) => c.baseSha === "a".repeat(40))).toBe(true);
     expect(creds.find((c) => c.repoName === "run-run1-codex")?.remoteUrl).toBe(
@@ -189,9 +191,9 @@ describe("ArtifactsHandoffProvider baseline + fork", () => {
 });
 
 describe("ArtifactsHandoffProvider with private GitHub repos", () => {
-  test("seeds the baseline once by create + local push when Artifacts cannot import the repo, then forks", async () => {
+  test("seeds a repo that is not publicly readable by create + local push, never calling the importer, then forks", async () => {
     const { client, log, requests } = fakeClient(new FarcastError("ARTIFACTS_ERROR", PRIVATE_IMPORT_ERROR));
-    const runner = new RecordingRunner();
+    const runner = new RecordingRunner(["ls-remote"]);
     const provider = new ArtifactsHandoffProvider({ client, config: config(), runner });
 
     const baseline = await provider.prepareRun(runParams);
@@ -200,7 +202,6 @@ describe("ArtifactsHandoffProvider with private GitHub repos", () => {
 
     expect(creds.remoteUrl).toBe("https://acct.artifacts.cloudflare.net/git/farcast/run-run1-codex.git");
     expect(log).toEqual([
-      "importRepo:base-run1",
       "createRepo:base-run1:main",
       "createToken:base-run1:write:900", // seed token for the local push
       "revoke:tok1", // seed token revoked straight after the push
@@ -226,9 +227,42 @@ describe("ArtifactsHandoffProvider with private GitHub repos", () => {
     expect(pushEnv?.GIT_CONFIG_VALUE_1).toMatch(/^Authorization: Bearer /);
   });
 
+  test("pushes a branch over Artifacts' per-push size limit in pieces along its first-parent line", async () => {
+    const tooLarge = "remote: artifacts_git_receive_pack_request_too_large: push is 74.4 MiB, limit is 64.0 MiB";
+    const pushes: string[] = [];
+    const rejectOnce = new Set(["refs/heads/main", "c2"]);
+    const runner: CommandRunner = {
+      which: () => "/usr/bin/git",
+      run: async (cmd) => {
+        const ok = { exitCode: 0, stdout: "", stderr: "", timedOut: false };
+        if (cmd.includes("ls-remote")) return { ...ok, exitCode: 128 };
+        if (cmd.includes("rev-list")) return { ...ok, stdout: "c1\nc2\nc3\nc4\n" };
+        if (!cmd.includes("push")) return ok;
+        const rev = cmd.at(-1)!.split(":")[0]!;
+        pushes.push(rev);
+        return rejectOnce.delete(rev) ? { ...ok, exitCode: 1, stderr: tooLarge } : ok;
+      },
+    };
+    const { client } = fakeClient(null);
+    const provider = new ArtifactsHandoffProvider({ client, config: config(), runner });
+
+    await provider.prepareRun(runParams);
+    // Whole branch refused, then half the line (c2) refused, then one commit at a time.
+    expect(pushes).toEqual(["refs/heads/main", "c2", "c1", "c2", "c3", "c4"]);
+
+    rejectOnce.add("refs/heads/main");
+    runner.run = (async (cmd: string[]) => {
+      if (cmd.includes("ls-remote")) return { exitCode: 128, stdout: "", stderr: "", timedOut: false };
+      if (cmd.includes("rev-list")) return { exitCode: 0, stdout: "c1\n", stderr: "", timedOut: false };
+      if (cmd.includes("push")) return { exitCode: 1, stdout: "", stderr: tooLarge, timedOut: false };
+      return { exitCode: 0, stdout: "", stderr: "", timedOut: false };
+    }) as CommandRunner["run"];
+    await expect(provider.prepareRun(runParams)).rejects.toThrow(/commit 1 of 1 on main.*limit is 64.0 MiB/);
+  });
+
   test("surfaces a clear error (without the token) when the local fetch fails", async () => {
     const { client, log } = fakeClient(new FarcastError("ARTIFACTS_ERROR", PRIVATE_IMPORT_ERROR));
-    const provider = new ArtifactsHandoffProvider({ client, config: config(), runner: new RecordingRunner("fetch") });
+    const provider = new ArtifactsHandoffProvider({ client, config: config(), runner: new RecordingRunner(["ls-remote", "fetch"]) });
 
     const err = (await provider.prepareRun(runParams).then(() => null, (e: unknown) => e)) as FarcastError | null;
     expect(err?.code).toBe("ARTIFACTS_ERROR");

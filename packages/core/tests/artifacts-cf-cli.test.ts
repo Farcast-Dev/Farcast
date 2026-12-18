@@ -129,6 +129,26 @@ describe("CfCliArtifactsClient", () => {
     expect(importTries).toBe(3);
   });
 
+  test("a fork retry that finds the repo its earlier try made reads it back; a first-try clash fails", async () => {
+    const exists = CONFLICT_STDERR.replace("[10409] Repository is busy", "[10201] repo already exists: run-r1-codex");
+    let forkTries = 0;
+    const runner = new FakeRunner((cmd) => {
+      if (cmd[4] === "fork") return { exitCode: 1, stderr: forkTries++ === 0 ? CONFLICT_STDERR : exists };
+      if (cmd[4] === "get") return ok({ id: "repo_2", name: "run-r1-codex", description: null, default_branch: "main", remote: "rem" });
+      return { exitCode: 1, stderr: NOT_FOUND_STDERR };
+    });
+    const client = new CfCliArtifactsClient({ runner, namespace: "ns1", sleep: async () => {} });
+    const req = { name: "run-r1-codex", read_only: false, default_branch_only: true };
+
+    expect(await client.forkRepo("base-r1", req)).toMatchObject({ name: "run-r1-codex", remote: "rem", token: "" });
+    expect(forkTries).toBe(2);
+
+    forkTries = 1;
+    const calls = runner.calls.length;
+    await expect(client.forkRepo("base-r1", req)).rejects.toThrow("10201");
+    expect(runner.calls.length).toBe(calls + 1);
+  });
+
   test("auth failures surface as AUTH_ERROR without leaking tokens", async () => {
     const runner = new FakeRunner(() => ({
       exitCode: 1,

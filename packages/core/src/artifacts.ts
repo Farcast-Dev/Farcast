@@ -258,6 +258,8 @@ export class CloudflareArtifactsClient implements ArtifactsApi {
       body?: unknown;
       retryOnConflict?: boolean;
       allowNotFound?: boolean;
+      /** The request creates a repo: a retry's "already exists" means an earlier try created it. */
+      createsRepo?: boolean;
     } = {}
   ): Promise<{ status: number; data: CloudflareApiEnvelope<T> | null }> {
     const url = `${this.namespaceBaseUrl}${pathSuffix}`;
@@ -293,17 +295,25 @@ export class CloudflareArtifactsClient implements ArtifactsApi {
         );
       }
 
-      if (response.status === 409 && options.retryOnConflict && attempt < maxAttempts - 1) {
-        conflictDelayMs = parseRetryAfterMs(response, this.conflictRetryBaseDelayMs * 2 ** attempt);
-        return undefined;
-      }
-
       if (response.status === 204) {
         return { status: 204, data: null };
       }
 
-      let envelope: CloudflareApiEnvelope<T> | null = null;
       const rawText = await response.text();
+      if (response.status === 409 && options.retryOnConflict) {
+        // Cloudflare answers a create or import with 409 "busy" after it has already made
+        // the repo, so the retry then gets [10201] "already exists" for our own repo.
+        const alreadyExists = isAlreadyExists(rawText);
+        if (alreadyExists && options.createsRepo && attempt > 0) {
+          return { status: 409, data: null };
+        }
+        if (!alreadyExists && attempt < maxAttempts - 1) {
+          conflictDelayMs = parseRetryAfterMs(response, this.conflictRetryBaseDelayMs * 2 ** attempt);
+          return undefined;
+        }
+      }
+
+      let envelope: CloudflareApiEnvelope<T> | null = null;
       if (rawText.trim().length > 0) {
         try {
           envelope = JSON.parse(rawText) as CloudflareApiEnvelope<T>;
@@ -357,9 +367,12 @@ export class CloudflareArtifactsClient implements ArtifactsApi {
   }
 
   async createRepo(req: ArtifactsCreateRepoRequest): Promise<ArtifactsCreateRepoResult> {
-    const { data } = await this.requestJson<ArtifactsCreateRepoResult>("POST", "/repos", {
+    const { status, data } = await this.requestJson<ArtifactsCreateRepoResult>("POST", "/repos", {
       body: req,
+      retryOnConflict: true,
+      createsRepo: true,
     });
+    if (status === 409) return createdRepo(this, req.name);
     if (!data?.result) {
       throw new FarcastError("ARTIFACTS_ERROR", "Cloudflare Artifacts createRepo returned empty result");
     }
@@ -370,14 +383,16 @@ export class CloudflareArtifactsClient implements ArtifactsApi {
     name: string,
     req: ArtifactsImportRepoRequest
   ): Promise<ArtifactsCreateRepoResult> {
-    const { data } = await this.requestJson<ArtifactsCreateRepoResult>(
+    const { status, data } = await this.requestJson<ArtifactsCreateRepoResult>(
       "POST",
       `/repos/${encodeURIComponent(name)}/import`,
       {
         body: req,
         retryOnConflict: true,
+        createsRepo: true,
       }
     );
+    if (status === 409) return createdRepo(this, name);
     if (!data?.result) {
       throw new FarcastError("ARTIFACTS_ERROR", "Cloudflare Artifacts importRepo returned empty result");
     }
@@ -385,11 +400,12 @@ export class CloudflareArtifactsClient implements ArtifactsApi {
   }
 
   async forkRepo(source: string, req: ArtifactsForkRepoRequest): Promise<ArtifactsForkRepoResult> {
-    const { data } = await this.requestJson<ArtifactsForkRepoResult>(
+    const { status, data } = await this.requestJson<ArtifactsForkRepoResult>(
       "POST",
       `/repos/${encodeURIComponent(source)}/fork`,
-      { body: req, retryOnConflict: true }
+      { body: req, retryOnConflict: true, createsRepo: true }
     );
+    if (status === 409) return createdRepo(this, req.name);
     if (!data?.result) {
       throw new FarcastError("ARTIFACTS_ERROR", "Cloudflare Artifacts forkRepo returned empty result");
     }
@@ -650,6 +666,11 @@ export function githubHandoffBranch(agent: AgentName, attemptId: string): string
   return agent === "claude" ? `claude/farcast-${attemptId}` : `farcast/${attemptId}`;
 }
 
+/** Artifacts refuses a push over its per-push size limit with this error. */
+function isPushTooLarge(res: { stderr: string; stdout: string }): boolean {
+  return /request_too_large|push is [\d.]+ \w+, limit is/i.test(res.stderr + res.stdout);
+}
+
 export function toGitHubHttpsUrl(repo: string): string {
   const trimmed = repo.trim();
   if (!trimmed || trimmed.startsWith("-") || /[\x00-\x1f\x7f]/.test(trimmed) || /^(?:ext|fd)::/i.test(trimmed)) {
@@ -678,9 +699,19 @@ function parseLsRemoteSha(stdout: string, branch: string): string | null {
   return null;
 }
 
-function isPrivateImportError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  return /\[10106\]|requires authentication|Only public repositories can be imported/i.test(msg);
+/** Cloudflare's "repo already exists" error, in an API body or `cf` CLI output. */
+export function isAlreadyExists(text: string): boolean {
+  return /\b10201\b/.test(text);
+}
+
+/** Reads back a repo that an earlier try of a retried create, import or fork already made. */
+export async function createdRepo(client: ArtifactsApi, name: string): Promise<ArtifactsCreateRepoResult> {
+  const repo = await client.getRepo(name);
+  if (!repo) {
+    throw new FarcastError("ARTIFACTS_ERROR", `Artifacts repo ${name} was reported as existing but could not be read`);
+  }
+  // The create token is never used: callers revoke every active token on the repo.
+  return { id: repo.id, name: repo.name, description: repo.description, default_branch: repo.default_branch, remote: repo.remote, token: "" };
 }
 
 export interface ArtifactsHandoffProviderOptions {
@@ -706,18 +737,17 @@ export class ArtifactsHandoffProvider implements HandoffProvider {
     const repoName = artifactsBaselineRepoName(params.runId);
     const sourceUrl = toGitHubHttpsUrl(params.repo);
     try {
-      try {
+      if (await this.isPubliclyReadable(sourceUrl)) {
         await this.client.importRepo(repoName, {
           url: sourceUrl,
           branch: params.baseBranch,
           read_only: true,
         });
-      } catch (err) {
-        // Artifacts can only import public repositories. For private ones, create an
-        // empty repo and push the base branch from this machine with the user's own
-        // git credentials (e.g. `gh auth git-credential`). It stays writable: the
-        // API has no way to make a repo read-only after the push.
-        if (!isPrivateImportError(err)) throw err;
+      } else {
+        // Artifacts imports only public repos, and a refused import keeps the name taken with
+        // no readable repo behind it. So for a private repo, create an empty repo and push the
+        // base branch from this machine with the user's own git credentials (e.g. `gh auth
+        // git-credential`). It stays writable: the API cannot make a repo read-only after a push.
         await this.seedFromLocalGit(repoName, sourceUrl, params.baseBranch, artifactsRepoDescription(params));
       }
     } catch (err) {
@@ -794,6 +824,15 @@ export class ArtifactsHandoffProvider implements HandoffProvider {
     }
   }
 
+  /** What Cloudflare's importer sees: an anonymous clone check that ignores the user's git config. */
+  private async isPubliclyReadable(sourceUrl: string): Promise<boolean> {
+    const res = await this.runner.run(["git", "ls-remote", "--", sourceUrl, "HEAD"], {
+      env: { GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+      timeoutMs: 30_000,
+    });
+    return res.exitCode === 0;
+  }
+
   private async seedFromLocalGit(
     repoName: string,
     sourceUrl: string,
@@ -820,11 +859,37 @@ export class ArtifactsHandoffProvider implements HandoffProvider {
         { env: gitEnv, timeoutMs: 600_000 }
       );
       if (res.exitCode !== 0) throw fail("git fetch from source", res);
+      const push = (rev: string) =>
+        this.runner.run(
+          ["git", "-C", tmpDir, "push", "--quiet", "--", created.remote, `${rev}:refs/heads/${baseBranch}`],
+          { env: { ...gitEnv, ...gitBearerAuthEnv(seedToken.plaintext) }, timeoutMs: 600_000 }
+        );
+      res = await push(`refs/heads/${baseBranch}`);
+      if (res.exitCode === 0) return created;
+      if (!isPushTooLarge(res)) throw fail("git push to Artifacts", res);
+
+      // Artifacts caps each push (64 MiB), not the repo: walk the branch's first-parent line
+      // oldest to newest in pieces, halving a piece that is still too large. Commit IDs stay
+      // GitHub's, which pull and ship rely on.
       res = await this.runner.run(
-        ["git", "-C", tmpDir, "push", "--quiet", "--", created.remote, `refs/heads/${baseBranch}:refs/heads/${baseBranch}`],
-        { env: { ...gitEnv, ...gitBearerAuthEnv(seedToken.plaintext) }, timeoutMs: 600_000 }
+        ["git", "-C", tmpDir, "rev-list", "--first-parent", "--reverse", `refs/heads/${baseBranch}`],
+        { env: gitEnv }
       );
-      if (res.exitCode !== 0) throw fail("git push to Artifacts", res);
+      if (res.exitCode !== 0) throw fail("git rev-list", res);
+      const line = res.stdout.split("\n").filter(Boolean);
+      let pushed = 0;
+      let step = Math.ceil(line.length / 2);
+      while (pushed < line.length) {
+        const next = Math.min(pushed + step, line.length);
+        res = await push(line[next - 1]!);
+        if (res.exitCode === 0) {
+          pushed = next;
+        } else if (isPushTooLarge(res) && step > 1) {
+          step = Math.ceil(step / 2);
+        } else {
+          throw fail(`git push to Artifacts (commit ${next} of ${line.length} on ${baseBranch})`, res);
+        }
+      }
       return created;
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
