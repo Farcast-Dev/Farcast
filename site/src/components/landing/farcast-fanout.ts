@@ -69,7 +69,7 @@ export default function create() {
     g.box(26, 7, 26, 11, "heavy", "a");
     g.text(28, 7, " run ", "a");
     g.text(28, 8, "acme/api", "0");
-    g.text(28, 9, "base main · artifacts", "b");
+    g.text(28, 9, "base main · github", "b");
     g.hline(28, 49, 10, "─", "2");
     tasks
       .filter((task) => task.tp + 0.5 <= lt)

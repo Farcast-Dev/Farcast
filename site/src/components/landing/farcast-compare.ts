@@ -111,7 +111,7 @@ export default function create() {
       }
     }
     // clean up
-    if (cmd(14, CLEAN, lt, "farcast clean 7f3a") && lt >= CLEAN + 1) g.text(3, 15, "3 tokens revoked, 3 repos deleted", "1");
+    if (cmd(14, CLEAN, lt, "farcast clean 7f3a") && lt >= CLEAN + 1) g.text(3, 15, "3 branches deleted, 3 worktrees removed", "1");
     g.text(1, rows - 1, "attempts are ordinary worktrees: git diff, your editor and your tests just work", "b");
     return g.frame();
   };

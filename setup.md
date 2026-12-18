@@ -136,7 +136,7 @@ farcast compare abc123
 
 ## Optional setup
 
-[Modal](#modal) · [Antigravity (experimental)](#experimental-antigravity) · [Installation options](#installation-options) · [Configuration](#configuration) · [MCP clients](#mcp-clients) · [Cloudflare Artifacts](#cloudflare-artifacts)
+[Modal](#modal) · [Antigravity (experimental)](#experimental-antigravity) · [Installation options](#installation-options) · [Configuration](#configuration) · [MCP clients](#mcp-clients) · [Cloudflare Artifacts (experimental)](#experimental-cloudflare-artifacts)
 
 ### Modal
 
@@ -363,7 +363,9 @@ Add to your Antigravity MCP server configuration:
 }
 ```
 
-### Cloudflare Artifacts
+### Experimental Cloudflare Artifacts
+
+The Cloudflare Artifacts handoff is **experimental**. Use the default GitHub handoff unless you need the stricter isolation below. Artifacts' limits and error behavior are still changing, so expect rough edges, especially with private repos.
 
 Choose `--handoff artifacts` for a temporary repository per attempt. Farcast copies the base branch into Artifacts once per run, as a read-only baseline repo `base-<run>`, then forks it into one `run-<run>-<agent>` repo per agent, so `--agent all` imports the repo once, not three times. Allow `*.artifacts.cloudflare.net` in the cloud sandbox. For Claude, configure this domain in the routine’s cloud environment.
 
@@ -374,7 +376,7 @@ Choose `--handoff artifacts` for a temporary repository per attempt. Farcast cop
 | What the agent can write to | Whatever its vendor's GitHub connection allows on your repo | Farcast’s expiring token covers only its own Artifacts repo. Any GitHub access you gave the vendor is unchanged |
 | Repo size | GitHub’s limits | Artifacts’ [repo and push limits](https://developers.cloudflare.com/artifacts/platform/limits/) |
 
-For private repos, Farcast fetches the base branch from GitHub with your Git credentials and pushes it to the baseline once per run (this baseline stays writable, since Artifacts cannot make a repo read-only after a push, but no token for it is kept). Push local commits first. Public repos are imported directly. `farcast clean` deletes the baseline once every attempt of the run is cleaned, and `farcast gc` removes stale ones.
+Farcast first checks whether the repo can be cloned without a login. Public repos are imported directly. For private repos, Farcast fetches the base branch from GitHub with your Git credentials and pushes it to the baseline once per run (this baseline stays writable, since Artifacts cannot make a repo read-only after a push, but no token for it is kept). A branch over Artifacts' per-push size limit is pushed in several pieces along its history, keeping GitHub's commit IDs. Push local commits first. `farcast clean` deletes the baseline once every attempt of the run is cleaned, and `farcast gc` removes stale ones.
 
 #### Recommended: a dedicated Artifacts-only API token
 

@@ -32,7 +32,7 @@ export const farcastMore: Pick<
           {
             question: "Do the agents get my GitHub or Cloudflare credentials?",
             answer:
-              "By default, agents push through their provider’s GitHub connection. With Cloudflare Artifacts, each gets an expiring token for one temporary repo. Farcast keeps your GitHub login and Cloudflare API token on your machine.",
+              "By default, agents push through their provider’s GitHub connection. With the experimental Cloudflare Artifacts handoff, each gets an expiring token for one temporary repo. Farcast keeps your GitHub login and Cloudflare API token on your machine.",
           },
         ],
       },
@@ -42,7 +42,7 @@ export const farcastMore: Pick<
           {
             question: "Do I need a Cloudflare account?",
             answer:
-              "No. GitHub is the default. You only need Cloudflare if you choose --handoff artifacts.",
+              "No. GitHub is the default. You only need Cloudflare if you choose the experimental --handoff artifacts.",
           },
           {
             question: "Does it work with private repositories?",

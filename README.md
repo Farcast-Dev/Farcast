@@ -252,7 +252,7 @@ Endpoints served by `farcast ui`:
 
 ## Security Model
 
-Your agent logins stay with their official CLIs. GitHub handoffs use each provider’s repository permissions. For stricter isolation, [Cloudflare Artifacts](setup.md#cloudflare-artifacts) gives each attempt a temporary repo, forked from one read-only copy of the base branch per run, and an expiring write token. Farcast checks out results in detached worktrees with Git hooks disabled. See the [security model](docs/security-model.md) and [provider terms](docs/terms-of-service.md).
+Your agent logins stay with their official CLIs. GitHub handoffs use each provider’s repository permissions. For stricter isolation, the experimental [Cloudflare Artifacts](setup.md#experimental-cloudflare-artifacts) handoff gives each attempt a temporary repo, forked from one read-only copy of the base branch per run, and an expiring write token. Farcast checks out results in detached worktrees with Git hooks disabled. See the [security model](docs/security-model.md) and [provider terms](docs/terms-of-service.md).
 
 ## Development, Testing & Project Skills
 

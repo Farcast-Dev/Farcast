@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import fs from "node:fs";
 import os from "node:os";
@@ -549,7 +549,7 @@ async function createIntegrationHarness(opts?: {
     db,
     runner,
     git,
-    ...(opts?.secretStore ? { secretStore: opts.secretStore } : {}),
+    secretStore: opts?.secretStore ?? new MemorySecretStore({}),
     ...(opts?.compute ? { compute: opts.compute } : {}),
     adapters: { ...adapters, ...(opts?.claudeAdapter ? { claude: opts.claudeAdapter } : {}) },
     handoffProviders: {
@@ -616,6 +616,19 @@ async function createIntegrationHarness(opts?: {
     pushAgentCommit,
   };
 }
+
+// The developer's shell may point at their real Claude scheduled task: a test must never fire it.
+const ROUTINE_ENV = ["FARCAST_CLAUDE_ROUTINE", "FARCAST_CLAUDE_ROUTINE_TOKEN"] as const;
+const savedRoutineEnv = ROUTINE_ENV.map((name) => process.env[name]);
+beforeAll(() => {
+  for (const name of ROUTINE_ENV) delete process.env[name];
+});
+afterAll(() => {
+  ROUTINE_ENV.forEach((name, i) => {
+    const value = savedRoutineEnv[i];
+    if (value !== undefined) process.env[name] = value;
+  });
+});
 
 afterEach(() => {
   for (const svc of openServices) {
@@ -2491,6 +2504,7 @@ describe("FarcastService end-to-end integration", () => {
         reposCacheDir: harness.reposCacheDir,
       },
       runner: harness.runner,
+      secretStore: new MemorySecretStore({}),
       adapters: harness.adapters,
       handoffProviders: { artifacts: harness.artifactsProvider },
       now: harness.getNow,

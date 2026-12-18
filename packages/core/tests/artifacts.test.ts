@@ -355,7 +355,11 @@ describe("ArtifactsHandoffProvider", () => {
       fetch: mockFetch,
       sleep: async () => {},
     });
-    const provider = new ArtifactsHandoffProvider({ client, config });
+    const publicRepoRunner: CommandRunner = {
+      which: () => "/usr/bin/git",
+      run: async () => ({ exitCode: 0, stdout: "", stderr: "", timedOut: false }),
+    };
+    const provider = new ArtifactsHandoffProvider({ client, config, runner: publicRepoRunner });
 
     const baseline = await provider.prepareRun({ runId: "run_1", repo: "acme/app", baseBranch: "main", task: "Add tests" });
     expect(baseline).toEqual({ repoName: "base-run-1", baseSha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" });
@@ -663,5 +667,50 @@ describe("loadConfig worktreesDir", () => {
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }
+  });
+});
+
+describe("CloudflareArtifactsClient create retries", () => {
+  const busy = { result: null, success: false, errors: [{ code: 10409, message: "Import in progress" }], messages: [] };
+  const exists = { result: null, success: false, errors: [{ code: 10201, message: "repo already exists: base-r1" }], messages: [] };
+  const repo = {
+    id: "repo_1", name: "base-r1", description: null, default_branch: "main", created_at: "", updated_at: "",
+    last_push_at: null, source: null, read_only: true, remote: "https://x.artifacts.cloudflare.net/git/default/base-r1.git",
+  };
+
+  function clientWith(importReplies: Array<() => Response>) {
+    let imports = 0;
+    const fetchImpl: FetchLike = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (init?.method === "POST" && url.endsWith("/repos/base-r1/import")) {
+        return importReplies[Math.min(imports++, importReplies.length - 1)]!();
+      }
+      if ((init?.method ?? "GET") === "GET" && url.endsWith("/repos/base-r1")) {
+        return jsonResponse({ result: repo, success: true, errors: [], messages: [] });
+      }
+      return jsonResponse({ success: false }, 500);
+    };
+    const client = new CloudflareArtifactsClient({
+      accountId: "acct", apiToken: "cf_secret_token_999", fetch: fetchImpl, sleep: async () => {},
+    });
+    return { client, importCount: () => imports };
+  }
+
+  test("a retry that finds the repo already made by its earlier try reads it back", async () => {
+    const { client, importCount } = clientWith([
+      () => jsonResponse(busy, 409, { "Retry-After": "0" }),
+      () => jsonResponse(exists, 409),
+    ]);
+    const result = await client.importRepo("base-r1", { url: "https://github.com/o/r.git" });
+    expect(importCount()).toBe(2);
+    expect(result).toMatchObject({ name: "base-r1", remote: repo.remote, token: "" });
+  });
+
+  test("already exists on the first try still fails", async () => {
+    const { client, importCount } = clientWith([() => jsonResponse(exists, 409)]);
+    const err = await client.importRepo("base-r1", { url: "https://github.com/o/r.git" }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(FarcastError);
+    expect((err as FarcastError).message).toContain("10201");
+    expect(importCount()).toBe(1);
   });
 });
