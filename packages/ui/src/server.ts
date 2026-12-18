@@ -65,7 +65,7 @@ export interface FarcastUiServerHandle {
   port: number;
   host: string;
   server: ReturnType<typeof Bun.serve>;
-  stop: () => void;
+  stop: () => Promise<void>;
 }
 
 const SECURITY_HEADERS = {
@@ -609,12 +609,13 @@ export function startFarcastUiServer(
     port: actualPort,
     host,
     server,
-    stop() {
+    async stop() {
       for (const closeStream of Array.from(activeClosers)) {
         closeStream();
       }
       server.stop(true);
-      void artifactsProxy?.then((proxy) => (proxy.namespace === null ? undefined : proxy.close()));
+      const proxy = await artifactsProxy;
+      if (proxy && proxy.namespace !== null) await proxy.close();
     },
   };
 }

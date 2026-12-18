@@ -41,7 +41,6 @@ export function createArtifactsProxy(access: ArtifactsBrowseAccess, fetchImpl: t
         return current;
       }
       if (cached.get(repo) !== pending) return tokenFor(repo, rejected);
-      if (current) live.delete(current.tokenId);
     }
     const next = access.mintReadToken(repo).then((token) => {
       live.set(token.tokenId, token);
@@ -149,6 +148,7 @@ export function createArtifactsProxy(access: ArtifactsBrowseAccess, fetchImpl: t
       }
     },
     async close() {
+      await Promise.allSettled(cached.values());
       const tokens = [...live.values()];
       live.clear();
       cached.clear();

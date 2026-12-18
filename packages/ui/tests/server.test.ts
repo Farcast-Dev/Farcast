@@ -580,9 +580,8 @@ describe("host header allowlist", () => {
     ]);
     expect(upstream.every((u) => u.url.startsWith(`${contentBase}/`))).toBe(true);
 
-    handle.stop();
-    await Bun.sleep(0);
-    expect(revoked).toEqual(["tok_2"]);
+    await handle.stop();
+    expect(revoked).toEqual(["tok_1", "tok_2"]);
   });
 
   test("serves the repository browser's refs, tree, file and path reads from /content routes", async () => {
