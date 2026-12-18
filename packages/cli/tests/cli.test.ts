@@ -466,6 +466,9 @@ describe("parseCliArgs", () => {
     expect(start(["--agent", "agy,agy", "--repo", "acme/widgets", "t"])).toMatchObject({
       options: { agent: "agy", repo: "acme/widgets" },
     });
+    expect(start(["--agent", "kiro", "t"])).toMatchObject({ options: { agent: "kiro" } });
+    expect(start(["--agent", "kiro,codex", "t"])).toMatchObject({ options: { agent: ["codex", "kiro"] } });
+    expect(start(["--agent", "all", "t"])).toMatchObject({ options: { agent: "all" } });
     expect(start(["--agent", "claude", "--task-file", "task.md"])).toEqual({
       kind: "command",
       command: "start",
@@ -489,6 +492,7 @@ describe("parseCliArgs", () => {
       json: false,
       options: { agent: "codex", status: "running", limit: 10 },
     });
+    expect(parseCliArgs(["list", "--agent", "kiro"])).toMatchObject({ options: { agent: "kiro" } });
   });
 
   test("parses status with optional run, --changed, and --stale-timeout", () => {

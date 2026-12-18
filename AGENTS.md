@@ -1,8 +1,8 @@
 # Farcast
 
-Farcast is a local CLI (`farcast`), stdio MCP server (`farcast-mcp`), and live monitor GUI (`farcast ui`) for orchestrating coding agents — **Claude Code** (`claude`, as a cloud session the user starts), **OpenAI Codex Cloud** (`codex`), and **Antigravity Remote Agents** (`agy`) — through an isolated **Cloudflare Artifacts** Git handoff layer.
+Farcast is a local CLI (`farcast`), stdio MCP server (`farcast-mcp`), and live monitor GUI (`farcast ui`) for orchestrating coding agents — **Claude Code** (`claude`, as a cloud session the user starts), **OpenAI Codex Cloud** (`codex`), **Antigravity Remote Agents** (`agy`), and opt-in **Kiro cloud sessions** (`kiro`) — through an isolated **Cloudflare Artifacts** Git handoff layer.
 
-Launch a task on one cloud agent or fan out across all three in parallel (`--agent all`), pull completed commits into isolated detached local worktrees, compare diffs side by side, ship the winner as a GitHub pull request, and revoke/delete every ephemeral Artifacts repo and token when done.
+Launch a task on one cloud agent or fan out in parallel (`--agent all` = claude, codex, agy; add `kiro` explicitly, e.g. `--agent codex,kiro`), pull completed commits into isolated detached local worktrees, compare diffs side by side, ship the winner as a GitHub pull request, and revoke/delete every ephemeral Artifacts repo and token when done.
 
 ## What makes Farcast special?
 
@@ -12,7 +12,7 @@ Cloud agents and untrusted repo code are treated as isolated execution boundarie
 
 ### 2. Unmodified provider CLIs, bring-your-own-login
 
-Farcast drives each vendor's official CLI (`claude`, `codex`, `agy`, `cf`, `gh`) using the user's own authentication and never touches agent credentials or private APIs. See [docs/terms-of-service.md](docs/terms-of-service.md).
+Farcast drives each vendor's official CLI (`claude`, `codex`, `agy`, `kiro-cli`, `cf`, `gh`) using the user's own authentication and never touches agent credentials or private APIs. See [docs/terms-of-service.md](docs/terms-of-service.md).
 
 ### 3. Single-binary, zero-runtime distribution
 
@@ -30,8 +30,8 @@ Treat this document as strong defaults, not rigid dogma; the developer's explici
 
 ## Terminology
 
-- **you** = the agent reading this file. **user / operator** = the person driving Farcast from a terminal, MCP host, or browser. **cloud agent** = a remote coding agent (`claude`, `codex`, `agy`) launched by Farcast.
-- **Run**: A task dispatched to one agent or all three (`--agent all`), identified by a short hex ID (run-scoped commands accept unique prefixes).
+- **you** = the agent reading this file. **user / operator** = the person driving Farcast from a terminal, MCP host, or browser. **cloud agent** = a remote coding agent (`claude`, `codex`, `agy`, `kiro`) launched by Farcast.
+- **Run**: A task dispatched to one agent, a subset, or all (`--agent all`, which leaves out opt-in `kiro`), identified by a short hex ID (run-scoped commands accept unique prefixes).
 - **Attempt**: One agent's execution inside a run (`queued` | `running` | `done` | `failed` | `stale` | `stopped`). Owns its ephemeral Artifacts repo, scoped token, remote session ID, redacted log file, and optional local worktree.
 - **Handoff**: How commits return from a cloud agent — `github` (default, pushing to `farcast/<attempt-id>`, or `claude/farcast-<attempt-id>` for Claude since its cloud git proxy only accepts `claude/*`) or `artifacts` (`--handoff artifacts`, stricter isolation: ephemeral Cloudflare Artifacts repo pushing to `result`).
 - **Monitor status**: UI-derived display state where `done` splits into `ready` (finished remotely, waiting to pull) and `pulled` (checked out to a local worktree).
@@ -51,7 +51,7 @@ The most common defect in this repo is a change that works on one surface and dr
 - **Service contract.** Put orchestration logic in `FarcastService` (`packages/core/src/service.ts`) and expose it on `FarcastServiceApi` (`packages/core/src/service-api.ts`), not inline in CLI or MCP handlers.
 - **CLI (`packages/cli`).** Update argument parsing & help (`args.ts`), dispatch & invocation telemetry (`commands.ts`), human + `--json` output (`format.ts`), and stable exit codes (`0` OK, `1` failed, `2` usage, `3` not found, `4` unavailable/auth).
 - **MCP (`packages/mcp`).** Update Zod tool schemas, structured responses (`content` + `structuredContent`), `buildCliCommandForTool` reproducers, invocation telemetry, and `farcast://runs` / `farcast://runs/{id}` resources (`server.ts`). Keep `farcast gc` intentionally excluded from MCP.
-- **Adapters (`packages/core/src/adapters/`).** Every cloud agent (`claude`, `codex`, `agy`) needs an explicit decision — even when a vendor CLI lacks a capability (e.g., Codex CLI has no remote cancel command) — plus `doctor()` coverage and contract tests.
+- **Adapters (`packages/core/src/adapters/`).** Every cloud agent (`claude`, `codex`, `agy`, `kiro`) needs an explicit decision — even when a vendor CLI lacks a capability (e.g., Codex and Kiro CLIs have no remote cancel command) — plus `doctor()` coverage and contract tests.
 - **Handoff backends (`packages/core/src/artifacts.ts`, `artifacts-cf-cli.ts`).** Changes to `ArtifactsApi` must stay aligned across both `CloudflareArtifactsClient` (HTTP API) and `CfCliArtifactsClient` (`cf` CLI login fallback), plus private-repo push staging and `--handoff github` where relevant.
 - **Live Monitor UI (`packages/ui`).** Keep browser-safe types in `packages/ui/src/types.ts` in sync with `packages/core/src/types.ts` (browser code must not import Node/Bun modules from `@farcast/core`), along with `server.ts`, React views, and `demo.ts`.
 - **Security invariants.** Preserve `<TASK>...</TASK>` delimiter sanitization and appended immutable Handoff Contract (`prompt.ts`), `assertSafeGitRemote` / `assertSafeGitRef` and `core.hooksPath=/dev/null` (`git.ts`), and `redactSecrets()` coverage (`redact.ts`). Never read, copy, inject or store a Claude credential (`~/.claude`, `CLAUDE_CODE_OAUTH_TOKEN`, setup-tokens) on any host: the user signs in on each machine through Anthropic's own flow. Never fake a TTY (`tmux`, `script`, pty) to get past a CLI's interactive-terminal check. Claude runs only as an Anthropic cloud session: started by firing the user's own Claude Code scheduled task through its documented API trigger (`claudeRoutineId` + keyring `claude_routine_token`, a token that can only fire that one task and is not a Claude login; always redact it), or else by the user from their own terminal; Farcast completes it from the handoff branch (`attach` is optional, for the link and follow-ups) and never runs Claude on a local or SSH host.
@@ -84,7 +84,7 @@ The most common defect in this repo is a change that works on one surface and dr
 
 ## Where code lives
 
-- `packages/core/` (`@farcast/core`) — zero-dependency core: `config.ts`, `db.ts` (`bun:sqlite` + invocation telemetry), `keyring.ts`, `redact.ts`, `prompt.ts`, `exec.ts`, `git.ts` (bare cache + detached worktrees + `gh` ship), `artifacts.ts` (HTTP API + GitHub handoff), `artifacts-cf-cli.ts` (`cf` CLI fallback), `adapters/{claude,codex,agy}.ts`, `service.ts`, `service-api.ts`, `types.ts`.
+- `packages/core/` (`@farcast/core`) — zero-dependency core: `config.ts`, `db.ts` (`bun:sqlite` + invocation telemetry), `keyring.ts`, `redact.ts`, `prompt.ts`, `exec.ts`, `git.ts` (bare cache + detached worktrees + `gh` ship), `artifacts.ts` (HTTP API + GitHub handoff), `artifacts-cf-cli.ts` (`cf` CLI fallback), `adapters/{claude,codex,agy,kiro}.ts`, `service.ts`, `service-api.ts`, `types.ts`.
 - `packages/modal/` (`@farcast/modal`) implements the optional `ComputeProvider` for CLI-only `farcast exec`. Keep SDK authentication local, snapshot filtering in `packages/core/src/compute.ts`, and command bodies out of telemetry. Never run a remote command locally on failure.
 - `packages/cli/` (`@farcast/cli`) — `args.ts`, `commands.ts`, `format.ts`, `index.ts` (16 CLI commands + `--json` + exit codes).
 - `packages/mcp/` (`@farcast/mcp`) — `server.ts`, `index.ts` (stdio JSON-RPC server exposing 13 tools + 2 resources + exact CLI reproducers).

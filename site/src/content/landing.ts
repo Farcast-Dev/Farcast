@@ -20,7 +20,7 @@ export const farcastContent: LandingContent = {
     title: "You already paid for the cloud.",
     subtitle: "Use it",
     description:
-      "Farcast is free. Run Claude Code, Codex and Antigravity side by side using the cloud access included in your plans. Compare the diffs and ship your pick.",
+      "Farcast is free. Run Claude Code, Codex, Antigravity and Kiro side by side using the cloud access included in your plans. Compare the diffs and ship your pick.",
     install: "curl -fsSL https://github.com/Farcast-Dev/Farcast/releases/latest/download/install.sh | sh",
     secondary: { label: "How it works", href: "#features" },
     note: "Free · Apache 2.0 · macOS and Linux",
@@ -31,6 +31,7 @@ export const farcastContent: LandingContent = {
       { name: "Claude Code", icon: "/logos/claude-icon.svg" },
       { name: "Codex", icon: "/logos/codex-icon-light.svg", darkIcon: "/logos/codex-icon-dark.svg" },
       { name: "Antigravity", icon: "/logos/antigravity-icon.svg" },
+      { name: "Kiro", icon: "/logos/kiro-icon.svg" },
       { name: "Modal", icon: "/logos/modal.svg" },
       { name: "Cloudflare", icon: "/logos/cloudflare.svg" },
       { name: "GitHub", icon: "/logos/github-icon-light.svg", darkIcon: "/logos/github-icon-dark.svg" },

@@ -1,4 +1,4 @@
-export type AgentName = "claude" | "codex" | "agy";
+export type AgentName = "claude" | "codex" | "agy" | "kiro";
 /** One agent, "all", or a subset (duplicates are ignored). */
 export type AgentSelection = AgentName | "all" | readonly AgentName[];
 export type HandoffMode = "artifacts" | "github";
@@ -536,7 +536,7 @@ export type MonitorAgentStatus =
 export interface MonitorAgentItem {
   id: string;
   runId: string;
-  agent: "Claude" | "Codex" | "Antigravity";
+  agent: "Claude" | "Codex" | "Antigravity" | "Kiro";
   agentKey: AgentName;
   task: string;
   repo: string;

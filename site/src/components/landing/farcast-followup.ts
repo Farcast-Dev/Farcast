@@ -8,7 +8,7 @@ export const meta = {
   cols: 64,
   rows: 20,
   fps: 24,
-  // 0 text, 1 muted, 2 faint, 3 agy, 4 codex and ok, 5 claude, 6 failure, 8 white, 9 you, a Farcast, b lines
+  // 0 text, 1 muted, 2 faint, 3 agy, 4 codex and ok, 5 claude, 6 failure, 7 kiro, 8 white, 9 you, a Farcast, b lines
   palette: TERMINAL_PALETTE,
 };
 

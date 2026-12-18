@@ -9,9 +9,9 @@ import type { ErrorCode, ExitCode, RecordInvocationInput } from "../../core/src/
 const MCP_SERVER_NAME = "farcast-mcp";
 const MCP_SERVER_VERSION = "0.2.4";
 
-const AgentNameSchema = z.enum(["claude", "codex", "agy"]);
+const AgentNameSchema = z.enum(["claude", "codex", "agy", "kiro"]);
 const AgentSelectionSchema = z.union([
-  z.enum(["claude", "codex", "agy", "all"]),
+  z.enum(["claude", "codex", "agy", "kiro", "all"]),
   z.array(AgentNameSchema).min(1),
 ]);
 const HandoffModeSchema = z.enum(["artifacts", "github"]);
@@ -481,10 +481,10 @@ export function createFarcastMcpServer(service: FarcastServiceApi): McpServer {
     {
       title: "Start Farcast Run",
       description:
-        "Launch one, several, or all cloud coding agents (claude, codex, agy) on a repository task. Non-blocking: immediately returns run ID, attempts, status, and remote links. The claude attempt returns a pendingCommand the user runs in their own terminal to start the Claude cloud session; its result is then picked up automatically.",
+        "Launch one or several cloud coding agents (claude, codex, agy, kiro) on a repository task. Non-blocking: immediately returns run ID, attempts, status, and remote links. The claude attempt returns a pendingCommand the user runs in their own terminal to start the Claude cloud session; its result is then picked up automatically.",
       inputSchema: {
         agent: AgentSelectionSchema.describe(
-          "Agent(s) to launch: 'claude', 'codex', 'agy', 'all' for parallel fan-out, or an array of names for a subset (e.g. ['claude', 'codex']).",
+          "Agent(s) to launch: 'claude', 'codex', 'agy', 'kiro', 'all' for parallel fan-out across claude, codex and agy (kiro is opt-in), or an array of names for a subset (e.g. ['codex', 'kiro']).",
         ),
         repo: z
           .string()
@@ -553,7 +553,7 @@ export function createFarcastMcpServer(service: FarcastServiceApi): McpServer {
         "List recorded Farcast orchestration runs and their attempts, optionally filtered by agent, status, and limit.",
       inputSchema: {
         agent: AgentNameSchema.optional().describe(
-          "Filter by agent ('claude', 'codex', or 'agy').",
+          "Filter by agent ('claude', 'codex', 'agy', or 'kiro').",
         ),
         status: AttemptStatusSchema.optional().describe(
           "Filter by attempt status ('queued', 'running', 'done', 'failed', 'stale', 'stopped').",
@@ -698,7 +698,7 @@ export function createFarcastMcpServer(service: FarcastServiceApi): McpServer {
     {
       title: "Stop Farcast Run",
       description:
-        "Stop running cloud agent session(s) for a Farcast run (all attempts or a specific agent).",
+        "Stop running cloud agent session(s) for a Farcast run (all attempts or a specific agent). Kiro cloud sessions cannot be cancelled remotely: the result says to stop the session in Kiro web or the IDE.",
       inputSchema: {
         runId: z.string().min(1).describe("Target run ID."),
         agent: AgentNameSchema.optional().describe(

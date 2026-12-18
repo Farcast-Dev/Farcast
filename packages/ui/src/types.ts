@@ -36,8 +36,8 @@ export type MonitorAgentStatus =
 export interface MonitorAgentItem {
   id: string;
   runId: string;
-  agent: "Claude" | "Codex" | "Antigravity";
-  agentKey: "claude" | "codex" | "agy";
+  agent: "Claude" | "Codex" | "Antigravity" | "Kiro";
+  agentKey: "claude" | "codex" | "agy" | "kiro";
   task: string;
   repo: string;
   branch: string;

@@ -22,7 +22,7 @@ export const farcastMore: Pick<
           {
             question: "Which agents does it run?",
             answer:
-              "Claude Code Cloud (claude), OpenAI Codex Cloud (codex) and Antigravity remote agents (agy). You need access to each cloud service you choose.",
+              "Claude Code Cloud (claude), OpenAI Codex Cloud (codex), Antigravity remote agents (agy) and Kiro cloud sessions (kiro). --agent all runs the first three; add kiro by name. You need access to each cloud service you choose.",
           },
           {
             question: "Can remote Claude run build checks on Modal?",

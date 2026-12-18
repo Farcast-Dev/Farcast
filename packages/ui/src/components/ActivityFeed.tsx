@@ -24,7 +24,7 @@ export interface ActivityFeedProps {
 const PREVIEW_COUNT = 5;
 const COLLAPSED_COUNT = 8;
 
-const KNOWN_AGENTS = new Set(["claude", "codex", "antigravity", "agy"]);
+const KNOWN_AGENTS = new Set(["claude", "codex", "antigravity", "agy", "kiro"]);
 
 function EventIcon({ event }: { event: MonitorEventItem }): React.ReactElement {
   if (event.source === "mcp") {

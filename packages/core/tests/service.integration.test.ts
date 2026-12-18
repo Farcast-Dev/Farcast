@@ -531,6 +531,7 @@ async function createIntegrationHarness(opts?: {
     claude: new SimulatedCloudAdapter("claude", opts?.adapterOptions?.claude),
     codex: new SimulatedCloudAdapter("codex", opts?.adapterOptions?.codex),
     agy: new SimulatedCloudAdapter("agy", opts?.adapterOptions?.agy),
+    kiro: new SimulatedCloudAdapter("kiro", opts?.adapterOptions?.kiro),
   };
 
   let idSeq = 0;
@@ -792,6 +793,7 @@ describe("FarcastService end-to-end integration", () => {
     });
 
     expect(started.attempts.map((a) => a.agent)).toEqual(["claude", "codex", "agy"]);
+    expect(harness.adapters.kiro.launchedContexts).toHaveLength(0);
 
     const claudeAttempt = started.attempts.find((a) => a.agent === "claude")!;
     const codexAttempt = started.attempts.find((a) => a.agent === "codex")!;
@@ -1940,6 +1942,22 @@ describe("FarcastService end-to-end integration", () => {
     expect(started.repo).toBe(harness.originBareRepo);
     expect(started.attempts.map((a) => a.agent)).toEqual(["claude", "codex"]);
     expect(harness.adapters.agy.launchedContexts).toHaveLength(0);
+
+    const withKiro = await harness.service.start({
+      agent: ["kiro", "codex"],
+      repo: harness.originBareRepo,
+      task: "kiro subset",
+    });
+    expect(withKiro.attempts.map((a) => a.agent)).toEqual(["codex", "kiro"]);
+    expect(withKiro.attempts.find((a) => a.agent === "kiro")?.handoffBranch).toMatch(/^farcast\//);
+    const kiroOnly = await harness.service.start({ agent: "kiro", repo: harness.originBareRepo, task: "kiro only" });
+    expect(kiroOnly.attempts.map((a) => a.agent)).toEqual(["kiro"]);
+
+    const unknownErr = (await harness.service
+      .start({ agent: ["nope" as AgentName], repo: harness.originBareRepo, task: "x" })
+      .catch((e) => e)) as FarcastError;
+    expect(unknownErr.code).toBe("USAGE_ERROR");
+    expect(unknownErr.message).toContain("Expected claude, codex, agy, kiro, or all");
 
     const notAClone = makeTempDir("farcast-noclone-");
     for (const options of [

@@ -141,9 +141,10 @@ function resolveHtml(explicitHtml?: string): string {
   return FALLBACK_HTML;
 }
 
-function toDisplayAgent(agent: AgentName): "Claude" | "Codex" | "Antigravity" {
+function toDisplayAgent(agent: AgentName): MonitorAgentItem["agent"] {
   if (agent === "claude") return "Claude";
   if (agent === "codex") return "Codex";
+  if (agent === "kiro") return "Kiro";
   return "Antigravity";
 }
 

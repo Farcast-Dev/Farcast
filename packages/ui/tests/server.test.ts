@@ -303,6 +303,14 @@ describe("startFarcastUiServer", () => {
       }),
     ).toBeNull();
 
+    expect(
+      resolveRemoteSessionUrl({
+        link: "https://example.com/kiro/1",
+        sessionId: "kiro-session-1",
+        agentKey: "kiro",
+      }),
+    ).toBeNull();
+
     // Rejects unsafe non-http(s) schemes
     expect(
       resolveRemoteSessionUrl({

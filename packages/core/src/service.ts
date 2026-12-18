@@ -88,22 +88,25 @@ import {
   type WaitOptions,
 } from "./types.ts";
 
-const ALL_AGENTS: readonly AgentName[] = ["claude", "codex", "agy"];
+/** Every agent Farcast can launch, in canonical order. */
+export const KNOWN_AGENTS: readonly AgentName[] = ["claude", "codex", "agy", "kiro"];
+/** What `--agent all` expands to; kiro is opt-in only. */
+export const ALL_AGENTS: readonly AgentName[] = ["claude", "codex", "agy"];
 
-/** Expands "all" and deduplicates a subset, keeping the canonical claude, codex, agy order. */
-function resolveAgentSelection(selection: AgentSelection): AgentName[] {
+/** Expands "all" and deduplicates a subset, keeping the canonical claude, codex, agy, kiro order. */
+export function resolveAgentSelection(selection: AgentSelection): AgentName[] {
   const requested: readonly string[] =
     selection === "all" ? ALL_AGENTS : typeof selection === "string" ? [selection] : selection;
-  const unknown = requested.filter((a) => !(ALL_AGENTS as readonly string[]).includes(a));
+  const unknown = requested.filter((a) => !(KNOWN_AGENTS as readonly string[]).includes(a));
   if (unknown.length > 0 || requested.length === 0) {
     throw new FarcastError(
       "USAGE_ERROR",
       unknown.length > 0
-        ? `Unknown agent(s): ${unknown.join(", ")}. Expected claude, codex, agy, or all`
+        ? `Unknown agent(s): ${unknown.join(", ")}. Expected claude, codex, agy, kiro, or all`
         : "Choose at least one agent"
     );
   }
-  return ALL_AGENTS.filter((a) => requested.includes(a));
+  return KNOWN_AGENTS.filter((a) => requested.includes(a));
 }
 const TERMINAL_STATUSES = new Set<AttemptStatus>(["done", "failed", "stopped", "stale"]);
 const WAIT_BASE_INTERVAL_MS = 15_000;
@@ -153,7 +156,7 @@ function readTailSafe(filePath: string | null, maxBytes = 16_384): string | null
   }
 }
 
-function agentDisplayName(agent: AgentName): "Claude" | "Codex" | "Antigravity" {
+function agentDisplayName(agent: AgentName): "Claude" | "Codex" | "Antigravity" | "Kiro" {
   switch (agent) {
     case "claude":
       return "Claude";
@@ -161,6 +164,8 @@ function agentDisplayName(agent: AgentName): "Claude" | "Codex" | "Antigravity" 
       return "Codex";
     case "agy":
       return "Antigravity";
+    case "kiro":
+      return "Kiro";
   }
 }
 
@@ -249,6 +254,7 @@ export class FarcastService implements FarcastServiceApi {
       claude: deps.adapters?.claude ?? defaultAdapters.claude,
       codex: deps.adapters?.codex ?? defaultAdapters.codex,
       agy: deps.adapters?.agy ?? defaultAdapters.agy,
+      kiro: deps.adapters?.kiro ?? defaultAdapters.kiro,
     };
     this.customHandoffProviders = deps.handoffProviders ?? {};
     this.git =
@@ -375,7 +381,7 @@ export class FarcastService implements FarcastServiceApi {
     if (requireSingle && filtered.length > 1) {
       throw new FarcastError(
         "USAGE_ERROR",
-        `Run "${run.id}" has multiple attempts (${filtered.map((a) => a.agent).join(", ")}); specify --agent <claude|codex|agy>`
+        `Run "${run.id}" has multiple attempts (${filtered.map((a) => a.agent).join(", ")}); specify --agent <claude|codex|agy|kiro>`
       );
     }
 
@@ -1814,6 +1820,7 @@ export class FarcastService implements FarcastServiceApi {
       this.adapters.claude.doctor(),
       this.adapters.codex.doctor(),
       this.adapters.agy.doctor(),
+      this.adapters.kiro.doctor(),
     ]);
 
     const requiredOk = checks.filter((c) => c.required).every((c) => c.ok);

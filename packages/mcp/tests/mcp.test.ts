@@ -464,6 +464,13 @@ describe("farcast-mcp server", () => {
     expect(res.isError).toBeFalsy();
     expect(calls.start.at(-1)).toMatchObject({ agent: ["claude", "codex"] });
 
+    const kiro = await client.callTool({
+      name: "farcast_start",
+      arguments: { agent: ["codex", "kiro"], repo: "acme/webapp", task: "Subset" },
+    });
+    expect(kiro.isError).toBeFalsy();
+    expect(calls.start.at(-1)).toMatchObject({ agent: ["codex", "kiro"] });
+
     for (const agent of [[], ["claude", "all"], "bogus"]) {
       const bad = await client
         .callTool({ name: "farcast_start", arguments: { agent, repo: "acme/webapp", task: "x" } })
@@ -472,6 +479,9 @@ describe("farcast-mcp server", () => {
     }
     expect(buildCliCommandForTool("farcast_start", { agent: ["claude", "codex"], repo: "a/b", task: "t" })).toBe(
       "farcast start --agent 'claude,codex' --repo a/b --task t"
+    );
+    expect(buildCliCommandForTool("farcast_stop", { runId: "run-1", agent: "kiro" })).toBe(
+      "farcast stop run-1 --agent kiro"
     );
   });
 

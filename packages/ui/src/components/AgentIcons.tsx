@@ -324,6 +324,26 @@ export function AntigravityLogo({ className, ...props }: IconProps): React.React
   );
 }
 
+export function KiroLogo({ className, ...props }: IconProps): React.ReactElement {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      aria-label="Kiro"
+      className={cn("size-5 shrink-0", className)}
+      {...props}
+    >
+      <title>Kiro</title>
+      <rect width="24" height="24" rx="5" fill="#9046FF" />
+      <path
+        d="M7 17.5V11a5 5 0 0110 0v6.5l-1.667-1.25-1.666 1.25L12 16.25l-1.667 1.25-1.666-1.25L7 17.5z"
+        fill="#fff"
+      />
+      <ellipse cx="10.25" cy="11.25" rx=".9" ry="1.2" fill="#9046FF" />
+      <ellipse cx="13.75" cy="11.25" rx=".9" ry="1.2" fill="#9046FF" />
+    </svg>
+  );
+}
+
 export function AgentLogo({
   agent,
   className,
@@ -337,6 +357,9 @@ export function AgentLogo({
   }
   if (normalized === "codex") {
     return <CodexLogo className={className} />;
+  }
+  if (normalized === "kiro") {
+    return <KiroLogo className={className} />;
   }
   return <AntigravityLogo className={className} />;
 }
