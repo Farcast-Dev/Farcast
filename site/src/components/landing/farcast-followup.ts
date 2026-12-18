@@ -17,7 +17,7 @@ const PARTS: [string, string, number][] = [
   ["you", "9", 2],
   ["farcast", "a", 22],
   ["codex cloud", "4", 34],
-  ["artifacts", "b", 47],
+  ["github", "b", 47],
   ["worktree", "8", 59],
 ];
 
@@ -28,7 +28,7 @@ const MSGS: [number, number, boolean, [number, string][]][] = [
   [2, 2, false, [[23, "edit + test"]]],
   [2, 3, false, [[35, "push 4be19c2"]]],
   [0, 1, false, [[6, "farcast pull"]]],
-  [1, 3, false, [[35, "fetch result"]]],
+  [1, 3, false, [[35, "fetch branch"]]],
   [3, 1, true, [[37, "4be19c2"]]],
   [1, 4, false, [[23, "checked out"], [50, "4be19c2"]]],
 ];

@@ -42,8 +42,8 @@ export const farcastContent: LandingContent = {
     description:
       "Each provider runs your task in its own cloud. By default, results come back on separate GitHub branches. Your logins stay on your machine.",
     guardrails: {
-      title: "One temporary repo per agent",
-      body: "Choose --handoff artifacts to give each agent a temporary Cloudflare repository. The agent gets an expiring write token scoped to that repo. Your GitHub login stays local.",
+      title: "One GitHub branch per agent",
+      body: "Each agent pushes its work to its own branch with its provider’s GitHub app. Farcast never hands over your GitHub login. For stricter isolation, try the experimental --handoff artifacts: a temporary Cloudflare repo per agent.",
     },
     review: {
       title: "Send a follow-up to any attempt",

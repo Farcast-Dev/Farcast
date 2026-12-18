@@ -1,4 +1,4 @@
-// Your logins stay on your machine; each cloud agent gets only the task and one expiring token for one throwaway repo.
+// Your logins stay on your machine; each cloud agent gets only the task and a branch name, and pushes with its own GitHub app.
 // Adapted from ASCII Magic's "oauth-flow" piece (ascii-magic-art, MIT, Copyright (c) 2026 ASCII Magic).
 import { clamp, Grid } from "ascii-magic-art/lib/kit.js";
 import { TERMINAL_PALETTE } from "./terminal-palette";
@@ -25,7 +25,6 @@ const LOGINS: [string, string, string][] = [
   ["codex", "signed in", "4"],
   ["agy", "signed in", "3"],
   ["gh", "login", "0"],
-  ["keyring", "CF token", "0"],
 ];
 const COMMITS: [string, string][] = [
   ["4be19c2", "add rate limiter"],
@@ -34,10 +33,10 @@ const COMMITS: [string, string][] = [
 ];
 const CAPTIONS = [
   "farcast start: each vendor CLI launches the task in its own cloud",
-  "codex gets one token: write access to run-7f3a-codex, expires in 2h",
-  "codex pushes its commits to the throwaway repo, branch result",
+  "codex gets the task and one branch name: farcast/7f3a-codex",
+  "codex pushes that branch with its own GitHub app. farcast gave it no login",
   "farcast pull: the commits land in a local worktree, hooks off",
-  "farcast clean: token revoked, repo deleted. your logins never moved",
+  "farcast clean: branch deleted. your logins never moved",
 ];
 // step start times (s); the loop resets at LOOP
 const STEPS = [0, 3.5, 6.5, 10.5, 13.5];
@@ -69,7 +68,7 @@ export default function create() {
   const tokenPath: Pt[] = [[MX + MW, OUT], [CX - 1, OUT]];
   const pushPath: Pt[] = [[CX + CW, OUT], [AX - 1, OUT]];
   const pullPath: Pt[] = [[83, 14], [83, 16], [16, 16], [16, 15]];
-  const T_LAUNCH = 0.4, T_TOKEN = 3.9, T_PUSH = [6.9, 7.9, 8.9], T_PULL = 10.9, T_REVOKE = 14.0, T_DELETE = 14.8;
+  const T_LAUNCH = 0.4, T_TOKEN = 3.9, T_PUSH = [6.9, 7.9, 8.9], T_PULL = 10.9, T_DELETE = 14.4;
   const FLY = 1.1, PUSH_FLY = 0.7, PULL_FLY = 1.5;
 
   return (t: number) => {
@@ -83,12 +82,11 @@ export default function create() {
     const tokenSent = lt >= T_TOKEN + FLY;
     const pushed = T_PUSH.filter((s) => lt >= s + PUSH_FLY).length;
     const pulled = lt >= T_PULL + PULL_FLY;
-    const revoked = lt >= T_REVOKE;
     const deleted = lt >= T_DELETE;
 
     // header
     g.text(1, 0, "farcast", "0");
-    g.text(10, 0, "your logins stay home. agents get one throwaway repo.", "1");
+    g.text(10, 0, "your logins stay home. agents push their own branch.", "1");
     g.text(83, 0, "step", "1");
     for (let k = 0; k < STEPS.length; k++) g.set(88 + k * 2, 0, "■", k <= cur ? "a" : "2");
 
@@ -131,13 +129,12 @@ export default function create() {
     g.text(MX + 2, 11, "worktree", "1");
     if (pulled) g.text(MX + 11, 11, "ready  4be19c2", "4");
     else g.text(MX + 11, 11, "waiting", "2");
-    g.text(MX + 2, 12, "token", "1");
-    if (revoked) g.text(MX + 11, 12, "revoked", "6");
-    else if (tokenSent || lt >= T_TOKEN) g.text(MX + 11, 12, "art_v2… 2h", "a");
-    else g.text(MX + 11, 12, "none yet", "2");
-    g.text(MX + 2, 13, "repo", "1");
+    g.text(MX + 2, 12, "repo", "1");
+    g.text(MX + 11, 12, "acme/api", "1");
+    g.text(MX + 2, 13, "branch", "1");
     if (deleted) g.text(MX + 11, 13, "deleted", "6");
-    else g.text(MX + 11, 13, "run-7f3a-codex", "1");
+    else if (lt >= T_TOKEN) g.text(MX + 11, 13, "farcast/7f3a-codex", "a");
+    else g.text(MX + 11, 13, "none yet", "2");
     g.set(16, 14, "┬", "9");
 
     // vendor clouds
@@ -149,19 +146,19 @@ export default function create() {
       let s = "idle", sc = "2";
       if (arrived) [s, sc] = ["working", co];
       if (codex) {
-        if (tokenSent) [s, sc] = ["token held 2h", "a"];
-        if (pushed === COMMITS.length) [s, sc] = ["pushed result", "4"];
-        if (revoked) [s, sc] = ["token revoked", "6"];
-      } else if (lt >= STEPS[2]! + 1.5) [s, sc] = ["done, own repo", "1"];
+        if (tokenSent) [s, sc] = ["task + branch", "a"];
+        if (pushed === COMMITS.length) [s, sc] = ["pushed branch", "4"];
+        if (deleted) [s, sc] = ["done", "1"];
+      } else if (lt >= STEPS[2]! + 1.5) [s, sc] = ["done, pushed", "1"];
       g.text(CX + 2, y + 2, s, sc);
     });
 
-    // handoff repo
+    // handoff branch on your GitHub repo
     g.box(AX, 5, AW, 9, cur === 2 && !deleted ? "heavy" : "round", deleted ? "2" : "a");
-    g.text(AX + 2, 5, " cloudflare artifacts ", deleted ? "2" : "a");
-    g.text(AX + 2, 6, "run-7f3a-codex", deleted ? "2" : "a");
-    if (deleted) g.text(AX + 21, 6, "deleted", "6");
-    g.text(AX + 2, 7, "branch result", deleted ? "2" : "1");
+    g.text(AX + 2, 5, " github ", deleted ? "2" : "a");
+    g.text(AX + 2, 6, "acme/api", "1");
+    g.text(AX + 2, 7, "farcast/7f3a-codex", deleted ? "2" : "a");
+    if (deleted) g.text(AX + 21, 7, "deleted", "6");
     g.hline(AX + 2, AX + AW - 3, 8, "─", "2");
     if (!pushed) g.text(AX + 2, 9, "empty", "2");
     COMMITS.slice(0, pushed).forEach(([sha, msg], i) => {
@@ -169,10 +166,8 @@ export default function create() {
       g.text(AX + 2, 9 + i, sha, deleted ? "2" : "4");
       g.text(AX + 10, 9 + i, msg, deleted ? "2" : fresh ? "8" : "0");
     });
-    g.text(AX + 2, 12, "token", "1");
-    if (revoked) g.text(AX + 8, 12, "revoked", "6");
-    else if (tokenSent) g.text(AX + 8, 12, "art_v2… 1 repo, 2h", "a");
-    else g.text(AX + 8, 12, "none", "2");
+    g.text(AX + 2, 12, "via", "1");
+    g.text(AX + 6, 12, "codex's own GitHub app", pushed ? "4" : "2");
 
     // packets
     if (lt >= T_LAUNCH && lt < T_LAUNCH + FLY) {
@@ -199,7 +194,7 @@ export default function create() {
     // caption and footer
     g.text(1, 19, String(cur + 1), "a");
     g.text(4, 19, CAPTIONS[cur]!, "0");
-    g.text(1, rows - 1, "agents get one expiring token for one throwaway repo. never your logins.", "b");
+    g.text(1, rows - 1, "agents push their own branch with their own GitHub app. never your logins.", "b");
     return g.frame();
   };
 }
