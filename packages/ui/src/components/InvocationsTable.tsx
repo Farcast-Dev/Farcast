@@ -82,13 +82,12 @@ export function InvocationsTable({
                   <TableCell>
                     <Badge
                       variant={inv.source === "mcp" ? "secondary" : "outline"}
-                      size="sm"
                       className="gap-1 font-mono uppercase"
                     >
                       {inv.source === "mcp" ? (
-                        <Plug className="size-3 text-brand" />
+                        <Plug className="size-3 text-primary" />
                       ) : (
-                        <Terminal className="size-3 text-info-foreground" />
+                        <Terminal className="size-3 text-muted-foreground" />
                       )}
                       {inv.source}
                     </Badge>
@@ -109,8 +108,7 @@ export function InvocationsTable({
                   <TableCell>
                     <Badge
                       variant={statusVariant}
-                      size="sm"
-                      className="font-mono text-[10px]"
+                      className="font-mono"
                     >
                       {inv.status}
                     </Badge>

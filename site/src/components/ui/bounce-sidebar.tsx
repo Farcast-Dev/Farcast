@@ -27,7 +27,7 @@ export function BounceSidebar({
   value,
   defaultValue = 0,
   onChange,
-  dotColor = "var(--color-brand)",
+  dotColor = "var(--primary)",
   className,
   ...props
 }: BounceSidebarProps) {
@@ -148,7 +148,7 @@ export function BounceSidebar({
         const isActive = index === activeIndex;
         const itemClassName = cn(
           "flex w-full cursor-pointer items-center rounded-lg p-1 text-left text-sm transition-colors duration-200",
-          isActive ? "text-neutral-950" : "text-neutral-500 hover:text-neutral-800",
+          isActive ? "text-foreground" : "text-muted-foreground hover:text-foreground",
         );
 
         return (

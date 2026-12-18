@@ -11,6 +11,8 @@ import {
   githubHandoffBranch,
   type FetchLike,
   type HandoffProvider,
+  type RunHandoffBaseline,
+  artifactsBaselineRepoName,
 } from "./artifacts.ts";
 import { CfCliArtifactsClient } from "./artifacts-cf-cli.ts";
 import {
@@ -67,6 +69,7 @@ import {
   type MonitorAgentStatus,
   type MonitorEventItem,
   type MonitorRunSummary,
+  type ArtifactsBrowseAccess,
   type MonitorSnapshot,
   type PullOptions,
   type PullResult,
@@ -476,11 +479,27 @@ export class FarcastService implements FarcastServiceApi {
 
     const launchErrors: unknown[] = [];
 
+    let baseline: RunHandoffBaseline | undefined;
+    let baselineError: unknown;
+    if (handoffProvider.prepareRun) {
+      try {
+        baseline = await handoffProvider.prepareRun({
+          runId: run.id,
+          repo: run.repo,
+          baseBranch: run.baseBranch,
+          task: run.task,
+        });
+      } catch (err) {
+        baselineError = err;
+      }
+    }
+
     const results = await Promise.all(
       createdAttempts.map(async (attempt) => {
         const adapter = this.adapters[attempt.agent];
         let writeToken: string | undefined;
         try {
+          if (baselineError) throw baselineError;
           const useNetworkSecret = attempt.agent === "agy" && handoffMode === "artifacts";
           const handoff = await handoffProvider.prepare({
             runId: run.id,
@@ -488,6 +507,8 @@ export class FarcastService implements FarcastServiceApi {
             agent: attempt.agent,
             repo: run.repo,
             baseBranch: run.baseBranch,
+            task: run.task,
+            baseline,
             useNetworkSecret,
             networkSecretEnvVar: useNetworkSecret ? "ARTIFACTS_TOKEN" : undefined,
           });
@@ -1367,10 +1388,13 @@ export class FarcastService implements FarcastServiceApi {
       : {};
 
     if (options.dryRun) {
+      const cleansWholeRun =
+        run.handoffMode === "artifacts" &&
+        run.attempts.every((a) => a.handoffCleanedAt || targets.some((t) => t.id === a.id));
       return {
         runId: run.id,
         dryRun: true,
-        cleanedAttempts: targets.map((attempt) => {
+        cleanedAttempts: targets.map((attempt, index) => {
           const wouldDelete: string[] = [];
           const handoffSkipped = keptBranch(attempt);
           if (run.handoffMode === "github") {
@@ -1386,6 +1410,9 @@ export class FarcastService implements FarcastServiceApi {
             wouldDelete.push(`pending Claude prompt file ${promptPath}`);
           }
           if (attempt.tmuxSession) wouldDelete.push(`tmux session ${attempt.tmuxSession}`);
+          if (cleansWholeRun && index === targets.length - 1) {
+            wouldDelete.push(`Artifacts baseline repo ${artifactsBaselineRepoName(run.id)} and its tokens (if present)`);
+          }
           const blocked = localWork.get(attempt.id);
           return {
             attemptId: attempt.id,
@@ -1510,6 +1537,22 @@ export class FarcastService implements FarcastServiceApi {
         ...(warning ? { warning } : {}),
         ...(handoffSkipped ? { handoffSkipped } : {}),
       });
+    }
+
+    const lastCleaned = cleanedAttempts[cleanedAttempts.length - 1];
+    if (handoff?.cleanupRun && lastCleaned && this.requireRunWithAttempts(run.id).attempts.every((a) => a.handoffCleanedAt)) {
+      try {
+        const res = await handoff.cleanupRun(run.id);
+        if (res.artifactsDeleted) {
+          this.db.addEvent(lastCleaned.attemptId, "cleaned", `Deleted the run's Artifacts baseline repo ${artifactsBaselineRepoName(run.id)}`);
+        }
+      } catch (err) {
+        const note = redactSecrets(
+          `Run baseline cleanup failed; re-run \`farcast clean\`: ${err instanceof Error ? err.message : String(err)}`
+        );
+        lastCleaned.warning = lastCleaned.warning ? `${lastCleaned.warning}; ${note}` : note;
+        this.db.addEvent(lastCleaned.attemptId, "error", note);
+      }
     }
 
     return {
@@ -1711,8 +1754,8 @@ export class FarcastService implements FarcastServiceApi {
     const cfAuthDetail = hasApiToken
       ? "configured (API token)"
       : cfCli
-        ? "cf CLI login (no API token stored)"
-        : "not configured (only needed for --handoff artifacts: run `cf auth login` or set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN)";
+        ? "cf CLI login (no API token stored; an Artifacts-only API token is recommended)"
+        : "not configured (only needed for --handoff artifacts: store CLOUDFLARE_ACCOUNT_ID and an Artifacts-only CLOUDFLARE_API_TOKEN, see setup.md, or run `cf auth login`)";
     checks.push({
       name: "keyring",
       ok: true,
@@ -2037,6 +2080,44 @@ export class FarcastService implements FarcastServiceApi {
     } catch {
       // Telemetry recording must never interrupt CLI or MCP operations.
     }
+  }
+
+  async getArtifactsBrowseAccess(): Promise<ArtifactsBrowseAccess | null> {
+    const client = await this.getArtifactsClient(false);
+    if (!client) return null;
+    const namespace = client.namespace;
+    const ttlSeconds = 900;
+    return {
+      namespace,
+      hasRepo: (repoName) => this.db.getArtifactsRepoRemote(repoName) !== null,
+      mintReadToken: async (repoName) => {
+        const remote = this.db.getArtifactsRepoRemote(repoName);
+        if (!remote) {
+          throw new FarcastError("NOT_FOUND", `No Farcast attempt owns Artifacts repo "${repoName}"`);
+        }
+        let remoteUrl: URL;
+        try {
+          remoteUrl = new URL(remote);
+        } catch {
+          throw new FarcastError("ARTIFACTS_ERROR", `Artifacts repo "${repoName}" has an unreadable remote`);
+        }
+        // A read token is a bearer credential: only ever send it over HTTPS to the repo's own git host.
+        if (remoteUrl.protocol !== "https:") {
+          throw new FarcastError("ARTIFACTS_ERROR", `Artifacts repo "${repoName}" has a non-HTTPS remote`);
+        }
+        const created = await client.createToken({ repo: repoName, scope: "read", ttl: ttlSeconds });
+        const expiresAt = Date.parse(created.expires_at);
+        return {
+          token: created.plaintext,
+          tokenId: created.id,
+          expiresAt: Number.isNaN(expiresAt) ? this.nowImpl().getTime() + ttlSeconds * 1000 : expiresAt,
+          contentBaseUrl: `${remoteUrl.origin}/content/${encodeURIComponent(namespace)}/${encodeURIComponent(repoName)}`,
+        };
+      },
+      revokeReadToken: async (tokenId) => {
+        await client.revokeToken(tokenId);
+      },
+    };
   }
 
   async getMonitorSnapshot(runId?: string): Promise<MonitorSnapshot> {

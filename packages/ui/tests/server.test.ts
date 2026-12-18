@@ -2,7 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { FarcastError, FarcastService, type StatusOptions } from "@farcast/core";
+import { createArtifactsClient } from "@cloudflare/artifacts";
+import { FarcastError, FarcastService, type ArtifactsBrowseAccess, type StatusOptions } from "@farcast/core";
 import { startFarcastUiServer, type FarcastUiServerHandle } from "../src/server.ts";
 import type { MonitorSnapshot } from "../src/types.ts";
 
@@ -494,5 +495,197 @@ describe("host header allowlist", () => {
     expect(ok.status).toBe(200);
     expect(ok.headers.get("cache-control")).toBe("no-store");
     expect(await ok.text()).not.toContain("attacker.example");
+  });
+
+  test("proxies attempt-repo reads to their /content routes with minted read tokens", async () => {
+    const service = createTestService();
+    const contentBase = "https://acct-1.artifacts.cloudflare.net/content/farcast/run-att-1";
+    const sha = "a".repeat(40);
+    let minted = 0;
+    const revoked: string[] = [];
+    const rejected = new Set<string>();
+    const upstream: Array<{ url: string; method: string; authorization: string | null }> = [];
+    const access: ArtifactsBrowseAccess = {
+      namespace: "farcast",
+      hasRepo: (name) => name === "run-att-1",
+      mintReadToken: async (repo) => {
+        minted += 1;
+        expect(repo).toBe("run-att-1");
+        return {
+          token: `art_v2_x_read${minted}0123456789?expires=1797000000`,
+          tokenId: `tok_${minted}`,
+          expiresAt: Date.now() + 900_000,
+          contentBaseUrl: contentBase,
+        };
+      },
+      revokeReadToken: async (tokenId) => {
+        revoked.push(tokenId);
+      },
+    };
+    const artifactsFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const authorization = new Headers(init?.headers).get("authorization");
+      upstream.push({ url: String(input), method: init?.method ?? "GET", authorization });
+      if (rejected.has(authorization?.slice("Bearer ".length) ?? "")) {
+        return Response.json({ success: false, errors: [{ code: 10001, message: "expired" }], messages: [], result: null }, { status: 401 });
+      }
+      return Response.json({ success: true, errors: [], messages: [], result: [{ hash: sha, message: "init" }] });
+    }) as typeof fetch;
+    const handle = startFarcastUiServer({
+      service,
+      port: 0,
+      html: "<html>ok</html>",
+      accessToken: "secret-token",
+      artifacts: access,
+      artifactsFetch,
+    });
+    handles.push(handle);
+    const auth = { authorization: "Bearer secret-token" };
+    const get = (subpath: string, init: RequestInit = {}) =>
+      fetch(`${handle.url}/api/artifacts${subpath}`, { ...init, headers: { ...auth, ...(init.headers ?? {}) } });
+
+    const config = await fetch(`${handle.url}/api/artifacts-config`, { headers: auth });
+    expect(await config.json()).toEqual({ available: true, namespace: "farcast", basePath: "/api/artifacts" });
+
+    expect((await fetch(`${handle.url}/api/artifacts/namespaces/farcast/repos/run-att-1/log`)).status).toBe(401);
+
+    const log = await get("/namespaces/farcast/repos/run-att-1/log?ref=HEAD&limit=2");
+    expect(log.status).toBe(200);
+    expect(JSON.stringify(await log.json())).toContain("init");
+    expect((await get(`/namespaces/farcast/repos/run-att-1/commit/${sha}`)).status).toBe(200);
+    expect(minted).toBe(1);
+    expect(upstream.map((u) => u.url)).toEqual([`${contentBase}/log?ref=HEAD&limit=2`, `${contentBase}/commit/${sha}`]);
+    expect(upstream.every((u) => u.method === "GET" && u.authorization === `Bearer art_v2_x_read10123456789?expires=1797000000`)).toBe(true);
+
+    for (const [subpath, method] of [
+      ["/namespaces/farcast/repos/someone-else/log", "GET"],
+      ["/namespaces/other/repos/run-att-1/log", "GET"],
+      ["/namespaces/farcast/repos", "GET"],
+      ["/namespaces/farcast/repos/run-att-1", "GET"],
+      ["/namespaces/farcast/repos/run-att-1", "DELETE"],
+      ["/namespaces/farcast/repos/run-att-1/tokens", "GET"],
+    ] as const) {
+      const res = await get(subpath, { method });
+      expect([403, 405]).toContain(res.status);
+    }
+    expect(upstream).toHaveLength(2);
+    expect(minted).toBe(1);
+
+    rejected.add("art_v2_x_read10123456789?expires=1797000000");
+    const retried = await get("/namespaces/farcast/repos/run-att-1/log?ref=HEAD");
+    expect(retried.status).toBe(200);
+    expect(minted).toBe(2);
+    expect(upstream.slice(2).map((u) => u.authorization)).toEqual([
+      "Bearer art_v2_x_read10123456789?expires=1797000000",
+      "Bearer art_v2_x_read20123456789?expires=1797000000",
+    ]);
+    expect(upstream.every((u) => u.url.startsWith(`${contentBase}/`))).toBe(true);
+
+    handle.stop();
+    await Bun.sleep(0);
+    expect(revoked).toEqual(["tok_2"]);
+  });
+
+  test("serves the repository browser's refs, tree, file and path reads from /content routes", async () => {
+    const service = createTestService();
+    const contentBase = "https://acct-1.artifacts.cloudflare.net/content/farcast/run-att-1";
+    const sha = "a".repeat(40);
+    const tree = "b".repeat(40);
+    const blob = "c".repeat(40);
+    const person = { name: "agent", email: "agent@example.com" };
+    const commit = { hash: sha, treeHash: tree, message: "init", author: person, committer: person, parents: [], authoredAt: 1797000000, committedAt: 1797000000 };
+    const entry = { name: "README.md", mode: "100644", hash: blob, type: "blob" };
+    const upstream: string[] = [];
+    const ok = (result: unknown) => Response.json({ success: true, errors: [], messages: [], result });
+    const artifactsFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      upstream.push(`${init?.method ?? "GET"} ${url.origin}${url.pathname}`);
+      const route = url.pathname.slice(new URL(contentBase).pathname.length);
+      if (route === "/refs") {
+        return ok({
+          head: { target: "refs/heads/main", hash: sha },
+          refs: [{ name: "refs/heads/main", short_name: "main", kind: "branch", hash: sha }],
+        });
+      }
+      if (route === "/log") return ok([commit]);
+      if (route === `/commit/${sha}`) return ok(commit);
+      if (route === `/tree/${tree}`) return ok([entry]);
+      if (route === "/tree" && url.searchParams.get("recursive") === "true") {
+        return ok({ tree_hash: tree, path: "", truncated: false, entries: [{ ...entry, path: "README.md", size: 5 }] });
+      }
+      if (route === "/file" && url.searchParams.get("path") === "README.md") {
+        return new Response("# hi\n", { headers: { "content-type": "application/octet-stream" } });
+      }
+      return Response.json({ success: false, errors: [{ code: 10000, message: "not found" }], messages: [], result: null }, { status: 404 });
+    }) as typeof fetch;
+    const handle = startFarcastUiServer({
+      service,
+      port: 0,
+      html: "<html>ok</html>",
+      accessToken: "secret-token",
+      artifacts: {
+        namespace: "farcast",
+        hasRepo: (name) => name === "run-att-1",
+        mintReadToken: async () => ({
+          token: "art_v2_x_read0123456789?expires=1797000000",
+          tokenId: "tok_1",
+          expiresAt: Date.now() + 900_000,
+          contentBaseUrl: contentBase,
+        }),
+        revokeReadToken: async () => {},
+      },
+      artifactsFetch,
+    });
+    handles.push(handle);
+    const repo = createArtifactsClient({
+      baseUrl: `${handle.url}/api/artifacts`,
+      headers: { authorization: "Bearer secret-token" },
+      fetch,
+    }).repo("farcast", "run-att-1");
+
+    expect((await repo.refs()).defaultBranch).toBe("main");
+    expect((await repo.tree({ ref: "refs/heads/main", path: "" })).map((e) => e.name)).toEqual(["README.md"]);
+    expect((await repo.file({ ref: "refs/heads/main", path: "README.md" })).file.contents).toBe("# hi\n");
+    expect(await repo.filePaths({ ref: "refs/heads/main" })).toEqual(["README.md"]);
+
+    expect(upstream.length).toBeGreaterThan(0);
+    expect(upstream.every((u) => u.startsWith(`GET ${contentBase}/`))).toBe(true);
+    const routes = new Set(upstream.map((u) => u.slice(`GET ${contentBase}/`.length).split("/")[0]));
+    expect([...routes].every((route) => ["refs", "log", "commit", "tree", "file"].includes(route ?? ""))).toBe(true);
+    expect(routes.has("refs") && routes.has("tree") && routes.has("file")).toBe(true);
+  });
+
+  test("never shows a read token in Artifacts proxy errors", async () => {
+    const service = createTestService();
+    const leaked = "art_v2_x_leaked0123456789abcdef?expires=1797000000";
+    const handle = startFarcastUiServer({
+      service,
+      port: 0,
+      html: "<html>ok</html>",
+      accessToken: null,
+      artifacts: {
+        namespace: "farcast",
+        hasRepo: () => true,
+        mintReadToken: async () => {
+          throw new Error(`cf failed with Authorization: Bearer ${leaked}`);
+        },
+        revokeReadToken: async () => {},
+      },
+      artifactsFetch: (async () => {
+        throw new Error("unexpected fetch");
+      }) as unknown as typeof fetch,
+    });
+    handles.push(handle);
+    const res = await fetch(`${handle.url}/api/artifacts/namespaces/farcast/repos/run-att-1/log`);
+    expect(res.status).toBe(502);
+    expect(await res.text()).not.toContain("leaked0123456789");
+  });
+
+  test("reports Artifacts browsing as unavailable without Artifacts access", async () => {
+    const service = createTestService();
+    const handle = startFarcastUiServer({ service, port: 0, html: "<html>ok</html>", accessToken: null, artifacts: null });
+    handles.push(handle);
+    const config = await (await fetch(`${handle.url}/api/artifacts-config`)).json();
+    expect(config.available).toBe(false);
+    expect((await fetch(`${handle.url}/api/artifacts/namespaces/farcast/repos/x/log`)).status).toBe(503);
   });
 });

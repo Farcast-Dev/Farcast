@@ -87,6 +87,27 @@ describe("CfCliArtifactsClient", () => {
     expect(runner.calls.every((c) => c.options?.env?.CLOUDFLARE_ACCOUNT_ID === "acct")).toBe(true);
   });
 
+  test("forks with the source repo positional and the new repo's fields in --body, retrying 409", async () => {
+    let forkTries = 0;
+    const runner = new FakeRunner((cmd) => {
+      forkTries++;
+      return forkTries < 2
+        ? { exitCode: 1, stderr: CONFLICT_STDERR }
+        : ok({ name: "run-r1-codex", remote: "https://x.artifacts.cloudflare.net/git/ns1/run-r1-codex.git", objects: 12 });
+    });
+    const client = new CfCliArtifactsClient({ runner, namespace: "ns1", sleep: async () => {} });
+    const req = { name: "run-r1-codex", description: "farcast run r1 · codex", read_only: false, default_branch_only: true };
+
+    const forked = await client.forkRepo("base-r1", req);
+
+    expect(forked.remote).toContain("run-r1-codex.git");
+    expect(forkTries).toBe(2);
+    expect(runner.calls[1]?.cmd).toEqual([
+      "cf", "artifacts", "namespaces", "repos", "fork", "base-r1",
+      "--namespace", "ns1", "--body", JSON.stringify(req),
+    ]);
+  });
+
   test("maps 404 to null/false and retries 409", async () => {
     let importTries = 0;
     const runner = new FakeRunner((cmd) => {

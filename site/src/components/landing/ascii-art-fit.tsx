@@ -60,7 +60,7 @@ export function AsciiArtFit({ piece, overlays = [], maxSize = 16, startAt, pause
           fontFamily: 'Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace',
           fontSize: `min(${maxSize}px, calc(100cqw / ${cols * GLYPH_WIDTH}))`,
           // The panel behind it is dark in both themes.
-          color: "#e6edf3",
+          color: "var(--terminal-foreground)",
         }}
       />
       {overlays.map((logo) => (

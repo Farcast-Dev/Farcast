@@ -112,6 +112,6 @@ export const farcastMore: Pick<
       { label: "License", href: `${REPO_URL}/blob/main/LICENSE` },
       { label: "Terms", href: "/terms" },
     ],
-    legal: "Farcast is MIT licensed. Claude, Codex and Antigravity are trademarks of their owners.",
+    legal: "Farcast is licensed under the Apache License 2.0. All third-party trademarks belong to their respective owners.",
   },
 };

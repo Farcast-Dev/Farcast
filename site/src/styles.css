@@ -1,133 +1,171 @@
 @import "tailwindcss";
-@import "@fontsource-variable/inter";
-@import "@fontsource-variable/jetbrains-mono";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
 
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* Colors from the Farcast logo: blue #3572f6 for the one accent, slate #687e9c tinting the grays. */
-@theme {
-  --container-landing: clamp(80rem, 88vw + 4rem, 96rem);
-  --color-brand: #3572f6;
-  --color-brand-deep: #1f5ae0;
-  --color-brand-soft: #e8f0fe;
-  --color-on-brand: #ffffff;
+:root {
+  --background: oklch(1.0000 0 0);
+  --foreground: oklch(0.2095 0.0019 286.2304);
+  --card: oklch(0.9610 0.0029 264.5419);
+  --card-foreground: oklch(0.2095 0.0019 286.2304);
+  --popover: oklch(0.9610 0.0029 264.5419);
+  --popover-foreground: oklch(0.2095 0.0019 286.2304);
+  --primary: oklch(0.5334 0.2049 258.8101);
+  --primary-foreground: oklch(1.0000 0 0);
+  --secondary: oklch(0.9250 0.0042 271.3671);
+  --secondary-foreground: oklch(0.2095 0.0019 286.2304);
+  --muted: oklch(0.9250 0.0042 271.3671);
+  --muted-foreground: oklch(0.4996 0.0083 268.4779);
+  --accent: oklch(0.9250 0.0042 271.3671);
+  --accent-foreground: oklch(0.2095 0.0019 286.2304);
+  --destructive: oklch(0.6290 0.1902 23.0704);
+  --destructive-foreground: oklch(1.0000 0 0);
+  --border: oklch(0.9610 0.0029 264.5419);
+  --input: oklch(0.8946 0.0042 271.3653);
+  --ring: oklch(0.5334 0.2049 258.8101);
+  --chart-1: oklch(0.5334 0.2049 258.8101);
+  --chart-2: oklch(0.6221 0.1726 40.1122);
+  --chart-3: oklch(0.6212 0.1283 163.1147);
+  --chart-4: oklch(0.6402 0.1361 73.3684);
+  --chart-5: oklch(0.6224 0.1712 0.8378);
+  --sidebar: oklch(0.9610 0.0029 264.5419);
+  --sidebar-foreground: oklch(0.2095 0.0019 286.2304);
+  --sidebar-primary: oklch(0.5334 0.2049 258.8101);
+  --sidebar-primary-foreground: oklch(1.0000 0 0);
+  --sidebar-accent: oklch(0.9250 0.0042 271.3671);
+  --sidebar-accent-foreground: oklch(0.2095 0.0019 286.2304);
+  --sidebar-border: oklch(0.9610 0.0029 264.5419);
+  --sidebar-ring: oklch(0.5334 0.2049 258.8101);
+  --font-sans: "Geist Variable", Geist, ui-sans-serif, system-ui, sans-serif;
+  --font-serif: Noto Serif Georgian, ui-serif, serif;
+  --font-mono: "Geist Mono Variable", "Geist Mono", ui-monospace, monospace;
+  --radius: 1.25rem;
+  --shadow-2xs: 0 1px 0px 0px hsl(0 0% 0% / 0.00);
+  --shadow-xs: 0 1px 0px 0px hsl(0 0% 0% / 0.00);
+  --shadow-sm: 0 1px 0px 0px hsl(0 0% 0% / 0.00), 0 1px 2px -1px hsl(0 0% 0% / 0.00);
+  --shadow: 0 1px 0px 0px hsl(0 0% 0% / 0.00), 0 1px 2px -1px hsl(0 0% 0% / 0.00);
+  --shadow-md: 0 1px 0px 0px hsl(0 0% 0% / 0.00), 0 2px 4px -1px hsl(0 0% 0% / 0.00);
+  --shadow-lg: 0 1px 0px 0px hsl(0 0% 0% / 0.00), 0 4px 6px -1px hsl(0 0% 0% / 0.00);
+  --shadow-xl: 0 1px 0px 0px hsl(0 0% 0% / 0.00), 0 8px 10px -1px hsl(0 0% 0% / 0.00);
+  --shadow-2xl: 0 1px 0px 0px hsl(0 0% 0% / 0.00);
+  --tracking-normal: 0em;
+  --spacing: 0.25rem;
 
-  --color-white: #ffffff;
-  --color-neutral-50: #f8fafc;
-  --color-neutral-100: #f1f5f9;
-  --color-neutral-200: #e2e8f0;
-  --color-neutral-300: #cbd5e1;
-  --color-neutral-400: #94a3b8;
-  --color-neutral-500: #687e9c;
-  --color-neutral-600: #475569;
-  --color-neutral-700: #334155;
-  --color-neutral-800: #1e293b;
-  --color-neutral-900: #0f172a;
-  --color-neutral-950: #0b1120;
-
-  --color-diff-add: #e7f6ec;
-  --color-diff-add-ink: #1a7f37;
-  --color-diff-remove: #ffebe9;
-  --color-diff-remove-ink: #cf222e;
-
-  --text-display: 14rem;
-  --text-display--line-height: 1;
+  /* Site tokens. The animated terminals sit on the dark theme's background in both themes. */
+  --terminal: oklch(0.2095 0.0019 286.2304);
+  --terminal-foreground: oklch(0.9250 0.0042 271.3671);
 }
 
-/*
- * coss/ui tokens, written in terms of the ramp above so they follow it into the dark theme. The page's one
- * accent, the brand blue, is coss's primary.
- */
+.dark {
+  color-scheme: dark;
+  --background: oklch(0.2095 0.0019 286.2304);
+  --foreground: oklch(1.0000 0 0);
+  --card: oklch(0.2807 0.0039 264.5029);
+  --card-foreground: oklch(1.0000 0 0);
+  --popover: oklch(0.2807 0.0039 264.5029);
+  --popover-foreground: oklch(1.0000 0 0);
+  --primary: oklch(0.6586 0.1697 256.7129);
+  --primary-foreground: oklch(0 0 0);
+  --secondary: oklch(0.3254 0.0017 286.3025);
+  --secondary-foreground: oklch(1.0000 0 0);
+  --muted: oklch(0.3254 0.0017 286.3025);
+  --muted-foreground: oklch(0.6894 0.0076 268.5199);
+  --accent: oklch(0.3254 0.0017 286.3025);
+  --accent-foreground: oklch(1.0000 0 0);
+  --destructive: oklch(0.6897 0.1998 23.9818);
+  --destructive-foreground: oklch(1.0000 0 0);
+  --border: oklch(0.2807 0.0039 264.5029);
+  --input: oklch(0.3826 0.0036 264.5200);
+  --ring: oklch(0.6586 0.1697 256.7129);
+  --chart-1: oklch(0.6586 0.1697 256.7129);
+  --chart-2: oklch(0.6221 0.1726 40.1122);
+  --chart-3: oklch(0.6212 0.1283 163.1147);
+  --chart-4: oklch(0.6699 0.1425 73.2269);
+  --chart-5: oklch(0.6224 0.1712 0.8378);
+  --sidebar: oklch(0.2807 0.0039 264.5029);
+  --sidebar-foreground: oklch(1.0000 0 0);
+  --sidebar-primary: oklch(0.6586 0.1697 256.7129);
+  --sidebar-primary-foreground: oklch(0 0 0);
+  --sidebar-accent: oklch(0.3254 0.0017 286.3025);
+  --sidebar-accent-foreground: oklch(1.0000 0 0);
+  --sidebar-border: oklch(0.2807 0.0039 264.5029);
+  --sidebar-ring: oklch(0.6586 0.1697 256.7129);
+}
+
 @theme inline {
-  --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
-  --font-heading: var(--font-sans);
-  --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
-  --color-background: var(--color-white);
-  --color-foreground: var(--color-neutral-950);
-  --color-card: var(--color-white);
-  --color-card-foreground: var(--color-neutral-950);
-  --color-popover: var(--color-white);
-  --color-popover-foreground: var(--color-neutral-950);
-  --color-primary: #1f5ae0;
-  --color-primary-foreground: var(--color-on-brand);
-  --color-secondary: var(--color-neutral-100);
-  --color-secondary-foreground: var(--color-neutral-950);
-  --color-muted: var(--color-neutral-100);
-  --color-muted-foreground: var(--color-neutral-500);
-  --color-accent: var(--color-neutral-100);
-  --color-accent-foreground: var(--color-neutral-950);
-  --color-destructive: var(--color-diff-remove-ink);
-  --color-destructive-foreground: var(--color-diff-remove-ink);
-  --color-border: var(--color-neutral-200);
-  --color-input: var(--color-neutral-300);
-  --color-ring: var(--color-brand);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-terminal: var(--terminal);
+  --color-terminal-foreground: var(--terminal-foreground);
+
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+  --font-serif: var(--font-serif);
+
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
   --radius-2xl: calc(var(--radius) + 8px);
+
+  --shadow-2xs: var(--shadow-2xs);
+  --shadow-xs: var(--shadow-xs);
+  --shadow-sm: var(--shadow-sm);
+  --shadow: var(--shadow);
+  --shadow-md: var(--shadow-md);
+  --shadow-lg: var(--shadow-lg);
+  --shadow-xl: var(--shadow-xl);
+  --shadow-2xl: var(--shadow-2xl);
 }
 
-:root {
-  --radius: 0.5rem;
+@theme {
+  --container-landing: clamp(80rem, 88vw + 4rem, 96rem);
+  --text-display: 14rem;
+  --text-display--line-height: 1;
 }
 
-/*
- * Dark theme. The components are written for a light page (bg-white, text-neutral-950), so dark flips the
- * gray ramp: "white" becomes the page's navy and neutral-950 the lightest text. The footer is already dark
- * in the light theme and keeps the light theme's values.
- */
-.dark {
-  color-scheme: dark;
-  --color-brand: #4a83f7;
-  --color-brand-deep: #7aa5fa;
-  --color-brand-soft: #16264a;
-
-  --color-white: #0b1120;
-  --color-neutral-50: #0f172a;
-  --color-neutral-100: #162036;
-  --color-neutral-200: #1f2a40;
-  --color-neutral-300: #2f3b54;
-  --color-neutral-400: #5a6780;
-  --color-neutral-500: #8494ad;
-  --color-neutral-600: #a3b0c4;
-  --color-neutral-700: #c3ccda;
-  --color-neutral-800: #dbe1ea;
-  --color-neutral-900: #eef1f6;
-  --color-neutral-950: #f8fafc;
-
-  --color-diff-add: #10291b;
-  --color-diff-add-ink: #4ade80;
-  --color-diff-remove: #2d1518;
-  --color-diff-remove-ink: #f87171;
-}
-
-.dark footer {
-  --color-brand: #3572f6;
-  --color-white: #ffffff;
-  --color-neutral-800: #1e293b;
-  --color-neutral-950: #060a14;
-}
-
-@utility font-inter {
-  font-family: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
-}
-
-@utility font-code {
-  font-family: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-
-/* coss/ui components draw plain `border`; Tailwind's default would be currentColor. */
 @layer base {
-  *,
-  ::before,
-  ::after {
-    border-color: var(--color-border);
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
   }
 }
 
 html {
-  background: var(--color-white);
+  background: var(--background);
   scroll-behavior: smooth;
 }
 
@@ -143,13 +181,13 @@ body {
 
 /* The terms page renders docs/terms-of-service.md; these style its Markdown HTML. */
 .terms-prose {
-  @apply text-[15px] leading-7 text-neutral-600;
+  @apply text-[15px] leading-7 text-muted-foreground;
 
   & h2 {
-    @apply mt-14 mb-5 scroll-mt-24 border-b border-neutral-200 pb-3 text-2xl font-semibold tracking-tight text-neutral-950 sm:text-3xl;
+    @apply mt-14 mb-5 scroll-mt-24 border-b border-input pb-3 text-2xl font-semibold tracking-tight text-foreground sm:text-3xl;
   }
   & h3 {
-    @apply mt-8 mb-3 scroll-mt-24 text-lg font-semibold text-neutral-900;
+    @apply mt-8 mb-3 scroll-mt-24 text-lg font-semibold text-foreground;
   }
   & > :first-child {
     @apply mt-0;
@@ -167,19 +205,19 @@ body {
     @apply list-decimal pl-5;
   }
   & li {
-    @apply my-1.5 pl-1 marker:text-neutral-400;
+    @apply my-1.5 pl-1 marker:text-muted-foreground;
   }
   & strong {
-    @apply font-semibold text-neutral-900;
+    @apply font-semibold text-foreground;
   }
   & a {
-    @apply text-brand underline decoration-brand/30 underline-offset-4 hover:decoration-brand;
+    @apply text-primary underline decoration-primary/30 underline-offset-4 hover:decoration-primary;
   }
   & code {
-    @apply rounded bg-neutral-100 px-1.5 py-0.5 font-code text-[0.85em] text-neutral-800;
+    @apply rounded-[0.375rem] bg-muted px-1.5 py-0.5 font-mono text-[0.85em] text-foreground;
   }
   & blockquote {
-    @apply rounded-lg border border-neutral-200 bg-neutral-50 px-4 py-3 text-sm;
+    @apply rounded-lg bg-card px-5 py-4 text-sm;
   }
   & blockquote p {
     @apply my-0;
@@ -188,10 +226,10 @@ body {
     @apply my-6 block w-full overflow-x-auto text-sm;
   }
   & th {
-    @apply border-b border-neutral-200 px-3 py-2 text-left font-medium text-neutral-900;
+    @apply border-b border-input px-3 py-2 text-left font-medium text-foreground;
   }
   & td {
-    @apply border-b border-neutral-100 px-3 py-2 align-top;
+    @apply border-b border-border px-3 py-2 align-top;
   }
 }
 
@@ -210,9 +248,15 @@ body {
   from { opacity: 0; transform: translateY(8px); }
 }
 
+/* Dark: the dish is lit in tints of the primary, with the photo's detail multiplied back in. */
 .dark .hero-dish {
   mask-image: url("/dish-silhouette.webp");
-  background: linear-gradient(160deg, #dceaff 12%, #80afff 52%, #3055a2 88%);
+  background: linear-gradient(
+    160deg,
+    color-mix(in oklab, var(--primary) 25%, var(--foreground)) 12%,
+    var(--primary) 52%,
+    color-mix(in oklab, var(--primary) 55%, var(--background)) 88%
+  );
 }
 
 .dark .hero-dish::before {
@@ -236,7 +280,7 @@ body {
 }
 
 .hero-copy .fold-text-word:last-child .fold-text-segment:last-child {
-  color: var(--color-brand);
+  color: var(--primary);
 }
 
 @media (prefers-reduced-motion: reduce) {

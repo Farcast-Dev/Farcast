@@ -5,7 +5,8 @@ interface IconProps extends React.SVGProps<SVGSVGElement> {
   className?: string;
 }
 
-export function FarcastMark({ className, ...props }: IconProps): React.ReactElement {
+// `mono` draws the mark in currentColor, for placing it on a filled tile.
+export function FarcastMark({ className, mono = false, ...props }: IconProps & { mono?: boolean }): React.ReactElement {
   return (
     <svg
       viewBox="0 0 64 64"
@@ -13,8 +14,14 @@ export function FarcastMark({ className, ...props }: IconProps): React.ReactElem
       className={cn("size-6 shrink-0", className)}
       {...props}
     >
-      <path d="M6 12H15.5L29.5 32L15.5 52H6L20 32Z" fill="#687E9C" />
-      <path d="M23 12H58L52.4 20H28.6ZM34.2 28H54.6L49 36H34.2L37 32ZM28.6 44H49.6L44 52H23Z" fill="#3572F6" />
+      <path
+        d="M6 12H15.5L29.5 32L15.5 52H6L20 32Z"
+        className={mono ? "fill-current opacity-60" : "fill-muted-foreground"}
+      />
+      <path
+        d="M23 12H58L52.4 20H28.6ZM34.2 28H54.6L49 36H34.2L37 32ZM28.6 44H49.6L44 52H23Z"
+        className={mono ? "fill-current" : "fill-primary"}
+      />
     </svg>
   );
 }

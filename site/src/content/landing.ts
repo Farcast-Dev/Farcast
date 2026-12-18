@@ -23,7 +23,7 @@ export const farcastContent: LandingContent = {
       "Farcast is free. Run Claude Code, Codex and Antigravity side by side using the cloud access included in your plans. Compare the diffs and ship your pick.",
     install: "curl -fsSL https://github.com/Farcast-Dev/Farcast/releases/latest/download/install.sh | sh",
     secondary: { label: "How it works", href: "#features" },
-    note: "Free · MIT licensed · macOS and Linux",
+    note: "Free · Apache 2.0 · macOS and Linux",
   },
   logos: {
     title: "Works with the agents and tools you already use",

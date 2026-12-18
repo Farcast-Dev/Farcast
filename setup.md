@@ -365,31 +365,28 @@ Add to your Antigravity MCP server configuration:
 
 ### Cloudflare Artifacts
 
-Choose `--handoff artifacts` for a temporary repository per attempt. Allow `*.artifacts.cloudflare.net` in the cloud sandbox. For Claude, configure this domain in the routine’s cloud environment.
+Choose `--handoff artifacts` for a temporary repository per attempt. Farcast copies the base branch into Artifacts once per run, as a read-only baseline repo `base-<run>`, then forks it into one `run-<run>-<agent>` repo per agent, so `--agent all` imports the repo once, not three times. Allow `*.artifacts.cloudflare.net` in the cloud sandbox. For Claude, configure this domain in the routine’s cloud environment.
 
 | | `--handoff github` (default) | `--handoff artifacts` |
 | --- | --- | --- |
-| Setup | Your agents' GitHub connections, plus local Git access for private repos | Cloudflare account + `cf auth login` or API token |
+| Setup | Your agents' GitHub connections, plus local Git access for private repos | Cloudflare account + an Artifacts-only API token (or `cf auth login`) |
 | Where the agent pushes | `farcast/<attempt-id>` (Claude: `claude/farcast-<attempt-id>`) on your GitHub repo | `result` on a throwaway Artifacts repo |
 | What the agent can write to | Whatever its vendor's GitHub connection allows on your repo | Farcast’s expiring token covers only its own Artifacts repo. Any GitHub access you gave the vendor is unchanged |
 | Repo size | GitHub’s limits | Artifacts’ [repo and push limits](https://developers.cloudflare.com/artifacts/platform/limits/) |
 
-For private repos, Farcast fetches the base branch from GitHub with your Git credentials and pushes it to Artifacts. Push local commits first. Public repos can be imported directly.
+For private repos, Farcast fetches the base branch from GitHub with your Git credentials and pushes it to the baseline once per run (this baseline stays writable, since Artifacts cannot make a repo read-only after a push, but no token for it is kept). Push local commits first. Public repos are imported directly. `farcast clean` deletes the baseline once every attempt of the run is cleaned, and `farcast gc` removes stale ones.
 
-#### Easiest: use your `cf` CLI login (no API token)
+#### Recommended: a dedicated Artifacts-only API token
 
-If the [Cloudflare CLI](https://developers.cloudflare.com/artifacts/api/cli-commands/) (`cf`) is installed and signed in, Farcast uses it automatically whenever no `CLOUDFLARE_API_TOKEN` is stored:
+Give Farcast its own Cloudflare API token that can do nothing except manage Artifacts repos. Unlike a `cf auth login` session, which can act on your whole account, a leaked or misused token stays limited to Artifacts in one account. You can revoke it without signing out anywhere, and it works on headless machines and in CI.
 
-```bash
-cf auth login
-farcast doctor   # cloudflare=cf CLI login
-```
+1. In the Cloudflare dashboard, create the token under **Manage Account › Account API Tokens**. That makes an account-owned token, which keeps working if your user leaves the account. **My Profile › API Tokens** works too. Choose **Create Custom Token**.
+2. **Permissions:** add exactly one: **Account › Artifacts › Edit**. Edit covers the reads Farcast makes; if your dashboard lists Artifacts Read separately, add it as well. Add nothing else.
+3. **Account Resources:** include only the account that holds your `farcast` namespace.
+4. Optional but recommended: set a **TTL** (for example 90 days) and, on a fixed network, **Client IP Address Filtering**.
+5. Store the token and your account ID in the keyring (below), then run `farcast doctor`. It confirms the token is active and warns when it expires within 14 days.
 
-Optional overrides: `FARCAST_CF_PROFILE` (a named `cf auth` profile), `FARCAST_CF_CLI_BIN` (path to `cf`), `FARCAST_CF_CLI=0` (turn the fallback off). A stored API token always takes precedence.
-
-#### API token alternative
-
-Create a Cloudflare API token with Artifacts Read and Edit permissions and obtain your Cloudflare account ID.
+Farcast never gives this token to cloud agents or the monitor's browser page. From it, Farcast mints short-lived tokens scoped to one repo: write tokens for agents, and read tokens for `pull` and the monitor.
 
 Farcast automatically reads secrets from your system keyring under service name `farcast` (accounts `cloudflare_api_token` and `cloudflare_account_id`), with environment variables taking precedence if set:
 
@@ -408,3 +405,15 @@ Farcast automatically reads secrets from your system keyring under service name 
   export CLOUDFLARE_ACCOUNT_ID="<YOUR_ACCOUNT_ID>"   # or CF_ACCOUNT_ID
   export CLOUDFLARE_API_TOKEN="<YOUR_API_TOKEN>"     # or CF_API_TOKEN
   ```
+
+#### Alternative: your `cf` CLI login (no API token)
+
+If the [Cloudflare CLI](https://developers.cloudflare.com/artifacts/api/cli-commands/) (`cf`) is installed and signed in, Farcast uses it automatically whenever no `CLOUDFLARE_API_TOKEN` is stored. It is quick to set up, but the session can act on your whole account, so prefer the dedicated token above for regular use:
+
+```bash
+cf auth login
+farcast doctor   # cloudflare=cf CLI login
+```
+
+Optional overrides: `FARCAST_CF_PROFILE` (a named `cf auth` profile), `FARCAST_CF_CLI_BIN` (path to `cf`), `FARCAST_CF_CLI=0` (turn the fallback off). A stored API token always takes precedence.
+

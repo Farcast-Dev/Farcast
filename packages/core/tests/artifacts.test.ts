@@ -19,6 +19,52 @@ function jsonResponse(body: unknown, status = 200, headers: Record<string, strin
   });
 }
 
+describe("CloudflareArtifactsClient token verification", () => {
+  const listOk = jsonResponse({ result: [], success: true, errors: [], messages: [], result_info: { total_count: 0 } });
+
+  function clientWith(handler: (url: string) => Response) {
+    const urls: string[] = [];
+    const fetchImpl: FetchLike = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      urls.push(url);
+      return url.includes("/artifacts/") ? listOk.clone() : handler(url);
+    };
+    const client = new CloudflareArtifactsClient({ accountId: "acct", apiToken: "cf-secret-token-123456", fetch: fetchImpl });
+    return { client, urls };
+  }
+
+  test("reports an active account-owned token and its expiry", async () => {
+    const { client, urls } = clientWith((url) =>
+      url.endsWith("/accounts/acct/tokens/verify")
+        ? jsonResponse({ success: true, result: { id: "t1", status: "active", expires_on: "2999-01-01T00:00:00Z" } })
+        : jsonResponse({ success: false }, 404),
+    );
+    const reach = await client.checkReachability();
+    expect(reach.ok).toBe(true);
+    expect(reach.detail).toContain("token active, expires 2999-01-01T00:00:00Z");
+    expect(urls.some((u) => u.endsWith("/user/tokens/verify"))).toBe(false);
+  });
+
+  test("falls back to the user-token endpoint and fails a disabled token", async () => {
+    const { client } = clientWith((url) =>
+      url.endsWith("/user/tokens/verify")
+        ? jsonResponse({ success: true, result: { id: "t1", status: "disabled" } })
+        : jsonResponse({ success: false }, 401),
+    );
+    const reach = await client.checkReachability();
+    expect(reach.ok).toBe(false);
+    expect(reach.detail).toContain("API token status is disabled");
+    expect(reach.detail).not.toContain("cf-secret-token-123456");
+  });
+
+  test("keeps the check passing when the token cannot be verified", async () => {
+    const { client } = clientWith(() => jsonResponse({ success: false }, 403));
+    const reach = await client.checkReachability();
+    expect(reach.ok).toBe(true);
+    expect(reach.detail).toContain("token status unknown");
+  });
+});
+
 describe("CloudflareArtifactsClient", () => {
   test("constructs exact Cloudflare v4 URLs, retries 409 on import, mints/revokes tokens, checks log, and deletes repo", async () => {
     const recorded: Array<{ method: string; url: string; auth: string | null; body: unknown }> = [];
@@ -202,14 +248,19 @@ describe("ArtifactsHandoffProvider", () => {
     const createdTokenBodies: Array<{ repo: string; scope: string; ttl: number }> = [];
     const revokedTokens: string[] = [];
     const deletedRepos: string[] = [];
+    const imports: Array<{ url: string; body: unknown }> = [];
+    const forks: Array<{ url: string; body: Record<string, unknown> }> = [];
 
     const mockFetch: FetchLike = async (input, init) => {
       const url = String(input);
       const method = init?.method ?? "GET";
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
 
-      if (method === "POST" && url.includes("/import")) {
-        const repoName = url.split("/repos/")[1]!.split("/import")[0]!;
+      if (method === "POST" && (url.includes("/import") || url.endsWith("/fork"))) {
+        const isFork = url.endsWith("/fork");
+        if (isFork) forks.push({ url, body: body as Record<string, unknown> });
+        else imports.push({ url, body });
+        const repoName = isFork ? (body as { name: string }).name : url.split("/repos/")[1]!.split("/import")[0]!;
         return jsonResponse({
           result: {
             id: `id_${repoName}`,
@@ -306,15 +357,42 @@ describe("ArtifactsHandoffProvider", () => {
     });
     const provider = new ArtifactsHandoffProvider({ client, config });
 
+    const baseline = await provider.prepareRun({ runId: "run_1", repo: "acme/app", baseBranch: "main", task: "Add tests" });
+    expect(baseline).toEqual({ repoName: "base-run-1", baseSha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" });
+    expect(imports).toEqual([
+      {
+        url: "https://api.cloudflare.com/client/v4/accounts/acct_1/artifacts/namespaces/default/repos/base-run-1/import",
+        body: { url: "https://github.com/acme/app.git", branch: "main", read_only: true },
+      },
+    ]);
+    // The import's own write token is revoked; the baseline never gets one of Farcast's.
+    expect(revokedTokens.sort()).toEqual(["tok_1", "tok_3"]);
+    expect(createdTokenBodies).toHaveLength(0);
+    revokedTokens.length = 0;
+
     const claudeCreds = await provider.prepare({
       attemptId: "att_claude",
       runId: "run_1",
       agent: "claude",
       repo: "acme/app",
       baseBranch: "main",
+      task: "Add tests",
+      baseline,
     });
     expect(claudeCreds.repoName).toBe("run-att-claude");
-    // Tokens active right after import (the import's own token) are revoked before
+    expect(forks).toEqual([
+      {
+        url: "https://api.cloudflare.com/client/v4/accounts/acct_1/artifacts/namespaces/default/repos/base-run-1/fork",
+        body: {
+          name: "run-att-claude",
+          description: "farcast run run_1 · claude · acme/app@main · Add tests",
+          read_only: false,
+          default_branch_only: true,
+        },
+      },
+    ]);
+    expect(claudeCreds.remoteUrl).toBe("https://acct_1.artifacts.cloudflare.net/git/default/run-att-claude.git");
+    // Tokens active right after the fork (the fork's own token) are revoked before
     // the attempt's write token is minted.
     expect(revokedTokens.sort()).toEqual(["tok_1", "tok_3"]);
     expect(createdTokenBodies).toHaveLength(1);
@@ -331,8 +409,11 @@ describe("ArtifactsHandoffProvider", () => {
       agent: "agy",
       repo: "acme/app",
       baseBranch: "main",
+      baseline,
       useNetworkSecret: true,
     });
+    expect(imports).toHaveLength(1);
+    expect(forks.map((f) => f.body.name)).toEqual(["run-att-claude", "run-att-agy"]);
     expect(createdTokenBodies[1]).toEqual({
       repo: "run-att-agy",
       scope: "write",

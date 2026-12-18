@@ -83,6 +83,17 @@ export interface ArtifactsImportRepoRequest {
   read_only?: boolean;
 }
 
+export interface ArtifactsForkRepoRequest {
+  name: string;
+  description?: string;
+  read_only?: boolean;
+  default_branch_only?: boolean;
+}
+
+export interface ArtifactsForkRepoResult extends ArtifactsCreateRepoResult {
+  objects?: number;
+}
+
 export interface ArtifactsListReposQuery {
   limit?: number;
   cursor?: string;
@@ -195,6 +206,7 @@ export interface ArtifactsApi {
   readonly namespace: string;
   createRepo(req: ArtifactsCreateRepoRequest): Promise<ArtifactsCreateRepoResult>;
   importRepo(name: string, req: ArtifactsImportRepoRequest): Promise<ArtifactsCreateRepoResult>;
+  forkRepo(source: string, req: ArtifactsForkRepoRequest): Promise<ArtifactsForkRepoResult>;
   getRepo(name: string): Promise<ArtifactsRepoInfo | null>;
   listRepos(query?: ArtifactsListReposQuery): Promise<ArtifactsListReposResult>;
   deleteRepo(name: string): Promise<{ deleted: boolean; id?: string }>;
@@ -372,6 +384,18 @@ export class CloudflareArtifactsClient implements ArtifactsApi {
     return data.result;
   }
 
+  async forkRepo(source: string, req: ArtifactsForkRepoRequest): Promise<ArtifactsForkRepoResult> {
+    const { data } = await this.requestJson<ArtifactsForkRepoResult>(
+      "POST",
+      `/repos/${encodeURIComponent(source)}/fork`,
+      { body: req, retryOnConflict: true }
+    );
+    if (!data?.result) {
+      throw new FarcastError("ARTIFACTS_ERROR", "Cloudflare Artifacts forkRepo returned empty result");
+    }
+    return data.result;
+  }
+
   async getRepo(name: string): Promise<ArtifactsRepoInfo | null> {
     const { status, data } = await this.requestJson<ArtifactsRepoInfo>(
       "GET",
@@ -465,12 +489,41 @@ export class CloudflareArtifactsClient implements ArtifactsApi {
     return status !== 404;
   }
 
+  /** Token status from Cloudflare's verify endpoints (account-owned tokens first, then user tokens); null when neither answers. */
+  async verifyApiToken(): Promise<{ status: string; expiresOn: string | null } | null> {
+    const urls = [
+      `${this.apiBaseUrl}/accounts/${encodeURIComponent(this.accountId)}/tokens/verify`,
+      `${this.apiBaseUrl}/user/tokens/verify`,
+    ];
+    for (const url of urls) {
+      try {
+        const res = await this.fetchImpl(url, { headers: { Authorization: `Bearer ${this.apiToken}` } });
+        if (!res.ok) continue;
+        const body = (await res.json()) as { success?: boolean; result?: { status?: unknown; expires_on?: unknown } };
+        const status = body.result?.status;
+        if (body.success && typeof status === "string") {
+          const expiresOn = body.result?.expires_on;
+          return { status, expiresOn: typeof expiresOn === "string" ? expiresOn : null };
+        }
+      } catch {
+        // Try the next endpoint; reachability below still decides the check.
+      }
+    }
+    return null;
+  }
+
   async checkReachability(): Promise<{ ok: boolean; detail: string }> {
     try {
       const res = await this.listRepos({ limit: 1 });
+      const reach = `Cloudflare Artifacts reachable with API token (namespace "${this.namespace}", sampled ${res.repos.length} repo(s))`;
+      const token = await this.verifyApiToken();
+      if (!token) return { ok: true, detail: `${reach}; token status unknown` };
+      if (token.status !== "active") return { ok: false, detail: `${reach}; API token status is ${token.status}` };
+      if (!token.expiresOn) return { ok: true, detail: `${reach}; token active, no expiry` };
+      const daysLeft = Math.floor((Date.parse(token.expiresOn) - Date.now()) / 86_400_000);
       return {
         ok: true,
-        detail: `Cloudflare Artifacts reachable (namespace "${this.namespace}", sampled ${res.repos.length} repo(s))`,
+        detail: `${reach}; token active, expires ${token.expiresOn}${daysLeft < 14 ? ` (in ${daysLeft} days: rotate it soon)` : ""}`,
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -482,12 +535,27 @@ export class CloudflareArtifactsClient implements ArtifactsApi {
   }
 }
 
+export interface PrepareRunHandoffParams {
+  runId: string;
+  repo: string;
+  baseBranch: string;
+  task?: string;
+}
+
+/** What a provider's prepareRun made once for the whole run, handed to each attempt's prepare. */
+export interface RunHandoffBaseline {
+  repoName: string;
+  baseSha: string | null;
+}
+
 export interface PrepareHandoffParams {
   attemptId: string;
   runId: string;
   agent: AgentName;
   repo: string;
   baseBranch: string;
+  task?: string;
+  baseline?: RunHandoffBaseline;
   useNetworkSecret?: boolean;
   networkSecretEnvVar?: string;
   ttlSeconds?: number;
@@ -520,22 +588,58 @@ export interface StaleHandoffRepo {
 
 export interface HandoffProvider {
   readonly mode: HandoffMode;
+  /** Runs once per run before any attempt's prepare; its result is passed to each as `baseline`. */
+  prepareRun?(params: PrepareRunHandoffParams): Promise<RunHandoffBaseline>;
   prepare(params: PrepareHandoffParams): Promise<HandoffCredentials>;
   checkResultHead(params: CheckResultHeadParams): Promise<string | null>;
   mintReadAccess(attempt: AttemptRecord, repo: string, ttlSeconds?: number): Promise<ReadAccess>;
   /** Revokes a read token from mintReadAccess once it is no longer needed (best effort). */
   revokeReadAccess?(access: ReadAccess): Promise<void>;
   cleanup(params: CleanupHandoffParams): Promise<CleanupHandoffResult>;
+  /** Deletes what prepareRun made; called once every attempt of the run is cleaned. */
+  cleanupRun?(runId: string): Promise<CleanupHandoffResult>;
   listStaleRepos?(maxAgeDays: number): Promise<StaleHandoffRepo[]>;
   deleteRepoByName?(name: string): Promise<boolean>;
 }
 
-export function sanitizeArtifactsRepoName(attemptId: string): string {
-  const cleaned = attemptId
+function artifactsRepoName(prefix: string, id: string, fallback: string): string {
+  const cleaned = id
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, "-")
     .replace(/^-+|-+$/g, "");
-  return `run-${cleaned || "attempt"}`;
+  return `${prefix}${cleaned || fallback}`.slice(0, 63);
+}
+
+export function sanitizeArtifactsRepoName(attemptId: string): string {
+  return artifactsRepoName("run-", attemptId, "attempt");
+}
+
+/** The run's read-only baseline repo that every attempt repo is forked from. */
+export function artifactsBaselineRepoName(runId: string): string {
+  return artifactsRepoName("base-", runId, "run");
+}
+
+function truncateText(text: string, max: number): string {
+  const chars = Array.from(text);
+  return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : text;
+}
+
+/** Repo description shown in Cloudflare. Redacted before truncating: a cut-off token may no longer match a pattern. */
+export function artifactsRepoDescription(params: {
+  runId: string;
+  agent?: AgentName;
+  repo: string;
+  baseBranch: string;
+  task?: string;
+}): string {
+  const task = redactSecrets(params.task ?? "").replace(/\s+/g, " ").trim();
+  const parts = [
+    `farcast run ${params.runId}`,
+    ...(params.agent ? [params.agent] : []),
+    redactSecrets(`${params.repo}@${params.baseBranch}`),
+    ...(task ? [truncateText(task, 120)] : []),
+  ];
+  return truncateText(parts.join(" · "), 200);
 }
 
 /**
@@ -597,34 +701,57 @@ export class ArtifactsHandoffProvider implements HandoffProvider {
     this.runner = options.runner ?? new BunCommandRunner();
   }
 
-  async prepare(params: PrepareHandoffParams): Promise<HandoffCredentials> {
-    const repoName = sanitizeArtifactsRepoName(params.attemptId);
+  /** Imports (or, for a private repo, seeds) the base branch once per run; attempts fork from it. */
+  async prepareRun(params: PrepareRunHandoffParams): Promise<RunHandoffBaseline> {
+    const repoName = artifactsBaselineRepoName(params.runId);
     const sourceUrl = toGitHubHttpsUrl(params.repo);
-
-    let imported: ArtifactsCreateRepoResult;
     try {
-      imported = await this.client.importRepo(repoName, {
-        url: sourceUrl,
-        branch: params.baseBranch,
-      });
-    } catch (err) {
-      // Artifacts can only import public repositories. For private ones, create an
-      // empty repo and push the base branch from this machine with the user's own
-      // git credentials (e.g. `gh auth git-credential`).
-      if (!isPrivateImportError(err)) throw err;
-      imported = await this.seedFromLocalGit(repoName, sourceUrl, params.baseBranch);
-    }
-
-    // Least privilege: import returns a write token Farcast never uses, so revoke it
-    // before minting the attempt's own short-lived token. The repo is new, so every
-    // active token at this point came from the import.
-    try {
-      for (const token of await this.client.listTokens(repoName, "active")) {
-        await this.client.revokeToken(token.id);
+      try {
+        await this.client.importRepo(repoName, {
+          url: sourceUrl,
+          branch: params.baseBranch,
+          read_only: true,
+        });
+      } catch (err) {
+        // Artifacts can only import public repositories. For private ones, create an
+        // empty repo and push the base branch from this machine with the user's own
+        // git credentials (e.g. `gh auth git-credential`). It stays writable: the
+        // API has no way to make a repo read-only after the push.
+        if (!isPrivateImportError(err)) throw err;
+        await this.seedFromLocalGit(repoName, sourceUrl, params.baseBranch, artifactsRepoDescription(params));
       }
-    } catch {
-      // Best effort: cleanup revokes any leftovers.
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new FarcastError(
+        err instanceof FarcastError ? err.code : "ARTIFACTS_ERROR",
+        redactSecrets(`Could not prepare the run's Artifacts baseline repo ${repoName}: ${msg}`),
+        { cause: err, ...(err instanceof FarcastError && err.details ? { details: err.details } : {}) }
+      );
     }
+    await this.revokeActiveTokens(repoName);
+
+    let baseSha: string | null = null;
+    try {
+      const baseLog = await this.client.getCommitLog(repoName, params.baseBranch, 1);
+      baseSha = baseLog?.[0]?.sha ?? null;
+    } catch {
+      baseSha = null;
+    }
+    return { repoName, baseSha };
+  }
+
+  async prepare(params: PrepareHandoffParams): Promise<HandoffCredentials> {
+    if (!params.baseline) {
+      throw new FarcastError("INTERNAL_ERROR", "Artifacts handoff needs the run's baseline repo: call prepareRun first");
+    }
+    const repoName = sanitizeArtifactsRepoName(params.attemptId);
+    const forked = await this.client.forkRepo(params.baseline.repoName, {
+      name: repoName,
+      description: artifactsRepoDescription(params),
+      read_only: false,
+      default_branch_only: true,
+    });
+    await this.revokeActiveTokens(repoName);
 
     const ttl =
       params.ttlSeconds ??
@@ -638,20 +765,12 @@ export class ArtifactsHandoffProvider implements HandoffProvider {
       ttl,
     });
 
-    let baseSha: string | null = null;
-    try {
-      const baseLog = await this.client.getCommitLog(repoName, params.baseBranch, 1);
-      baseSha = baseLog?.[0]?.sha ?? null;
-    } catch {
-      baseSha = null;
-    }
-
     const expiresAt = tokenResult.expires_at || parseTokenExpiry(tokenResult.plaintext) || undefined;
 
     return {
       mode: "artifacts",
       repoName,
-      remoteUrl: imported.remote,
+      remoteUrl: forked.remote,
       writeToken: tokenResult.plaintext,
       tokenId: tokenResult.id,
       expiresAt,
@@ -660,16 +779,28 @@ export class ArtifactsHandoffProvider implements HandoffProvider {
       ...(params.useNetworkSecret
         ? { networkSecretEnvVar: params.networkSecretEnvVar ?? "ARTIFACTS_TOKEN" }
         : {}),
-      baseSha,
+      baseSha: params.baseline.baseSha,
     };
+  }
+
+  /** Least privilege: create, import and fork each return a write token Farcast never uses. */
+  private async revokeActiveTokens(repoName: string): Promise<void> {
+    try {
+      for (const token of await this.client.listTokens(repoName, "active")) {
+        await this.client.revokeToken(token.id);
+      }
+    } catch {
+      // Best effort: cleanup revokes any leftovers.
+    }
   }
 
   private async seedFromLocalGit(
     repoName: string,
     sourceUrl: string,
-    baseBranch: string
+    baseBranch: string,
+    description: string
   ): Promise<ArtifactsCreateRepoResult> {
-    const created = await this.client.createRepo({ name: repoName, default_branch: baseBranch });
+    const created = await this.client.createRepo({ name: repoName, default_branch: baseBranch, description });
     const seedToken = await this.client.createToken({ repo: repoName, scope: "write", ttl: 900 });
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "farcast-seed-"));
     const fail = (step: string, res: { stderr: string; stdout: string; exitCode: number }) =>
@@ -799,6 +930,10 @@ export class ArtifactsHandoffProvider implements HandoffProvider {
     return this.revokeAndDeleteRepo(repoName, params.attempt.artifactsTokenId);
   }
 
+  async cleanupRun(runId: string): Promise<CleanupHandoffResult> {
+    return this.revokeAndDeleteRepo(artifactsBaselineRepoName(runId));
+  }
+
   private async revokeAndDeleteRepo(
     repoName: string,
     knownTokenId?: string | null
@@ -854,7 +989,7 @@ export class ArtifactsHandoffProvider implements HandoffProvider {
       });
 
       for (const repo of res.repos) {
-        if (!repo.name.startsWith("run-")) continue;
+        if (!/^(?:run|base)-/.test(repo.name)) continue;
         const ts = Date.parse(repo.updated_at || repo.created_at);
         if (Number.isFinite(ts) && ts < cutoffMs) {
           stale.push({

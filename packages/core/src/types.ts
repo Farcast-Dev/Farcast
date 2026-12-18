@@ -583,6 +583,26 @@ export interface MonitorRunSummary {
   agentCount: number;
 }
 
+/** A short-lived, repo-scoped Artifacts read token. Server-side only: it never reaches a browser. */
+export interface ArtifactsReadToken {
+  token: string;
+  tokenId: string;
+  /** Epoch milliseconds. */
+  expiresAt: number;
+  /** `https://<remote host>/content/<namespace>/<repo>`, where the token reads refs, log, commits, trees and blobs. */
+  contentBaseUrl: string;
+}
+
+/** What the monitor's read-only Artifacts proxy needs: per-repo read tokens, never the account's credentials. */
+export interface ArtifactsBrowseAccess {
+  namespace: string;
+  /** True when the repo belongs to an Artifacts-handoff attempt in this database. */
+  hasRepo(repoName: string): boolean;
+  /** Throws `NOT_FOUND` for a repo that no attempt owns. */
+  mintReadToken(repoName: string): Promise<ArtifactsReadToken>;
+  revokeReadToken(tokenId: string): Promise<void>;
+}
+
 export interface MonitorSnapshot {
   thread: string;
   activeRunId: string | null;

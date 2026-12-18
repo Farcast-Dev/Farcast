@@ -6,6 +6,8 @@ import {
   type ArtifactsCreateRepoResult,
   type ArtifactsCreateTokenRequest,
   type ArtifactsCreateTokenResult,
+  type ArtifactsForkRepoRequest,
+  type ArtifactsForkRepoResult,
   type ArtifactsImportRepoRequest,
   type ArtifactsListReposQuery,
   type ArtifactsListReposResult,
@@ -178,6 +180,18 @@ export class CfCliArtifactsClient implements ArtifactsApi {
     return data;
   }
 
+  /** The positional argument is the source repo; the new repo's name goes in `--body`. */
+  async forkRepo(source: string, req: ArtifactsForkRepoRequest): Promise<ArtifactsForkRepoResult> {
+    const { data } = await this.run<ArtifactsForkRepoResult>(
+      ["repos", "fork", source, "--namespace", this.namespace, "--body", JSON.stringify(req)],
+      { retryOnConflict: true }
+    );
+    if (!data?.remote) {
+      throw new FarcastError("ARTIFACTS_ERROR", "cf artifacts repos fork returned empty result");
+    }
+    return data;
+  }
+
   async getRepo(name: string): Promise<ArtifactsRepoInfo | null> {
     const { status, data } = await this.run<ArtifactsRepoInfo>(
       ["repos", "get", name, "--namespace", this.namespace],
@@ -263,7 +277,7 @@ export class CfCliArtifactsClient implements ArtifactsApi {
       const res = await this.listRepos({ limit: 1 });
       return {
         ok: true,
-        detail: `Cloudflare Artifacts reachable via cf CLI login (namespace "${this.namespace}", sampled ${res.repos.length} repo(s))`,
+        detail: `Cloudflare Artifacts reachable via cf CLI login (namespace "${this.namespace}", sampled ${res.repos.length} repo(s)); that login can act on your whole account, so a dedicated Artifacts-only API token is recommended (setup.md)`,
       };
     } catch (err) {
       return { ok: false, detail: redactSecrets(err instanceof Error ? err.message : String(err)) };

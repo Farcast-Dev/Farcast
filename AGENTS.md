@@ -8,7 +8,7 @@ Launch a task on one cloud agent or fan out across all three in parallel (`--age
 
 ### 1. Zero-trust handoff isolation
 
-Cloud agents and untrusted repo code are treated as isolated execution boundaries. Agents never receive your GitHub credentials or `CLOUDFLARE_API_TOKEN`. By default each attempt pushes its own GitHub handoff branch through the agent vendor's GitHub connection; with `--handoff artifacts` it instead gets an ephemeral Artifacts repo (`run-<run>-<agent>`) in the dedicated `farcast` namespace and a single-repo expiring write token (or proxy-injected `ARTIFACTS_TOKEN` for `agy`). Every attempt gets an immutable Handoff Contract appended outside `<TASK>...</TASK>`, and local detached worktrees checked out with `core.hooksPath=/dev/null`.
+Cloud agents and untrusted repo code are treated as isolated execution boundaries. Agents never receive your GitHub credentials or `CLOUDFLARE_API_TOKEN`. By default each attempt pushes its own GitHub handoff branch through the agent vendor's GitHub connection; with `--handoff artifacts` it instead gets an ephemeral Artifacts repo (`run-<run>-<agent>`, forked from the run's `base-<run>` baseline that is imported once per run) in the dedicated `farcast` namespace and a single-repo expiring write token (or proxy-injected `ARTIFACTS_TOKEN` for `agy`). Every attempt gets an immutable Handoff Contract appended outside `<TASK>...</TASK>`, and local detached worktrees checked out with `core.hooksPath=/dev/null`.
 
 ### 2. Unmodified provider CLIs, bring-your-own-login
 

@@ -524,6 +524,18 @@ export class FarcastDb {
     );
   }
 
+  /** The git remote of the Artifacts-handoff attempt that owns `repoName`, or null when none does. */
+  getArtifactsRepoRemote(repoName: string): string | null {
+    const row = this.db
+      .query<{ remote: string }, [string]>(
+        `SELECT a.artifacts_remote AS remote FROM attempts a JOIN runs r ON r.id = a.run_id
+         WHERE r.handoff_mode = 'artifacts' AND a.artifacts_repo = ?1 AND a.artifacts_remote IS NOT NULL
+         ORDER BY a.created_at DESC LIMIT 1`
+      )
+      .get(repoName);
+    return row?.remote ?? null;
+  }
+
   listAttemptsByRun(runId: string): AttemptRecord[] {
     const rows = this.db
       .query<AttemptRow, [string]>(

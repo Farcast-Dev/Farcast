@@ -23,29 +23,29 @@ export const STATUS_META: Record<MonitorAgentStatus, StatusStyleMeta> = {
   running: {
     label: "Running",
     badgeVariant: "success",
-    dotClass: "bg-emerald-500 dark:bg-emerald-400",
-    routeClass: "text-emerald-500 dark:text-emerald-400",
+    dotClass: "bg-success",
+    routeClass: "text-success",
     textClass: "text-success-foreground",
   },
   ready: {
     label: "Ready",
     badgeVariant: "warning",
-    dotClass: "bg-amber-500 dark:bg-amber-400",
-    routeClass: "text-amber-500 dark:text-amber-400",
+    dotClass: "bg-warning",
+    routeClass: "text-warning",
     textClass: "text-warning-foreground",
   },
   pulled: {
     label: "Pulled",
     badgeVariant: "info",
-    dotClass: "bg-blue-500 dark:bg-blue-400",
-    routeClass: "text-blue-500 dark:text-blue-400",
+    dotClass: "bg-primary",
+    routeClass: "text-primary",
     textClass: "text-info-foreground",
   },
   failed: {
     label: "Failed",
     badgeVariant: "error",
-    dotClass: "bg-red-500 dark:bg-red-400",
-    routeClass: "text-red-500 dark:text-red-400",
+    dotClass: "bg-destructive",
+    routeClass: "text-destructive",
     textClass: "text-destructive-foreground",
   },
   queued: {
@@ -58,8 +58,8 @@ export const STATUS_META: Record<MonitorAgentStatus, StatusStyleMeta> = {
   stale: {
     label: "Stale",
     badgeVariant: "warning",
-    dotClass: "bg-amber-500/80 dark:bg-amber-400/80",
-    routeClass: "text-amber-500/70 dark:text-amber-400/70",
+    dotClass: "bg-warning/60",
+    routeClass: "text-warning/60",
     textClass: "text-warning-foreground",
   },
   stopped: {
