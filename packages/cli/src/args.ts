@@ -23,8 +23,8 @@ import { redactSecrets } from "../../core/src/redact.ts";
 
 export const CLI_VERSION: string = typeof pkg.version === "string" ? pkg.version : "0.1.0";
 
-export const VALID_AGENTS: readonly AgentName[] = ["claude", "codex", "agy"] as const;
-export const VALID_AGENT_SELECTIONS: readonly AgentSelection[] = ["claude", "codex", "agy", "all"] as const;
+export const VALID_AGENTS: readonly AgentName[] = ["claude", "codex", "agy", "kiro"] as const;
+export const VALID_AGENT_SELECTIONS: readonly AgentSelection[] = ["claude", "codex", "agy", "kiro", "all"] as const;
 export const VALID_HANDOFF_MODES: readonly HandoffMode[] = ["artifacts", "github"] as const;
 export const VALID_STATUSES: readonly AttemptStatus[] = [
   "queued",
@@ -88,7 +88,7 @@ export type ParsedCli =
   | { kind: "version"; json: boolean }
   | ParsedCommand;
 
-export const HELP_TEXT = `farcast - Orchestrate cloud coding agents (claude, codex, agy) via Cloudflare Artifacts
+export const HELP_TEXT = `farcast - Orchestrate cloud coding agents (claude, codex, agy, kiro) via Cloudflare Artifacts
 
 Usage:
   farcast <command> [options]
@@ -100,35 +100,36 @@ Global flags:
 
 Commands:
   start      Launch a new run on one, some, or all agents
-             farcast start --agent <claude|codex|agy|all|claude,codex> [--repo <github-repo>] [options] "<task>"
+             farcast start --agent <claude|codex|agy|kiro|all|codex,kiro> [--repo <github-repo>] [options] "<task>"
+             all = claude, codex, agy; add kiro explicitly (e.g. --agent codex,kiro)
              Task: "<task>", --task "<task>", --task - (stdin), or --task-file <path> (exactly one)
              --repo defaults to the current clone's origin remote
              Options: --base <branch> --handoff <github|artifacts> (default: github) --env <codex-env>
                       --project <agy-project> --agy-model <model>
 
   list       List tracked runs
-             farcast list [--agent <claude|codex|agy>] [--status <status>] [--limit <n>]
+             farcast list [--agent <claude|codex|agy|kiro>] [--status <status>] [--limit <n>]
 
   status     Poll and show status for one or all active runs
              farcast status [<run>] [--changed] [--stale-timeout <sec>]
              Without <run>, attempts stale for longer than the stale timeout are listed, not re-checked
 
   followup   Send a follow-up message to an active attempt
-             farcast followup <run> "<message>" [--agent <claude|codex|agy>]
+             farcast followup <run> "<message>" [--agent <claude|codex|agy|kiro>]
 
   attach     Optional: link the Claude cloud session you started (for its link and follow-ups)
              farcast attach <run> <session-id-or-url> [--agent claude]
              Also works on a done or stale attempt with no session yet (a done result is kept)
 
   stop       Stop a running attempt or all attempts in a run
-             farcast stop <run> [--agent <claude|codex|agy>]
+             farcast stop <run> [--agent <claude|codex|agy|kiro>]
 
   pull       Fetch completed attempt results into local git worktrees
-             farcast pull <run> [--agent <claude|codex|agy>] [--force]
+             farcast pull <run> [--agent <claude|codex|agy|kiro>] [--force]
              Refuses to replace a checkout with local work unless --force.
 
   wait       Wait until a run's attempt(s) reach a terminal state
-             farcast wait <run> [--timeout <sec>] [--interval <sec>] [--agent <claude|codex|agy>]
+             farcast wait <run> [--timeout <sec>] [--interval <sec>] [--agent <claude|codex|agy|kiro>]
 
   compare    Show a side-by-side diff summary across attempts in a run
              farcast compare <run> [--file <path>]
@@ -136,21 +137,21 @@ Commands:
              attempt's patch for one file (capped at 64 KiB per attempt).
 
   ship       Push a winning attempt branch and open a GitHub PR
-             farcast ship <run> [--agent <claude|codex|agy>] [--title <t>] [--body <b>]
+             farcast ship <run> [--agent <claude|codex|agy|kiro>] [--title <t>] [--body <b>]
                           [--branch <name>] [--no-draft]
              Pushes the checkout's HEAD to farcast-pr/<run>-<agent> unless --branch.
 
   clean      Delete Cloudflare Artifacts repo, revoke tokens, and remove local worktrees
-             farcast clean <run> [--agent <claude|codex|agy>] [--rotate-agy-secret]
+             farcast clean <run> [--agent <claude|codex|agy|kiro>] [--rotate-agy-secret]
                           [--dry-run] [--force]
              Refuses checkouts with local work and keeps a handoff branch a PR uses, unless --force.
              --rotate-agy-secret only records a reminder; rotate the agy secret yourself
 
   logs       Show attempt events and recent captured output
-             farcast logs <run> [--agent <claude|codex|agy>] [--limit <n>]
+             farcast logs <run> [--agent <claude|codex|agy|kiro>] [--limit <n>]
 
   exec       Run shell commands in a disposable Modal sandbox (modal setup)
-             farcast exec [--repo DIR | --run <run> [--agent <claude|codex|agy>]]
+             farcast exec [--repo DIR | --run <run> [--agent <claude|codex|agy|kiro>]]
                [--workdir DIR] [--dry-run] [--keep-going]
                [--image IMAGE] [--allow HOST]... [--env KEY=VALUE]... [--cpu VCPU]
                [--memory GiB] [--timeout SECONDS] [--json] -- "command" ["command"...]

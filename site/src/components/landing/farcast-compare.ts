@@ -1,4 +1,4 @@
-// `farcast compare` as animated ASCII: three attempts finish, their diff stats fill a table, the smallest
+// `farcast compare` as animated ASCII: four attempts finish, their diff stats fill a table, the smallest
 // passing change ships as a draft PR and the run is cleaned up. Adapted from ASCII Magic's "benchmark-table"
 // piece (ascii-magic-art, MIT, Copyright (c) 2026 ASCII Magic).
 import { clamp, Grid } from "ascii-magic-art/lib/kit.js";
@@ -9,7 +9,7 @@ export const meta = {
   cols: 100,
   rows: 18,
   fps: 24,
-  // 0 text, 1 muted, 2 faint, 3 agy, 4 codex and ok, 5 claude, 6 failure, 8 white, 9 you, a Farcast, b lines
+  // 0 text, 1 muted, 2 faint, 3 agy, 4 codex and ok, 5 claude, 6 failure, 7 kiro, 8 white, 9 you, a Farcast, b lines
   palette: TERMINAL_PALETTE,
 };
 
@@ -18,6 +18,7 @@ const ROWS: [string, string, number, number, number, number, number][] = [
   ["claude", "5", 3.6, 5, 84, 12, 148],
   ["codex", "4", 2.4, 3, 41, 6, 148],
   ["agy", "3", 5.0, 7, 132, 40, 146],
+  ["kiro", "7", 4.3, 4, 67, 9, 148],
 ];
 const TESTS = 148;
 const HEAD = ["agent", "status", "files", "+", "-", "tests", "diff", "worktree"];
@@ -58,12 +59,12 @@ export default function create() {
     g.clear();
     const lt = t % LOOP;
     if (!cmd(0, 0.1, lt, "farcast compare 7f3a")) return g.frame();
-    g.text(26, 0, "acme/api · base main · 3 attempts", "1");
+    g.text(26, 0, `acme/api · base main · ${ROWS.length} attempts`, "1");
     // the table
     border(1, "┌", "┬", "┐");
     border(3, "├", "┼", "┤");
-    border(7, "└", "┴", "┘");
-    [2, 4, 5, 6].forEach((y) => {
+    border(8, "└", "┴", "┘");
+    [2, 4, 5, 6, 7].forEach((y) => {
       g.set(X0, y, "│", "b");
       xs.forEach((cx, i) => g.set(cx + WIDTHS[i]! + 1, y, "│", "b"));
     });
@@ -96,22 +97,22 @@ export default function create() {
     });
     if (lt < ROWS.reduce((m, row) => Math.max(m, row[2]), 0)) {
       const done = ROWS.filter((row) => row[2] <= lt).length;
-      g.text(1, 8, `waiting for ${3 - done} of 3 attempts`, "1");
+      g.text(1, 9, `waiting for ${ROWS.length - done} of ${ROWS.length} attempts`, "1");
     } else if (picked) {
-      g.text(1, 8, "▶ codex", "4");
-      g.text(9, 8, "smallest change, all tests pass", "4");
-      g.text(41, 8, "· agy fails 2 tests · claude touches 5 files", "1");
-    } else g.text(1, 8, "3 of 3 attempts pulled", "1");
+      g.text(1, 9, "▶ codex", "4");
+      g.text(9, 9, "smallest change, all tests pass", "4");
+      g.text(41, 9, "· agy fails 2 tests · claude touches 5 files", "1");
+    } else g.text(1, 9, `${ROWS.length} of ${ROWS.length} attempts pulled`, "1");
     // ship the winner
-    if (cmd(10, SHIP, lt, "farcast ship 7f3a --agent codex")) {
-      g.text(3, 11, "-> pushed farcast/7f3a-codex", "1");
+    if (cmd(11, SHIP, lt, "farcast ship 7f3a --agent codex")) {
+      g.text(3, 12, "-> pushed farcast/7f3a-codex", "1");
       if (lt >= SHIP + 1.6) {
-        g.text(3, 12, "-> draft PR #418 opened", "a");
-        g.text(28, 12, "github.com/acme/api/pull/418", "4");
+        g.text(3, 13, "-> draft PR #418 opened", "a");
+        g.text(28, 13, "github.com/acme/api/pull/418", "4");
       }
     }
     // clean up
-    if (cmd(14, CLEAN, lt, "farcast clean 7f3a") && lt >= CLEAN + 1) g.text(3, 15, "3 branches deleted, 3 worktrees removed", "1");
+    if (cmd(15, CLEAN, lt, "farcast clean 7f3a") && lt >= CLEAN + 1) g.text(3, 16, "4 branches deleted, 4 worktrees removed", "1");
     g.text(1, rows - 1, "attempts are ordinary worktrees: git diff, your editor and your tests just work", "b");
     return g.frame();
   };

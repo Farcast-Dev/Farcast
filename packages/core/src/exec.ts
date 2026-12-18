@@ -5,6 +5,8 @@ export interface CommandOptions {
   env?: Record<string, string | undefined>;
   stdin?: string;
   timeoutMs?: number;
+  /** Once accumulated stdout matches, send SIGTERM and return what the process prints before it exits. */
+  stopOnStdout?: RegExp;
 }
 
 export interface CommandResult {
@@ -12,6 +14,8 @@ export interface CommandResult {
   stdout: string;
   stderr: string;
   timedOut: boolean;
+  /** True when `stopOnStdout` matched and the process was sent SIGTERM. */
+  stoppedEarly?: boolean;
 }
 
 export interface CommandRunner {
@@ -48,10 +52,11 @@ export class BunCommandRunner implements CommandRunner {
     });
 
     let timedOut = false;
+    let stoppedEarly = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     if (options.timeoutMs && options.timeoutMs > 0) {
       timer = setTimeout(() => {
-        timedOut = true;
+        if (!stoppedEarly) timedOut = true;
         try {
           proc.kill("SIGKILL");
         } catch {
@@ -60,9 +65,31 @@ export class BunCommandRunner implements CommandRunner {
       }, options.timeoutMs);
     }
 
+    const stopPattern = options.stopOnStdout;
+    const readStdout = async (): Promise<string> => {
+      if (!stopPattern) return new Response(proc.stdout).text();
+      const reader = proc.stdout.getReader();
+      const decoder = new TextDecoder();
+      let out = "";
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        out += decoder.decode(value, { stream: true });
+        if (!stoppedEarly && out.search(stopPattern) !== -1) {
+          stoppedEarly = true;
+          try {
+            proc.kill("SIGTERM");
+          } catch {
+            // Process already exited.
+          }
+        }
+      }
+      return out + decoder.decode();
+    };
+
     try {
       const [stdout, stderr, exitCode] = await Promise.all([
-        new Response(proc.stdout).text(),
+        readStdout(),
         new Response(proc.stderr).text(),
         proc.exited,
       ]);
@@ -71,6 +98,7 @@ export class BunCommandRunner implements CommandRunner {
         stdout,
         stderr,
         timedOut,
+        ...(stoppedEarly ? { stoppedEarly } : {}),
       };
     } finally {
       if (timer) clearTimeout(timer);

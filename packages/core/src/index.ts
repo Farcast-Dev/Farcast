@@ -22,6 +22,10 @@ export {
   AgyTmuxDriver,
   parseAgyLog,
   detectTrustPrompt,
+  KiroCloudAdapter,
+  RECOMMENDED_KIRO_VERSION,
+  findKiroSession,
+  parseKiroStreamJson,
   createAdapterRegistry,
   type ClaudeAdapterOptions,
   type CodexAdapterOptions,
@@ -29,6 +33,8 @@ export {
   type AgyDriver,
   type AgyAdapterOptions,
   type ParsedAgyLog,
+  type KiroAdapterOptions,
+  type ParsedKiroStreamJson,
   type AdapterRegistryOptions,
 } from "./adapters/index.ts";
 export * from "./service.ts";

@@ -16,6 +16,10 @@ import {
   parseAgyLog,
   isSafeTmuxVersion,
   parseCodexJsonl,
+  KiroCloudAdapter,
+  RECOMMENDED_KIRO_VERSION,
+  findKiroSession,
+  parseKiroStreamJson,
 } from "../src/adapters/index.ts";
 import { type CommandOptions, type CommandResult, type CommandRunner } from "../src/exec.ts";
 import {
@@ -69,6 +73,36 @@ function ok(stdout = "", stderr = ""): CommandResult {
 
 function fail(exitCode = 1, stderr = "error", stdout = ""): CommandResult {
   return { exitCode, stdout, stderr, timedOut: false };
+}
+
+function kiroLaunchStream(sessionId: string): string {
+  return (
+    [
+      { type: "runStarted", data: { payloadSchema: "acp", acpProtocolVersion: 1, engine: "v3" } },
+      { type: "sandboxStatus", data: { sessionId, status: "active", backend: "bubblewrap", networkMode: "default_allowed" } },
+      {
+        type: "runError",
+        data: { sessionId, stage: "interrupted", message: "the run was ended by a signal; the cloud session keeps running in its sandbox" },
+      },
+    ]
+      .map((e) => JSON.stringify(e))
+      .join("\n") + "\n"
+  );
+}
+
+function kiroListSessions(sessionId: string, status = "idle"): string {
+  return JSON.stringify([
+    {
+      cwd: "/home/me/other",
+      sessions: [{ sessionId: "other-session", source: "v3", title: "Private work", updatedAt: "2026-12-12T00:00:00Z", executionTarget: "local", status: "idle" }],
+      complete: true,
+    },
+    {
+      cwd: "/tmp/repo",
+      sessions: [{ sessionId, source: "v3", title: "Farcast task", updatedAt: "2026-12-12T00:00:00Z", executionTarget: "cloud-sandbox", status }],
+      complete: true,
+    },
+  ]);
 }
 
 function makeRun(overrides: Partial<RunRecord> = {}): RunRecord {
@@ -149,7 +183,7 @@ afterEach(() => {
 });
 
 describe("Common AgentAdapter contract suite", () => {
-  const agents: AgentName[] = ["claude", "codex", "agy"];
+  const agents: AgentName[] = ["claude", "codex", "agy", "kiro"];
 
   for (const agent of agents) {
     it(`[${agent}] throws FarcastError UNAVAILABLE (exitCode 4) when binary is missing`, async () => {
@@ -181,7 +215,7 @@ describe("Common AgentAdapter contract suite", () => {
 
     it(`[${agent}] fulfills full 5-method contract + doctor()`, async () => {
       const logPath = join(tempDir, `${agent}-contract.log`);
-      const runner = new FakeCommandRunner(["claude", "codex", "agy", "tmux"], (cmd) => {
+      const runner = new FakeCommandRunner(["claude", "codex", "agy", "kiro-cli", "tmux"], (cmd) => {
         const key = cmd.slice(0, 3).join(" ");
         if (cmd[0] === "claude") {
           if (cmd[1] === "--version") return ok("2.1.346 (Claude Code)\n");
@@ -278,6 +312,14 @@ describe("Common AgentAdapter contract suite", () => {
           }
         }
 
+        if (cmd[0] === "kiro-cli") {
+          if (cmd[1] === "--version") return ok("kiro-cli 3.11.0\n");
+          if (key === "kiro-cli chat --help") return ok("      --cloud  Run in a Kiro cloud sandbox\n");
+          if (cmd[1] === "whoami") return ok("someone@example.com\n");
+          if (cmd.includes("--list-sessions")) return ok(kiroListSessions("d832b46c-0000-4000-8000-000000000001"));
+          if (cmd[1] === "chat" && cmd.includes("--cloud")) return { ...ok(kiroLaunchStream("d832b46c-0000-4000-8000-000000000001")), stoppedEarly: true };
+        }
+
         if (cmd[0] === "agy") {
           if (cmd[1] === "--version") return ok("agy 1.8.0");
           if (cmd[1] === "usage") return ok("Remote quota: 85% remaining");
@@ -310,13 +352,14 @@ describe("Common AgentAdapter contract suite", () => {
       const link = adapter.link(attempt);
       if (agent === "claude") expect(link).toBe("https://claude.ai/code/session_abc123");
       if (agent === "codex") expect(link).toContain("https://chatgpt.com/local/");
-      if (agent === "agy") expect(link).toBeNull();
+      if (agent === "agy" || agent === "kiro") expect(link).toBeNull();
 
       // 3. status
       // Claude cloud completion is read from the handoff branch, not from a CLI.
       const st = await adapter.status(attempt);
-      expect(st.state).toBe(agent === "claude" ? "running" : "done");
-      if (agent !== "claude") expect(st.doneSha).toBeTruthy();
+      // Kiro detaches once its session ID is printed, so only the handoff branch reports completion.
+      expect(st.state).toBe(agent === "claude" || agent === "kiro" ? "running" : "done");
+      if (agent !== "claude" && agent !== "kiro") expect(st.doneSha).toBeTruthy();
 
       // 4. followup
       const fu = await adapter.followup(attempt, "Add a unit test too");
@@ -867,5 +910,174 @@ describe("ClaudeCloudAdapter scheduled task launch", () => {
       .launch(makeLaunchContext("claude", join(tempDir, "b.log"), { claudeRoutine: { id: "../x", token: TOKEN } }))
       .catch((e) => e)) as FarcastError;
     expect(bad.code).toBe("USAGE_ERROR");
+  });
+});
+
+describe("KiroCloudAdapter specifics", () => {
+  const SESSION = "d832b46c-1111-4222-8333-444455556666";
+  const TOKEN = "art_v1_superSecretTokenValue99999?expires=1900000000";
+
+  it("parseKiroStreamJson reads session, chunks, final text, DONE sha and errors", () => {
+    const sha = "0123456789abcdef0123456789abcdef01234567";
+    const stream = [
+      "banner that is not json",
+      JSON.stringify({ type: "runStarted", data: { payloadSchema: "acp", acpProtocolVersion: 1, engine: "v3" } }),
+      JSON.stringify({ type: "sandboxStatus", data: { sessionId: SESSION, status: "active" } }),
+      JSON.stringify({ type: "sessionUpdate", data: { sessionId: SESSION, update: { sessionUpdate: "tool_call", title: "git push" } } }),
+      JSON.stringify({ type: "sessionUpdate", data: { sessionId: SESSION, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Pushed.\nFARCAST_" } } } }),
+      JSON.stringify({ type: "sessionUpdate", data: { sessionId: SESSION, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `DONE ${sha}` } } } }),
+      JSON.stringify({ type: "metadata", data: { sessionId: SESSION, meteringUsage: [{ value: 0.0185, unit: "credit" }], turnDurationMs: 1118 } }),
+      JSON.stringify({ type: "runFinished", data: { sessionId: SESSION, status: "success", stopReason: "end_turn", finalText: `Pushed.\nFARCAST_DONE ${sha}`, finalTextTruncated: false } }),
+    ].join("\n");
+    const parsed = parseKiroStreamJson(stream);
+    expect(parsed.sessionId).toBe(SESSION);
+    expect(parsed.state).toBe("done");
+    expect(parsed.doneSha).toBe(sha);
+    expect(parsed.finalText).toBe(`Pushed.\nFARCAST_DONE ${sha}`);
+    expect(parsed.messages).toEqual([`Pushed.\nFARCAST_DONE ${sha}`]);
+    expect(parsed.error).toBeNull();
+    expect(parsed.interrupted).toBe(false);
+
+    const interrupted = parseKiroStreamJson(kiroLaunchStream(SESSION));
+    expect(interrupted.state).toBe("running");
+    expect(interrupted.interrupted).toBe(true);
+    expect(interrupted.error).toBeNull();
+
+    const failed = parseKiroStreamJson(
+      JSON.stringify({ type: "runError", data: { sessionId: SESSION, stage: "sandbox", message: "Sandbox could not start" } })
+    );
+    expect(failed.state).toBe("failed");
+    expect(failed.error).toBe("Sandbox could not start");
+
+    expect(parseKiroStreamJson("").state).toBe("unknown");
+
+    const followupAfterFailure = parseKiroStreamJson(
+      [
+        JSON.stringify({ type: "runError", data: { sessionId: SESSION, stage: "cloud", message: "earlier follow-up failed" } }),
+        kiroLaunchStream(SESSION),
+      ].join("\n")
+    );
+    expect(followupAfterFailure.state).toBe("running");
+    expect(followupAfterFailure.error).toBeNull();
+  });
+
+  it("launches with the prompt on stdin, --repo from the run, and detaches on the session ID", async () => {
+    const runner = new FakeCommandRunner(["kiro-cli"], () => ({ ...ok(kiroLaunchStream(SESSION), `warn ${TOKEN}`), exitCode: 143, stoppedEarly: true }));
+    const adapter = new KiroCloudAdapter(runner, { launchTimeoutMs: 1234 });
+    const logPath = join(tempDir, "kiro.log");
+    const ctx = makeLaunchContext("kiro", logPath, {
+      run: makeRun({ repo: "https://github.com/acme/widget.git" }),
+      prompt: `Push with ${TOKEN}`,
+    });
+    const launched = await adapter.launch(ctx);
+
+    expect(launched.sessionId).toBe(SESSION);
+    expect(launched.link).toBeNull();
+    const call = runner.calls[0];
+    expect(call?.cmd).toEqual([
+      "kiro-cli", "chat", "--v3", "--no-interactive", "--cloud", "--output-format", "stream-json", "--repo", "acme/widget",
+    ]);
+    expect(call?.cmd.join(" ")).not.toContain(TOKEN);
+    expect(call?.options?.stdin).toBe(`Push with ${TOKEN}`);
+    expect(call?.options?.timeoutMs).toBe(1234);
+    expect(call?.options?.stopOnStdout?.test(`{"sessionId":"${SESSION}"}`)).toBe(true);
+    expect(readFileSync(logPath, "utf8")).toContain(SESSION);
+    expect(launched.initialOutput).not.toContain(TOKEN);
+  });
+
+  it("omits --repo when the run's repo is not a GitHub repo", async () => {
+    const runner = new FakeCommandRunner(["kiro-cli"], () => ({ ...ok(kiroLaunchStream(SESSION)), stoppedEarly: true }));
+    const adapter = new KiroCloudAdapter(runner);
+    await adapter.launch(makeLaunchContext("kiro", join(tempDir, "k.log"), { run: makeRun({ repo: "/srv/git/local.git" }) }));
+    expect(runner.calls[0]?.cmd).not.toContain("--repo");
+  });
+
+  it("maps launch failures: timeout, auth, run errors", async () => {
+    const timeoutRunner = new FakeCommandRunner(["kiro-cli"], () => ({ exitCode: 124, stdout: "", stderr: "", timedOut: true }));
+    const timeoutErr = (await new KiroCloudAdapter(timeoutRunner)
+      .launch(makeLaunchContext("kiro", join(tempDir, "t.log")))
+      .catch((e) => e)) as FarcastError;
+    expect(timeoutErr.code).toBe("TIMEOUT");
+
+    const authRunner = new FakeCommandRunner(["kiro-cli"], () => fail(1, "error: You are not logged in, please log in with kiro-cli login"));
+    const authErr = (await new KiroCloudAdapter(authRunner)
+      .launch(makeLaunchContext("kiro", join(tempDir, "a.log")))
+      .catch((e) => e)) as FarcastError;
+    expect(authErr.code).toBe("AUTH_ERROR");
+    expect(authErr.exitCode).toBe(EXIT_CODE.UNAVAILABLE);
+
+    const runErrRunner = new FakeCommandRunner(["kiro-cli"], () =>
+      fail(1, "", JSON.stringify({ type: "runError", data: { stage: "start", message: `Cloud sessions need Kiro Pro+ ${TOKEN}` } }))
+    );
+    const runErr = (await new KiroCloudAdapter(runErrRunner)
+      .launch(makeLaunchContext("kiro", join(tempDir, "r.log")))
+      .catch((e) => e)) as FarcastError;
+    expect(runErr.code).toBe("ADAPTER_ERROR");
+    expect(runErr.message).toContain("Kiro Pro+");
+    expect(runErr.message).not.toContain(TOKEN);
+  });
+
+  it("status reads the session from --list-sessions without exposing other sessions", async () => {
+    const logPath = join(tempDir, "status.log");
+    writeFileSync(logPath, kiroLaunchStream(SESSION));
+    let listStatus = "idle";
+    const runner = new FakeCommandRunner(["kiro-cli"], () => ok(kiroListSessions(SESSION, listStatus)));
+    const adapter = new KiroCloudAdapter(runner);
+    const attempt = makeAttempt("kiro", { sessionId: SESSION, logPath });
+
+    const idle = await adapter.status(attempt);
+    expect(runner.calls[0]?.cmd).toEqual(["kiro-cli", "chat", "--list-sessions", "--format", "json"]);
+    expect(idle.state).toBe("running");
+    expect(idle.message).toBe("Kiro cloud session status: idle");
+    expect(idle.rawOutput).not.toContain("Private work");
+
+    listStatus = "failed";
+    expect((await adapter.status(attempt)).state).toBe("failed");
+
+    const missing = await adapter.status(makeAttempt("kiro", { sessionId: "gone", logPath: null }));
+    expect(missing.state).toBe("unknown");
+    expect(findKiroSession("not json", SESSION)).toBeNull();
+  });
+
+  it("follow-up resumes the session on stdin and appends to the log; stop is unsupported", async () => {
+    const logPath = join(tempDir, "fu.log");
+    writeFileSync(logPath, kiroLaunchStream(SESSION));
+    const runner = new FakeCommandRunner(["kiro-cli"], () => ({ ...ok(kiroLaunchStream(SESSION)), exitCode: 143, stoppedEarly: true }));
+    const adapter = new KiroCloudAdapter(runner);
+    const attempt = makeAttempt("kiro", { sessionId: SESSION, logPath });
+
+    const fu = await adapter.followup(attempt, "Add a test");
+    expect(runner.calls[0]?.cmd).toEqual([
+      "kiro-cli", "chat", "--v3", "--no-interactive", "--resume-id", SESSION, "--output-format", "stream-json",
+    ]);
+    expect(runner.calls[0]?.options?.stdin).toBe("Add a test");
+    expect(fu.message).toContain(SESSION);
+    expect(readFileSync(logPath, "utf8").split(SESSION).length).toBeGreaterThan(4);
+
+    const stopped = await adapter.stop(attempt);
+    expect(stopped.stopped).toBe(false);
+    expect(stopped.message).toContain("Kiro CLI cannot cancel a cloud session");
+    expect(runner.calls).toHaveLength(1);
+  });
+
+  it("doctor reports login without echoing whoami output", async () => {
+    const runner = new FakeCommandRunner(["kiro-cli"], (cmd) => {
+      if (cmd[1] === "--version") return ok("kiro-cli 3.11.0\n");
+      if (cmd[1] === "chat") return ok("  --cloud\n");
+      return fail(1, "Not logged in");
+    });
+    const doc = await new KiroCloudAdapter(runner).doctor();
+    expect(doc.version).toBe("kiro-cli 3.11.0");
+    expect(doc.cloudSupported).toBe(true);
+    expect(doc.authenticated).toBe(false);
+    expect(doc.notes.join("\n")).toContain("kiro-cli login");
+    expect(doc.notes.join("\n")).toContain(RECOMMENDED_KIRO_VERSION);
+
+    const loggedIn = new FakeCommandRunner(["kiro-cli"], (cmd) =>
+      cmd[1] === "whoami" ? ok("someone@example.com") : ok("kiro-cli 3.11.0 --cloud")
+    );
+    const docOk = await new KiroCloudAdapter(loggedIn).doctor();
+    expect(docOk.authenticated).toBe(true);
+    expect(JSON.stringify(docOk)).not.toContain("someone@example.com");
   });
 });

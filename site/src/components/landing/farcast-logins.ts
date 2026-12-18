@@ -8,7 +8,7 @@ export const meta = {
   cols: 100,
   rows: 22,
   fps: 24,
-  // 0 text, 1 muted, 2 faint, 3 agy, 4 codex and ok, 5 claude, 6 failure, 8 white, 9 you, a Farcast, b lines
+  // 0 text, 1 muted, 2 faint, 3 agy, 4 codex and ok, 5 claude, 6 failure, 7 kiro, 8 white, 9 you, a Farcast, b lines
   palette: TERMINAL_PALETTE,
 };
 
@@ -16,14 +16,16 @@ type Pt = [number, number];
 
 // name, colour, top row of its cloud box
 const CLOUDS: [string, string, number][] = [
-  ["claude", "5", 2],
+  ["claude", "5", 3],
   ["codex", "4", 7],
   ["agy", "3", 11],
+  ["kiro", "7", 15],
 ];
 const LOGINS: [string, string, string][] = [
   ["claude", "signed in", "5"],
   ["codex", "signed in", "4"],
   ["agy", "signed in", "3"],
+  ["kiro", "signed in", "7"],
   ["gh", "login", "0"],
 ];
 const COMMITS: [string, string][] = [
@@ -67,7 +69,7 @@ export default function create() {
   const launch = CLOUDS.map(([, , y]): Pt[] => [[MX + MW, OUT], [BUSX, OUT], [BUSX, y + 2], [CX - 1, y + 2]]);
   const tokenPath: Pt[] = [[MX + MW, OUT], [CX - 1, OUT]];
   const pushPath: Pt[] = [[CX + CW, OUT], [AX - 1, OUT]];
-  const pullPath: Pt[] = [[83, 14], [83, 16], [16, 16], [16, 15]];
+  const pullPath: Pt[] = [[83, 14], [83, 19], [16, 19], [16, 15]];
   const T_LAUNCH = 0.4, T_TOKEN = 3.9, T_PUSH = [6.9, 7.9, 8.9], T_PULL = 10.9, T_DELETE = 14.4;
   const FLY = 1.1, PUSH_FLY = 0.7, PULL_FLY = 1.5;
 
@@ -92,31 +94,33 @@ export default function create() {
 
     // lines
     g.hline(MX + MW, BUSX - 1, OUT, "─", "b");
-    g.vline(BUSX, CLOUDS[0]![2] + 2, CLOUDS[2]![2] + 2, "│", "b");
+    const last = CLOUDS[CLOUDS.length - 1]![2] + 2;
+    g.vline(BUSX, CLOUDS[0]![2] + 2, last, "│", "b");
     CLOUDS.forEach(([, , y]) => g.hline(BUSX + 1, CX - 1, y + 2, "─", "b"));
     g.set(BUSX, CLOUDS[0]![2] + 2, "┌", "b");
+    CLOUDS.slice(1, -1).forEach(([, , y]) => g.set(BUSX, y + 2, "├", "b"));
     g.set(BUSX, OUT, "┼", "b");
-    g.set(BUSX, CLOUDS[2]![2] + 2, "└", "b");
+    g.set(BUSX, last, "└", "b");
     g.hline(CX + CW, AX - 1, OUT, "─", "b");
     const pullCo = cur === 3 ? "b" : "2";
-    g.vline(83, 14, 15, "│", pullCo);
-    g.hline(17, 82, 16, "─", pullCo);
-    g.set(83, 16, "┘", pullCo);
-    g.set(16, 16, "└", pullCo);
-    g.set(16, 15, "│", pullCo);
+    g.vline(83, 14, 18, "│", pullCo);
+    g.hline(17, 82, 19, "─", pullCo);
+    g.set(83, 19, "┘", pullCo);
+    g.set(16, 19, "└", pullCo);
+    g.vline(16, 15, 18, "│", pullCo);
 
     // the boundary
-    g.vline(BOUND, 1, 17, "┊", "2");
+    g.vline(BOUND, 1, 19, "┊", "2");
     g.set(BOUND, OUT, "┼", "b");
-    g.set(BOUND, 16, "┼", pullCo);
+    g.set(BOUND, 19, "┼", pullCo);
     g.text(BOUND + 2, 1, "your logins stop here", "6");
 
     // your machine
     g.box(MX, 2, MW, 13, cur === 3 && !pulled ? "heavy" : "round", "9");
     g.text(MX + 2, 2, " your machine ", "9");
     g.text(MX + 2, 3, "farcast", "8");
-    g.text(MX + 10, 3, "start --agent all", "1");
-    g.hline(MX + 2, MX + MW - 3, 4, "─", "2");
+    g.text(MX + 10, 3, "start --agent", "1");
+    g.text(MX + 4, 4, "claude,codex,agy,kiro", "1");
     const guard = cur <= 1;
     LOGINS.forEach(([name, what, co], i) => {
       const y = 5 + i;
@@ -192,8 +196,8 @@ export default function create() {
     }
 
     // caption and footer
-    g.text(1, 19, String(cur + 1), "a");
-    g.text(4, 19, CAPTIONS[cur]!, "0");
+    g.text(1, 20, String(cur + 1), "a");
+    g.text(4, 20, CAPTIONS[cur]!, "0");
     g.text(1, rows - 1, "agents push their own branch with their own GitHub app. never your logins.", "b");
     return g.frame();
   };

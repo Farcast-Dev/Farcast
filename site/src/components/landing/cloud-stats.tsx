@@ -24,6 +24,13 @@ const providers = [
     source: "Reddit report",
     href: "https://www.reddit.com/r/google_antigravity/comments/1xp4sf5/remote_agent_vm_pro_plan_spec_how_about_ultra_plan/",
   },
+  {
+    name: "Kiro Pro",
+    icon: "/logos/kiro-icon.svg",
+    cpu: 8, ram: 30, unit: "GiB", disk: "125 GiB",
+    source: "Farcast measurement",
+    href: "https://kiro.dev/docs/cloud-sessions/",
+  },
 ];
 
 function totals(agents: typeof providers) {
@@ -115,7 +122,7 @@ export function CloudStats() {
             <PlusIcon aria-hidden className="size-5 shrink-0 text-muted-foreground group-open:rotate-45 group-open:text-primary motion-safe:transition-transform" />
           </summary>
           <p className="max-w-4xl text-sm leading-relaxed text-muted-foreground">
-            Each task runs separately. We add the selected CPU counts and approximate memory across environments, converting GiB to GB before rounding the total. Hardware can vary. Claude’s figures are published limits. Codex and Antigravity figures come from community reports.
+            Each task runs separately. We add the selected CPU counts and approximate memory across environments, converting GiB to GB before rounding the total. Hardware can vary. Claude’s figures are published limits. Codex and Antigravity figures come from community reports. We measured Kiro’s cloud sandbox ourselves in December 2026: an 8-vCPU Intel Xeon with 30 GiB of RAM, running Amazon Linux in AWS us-east-1.
           </p>
           <div className="flex flex-wrap gap-x-6 pb-4 pt-2">
             {providers.map(({ name, href, source }) => (
@@ -131,8 +138,8 @@ export function CloudStats() {
             <PlusIcon aria-hidden className="size-5 shrink-0 text-muted-foreground group-open:rotate-45 group-open:text-primary motion-safe:transition-transform" />
           </summary>
           <div className="max-w-4xl space-y-3 pb-5 text-sm leading-relaxed text-muted-foreground">
-            <p>With <code>--agent all</code>, Farcast requests one task from each of the three providers. Each provider decides how many tasks start immediately.</p>
-            <p>Boris Cherny reported <a className="text-primary underline underline-offset-4" href="https://x.com/bcherny/status/2007179836704600237">5–10 Claude web sessions</a>. In 2025, Dominik Kundel reported <a className="text-primary underline underline-offset-4" href="https://x.com/dkundel/status/1930416889093861795">15 parallel Codex tasks</a>. These examples don’t establish plan limits. We haven’t verified a count for Antigravity Remote Agents.</p>
+            <p>With <code>--agent all</code>, Farcast requests one task each from Claude, Codex and Antigravity. Kiro is opt-in: add it with <code>--agent codex,kiro</code>, for example. Each provider decides how many tasks start immediately.</p>
+            <p>Boris Cherny reported <a className="text-primary underline underline-offset-4" href="https://x.com/bcherny/status/2007179836704600237">5–10 Claude web sessions</a>. In 2025, Dominik Kundel reported <a className="text-primary underline underline-offset-4" href="https://x.com/dkundel/status/1930416889093861795">15 parallel Codex tasks</a>. These examples don’t establish plan limits. Kiro documents <a className="text-primary underline underline-offset-4" href="https://kiro.dev/docs/cloud-sessions/">up to 10 concurrent cloud sessions</a> on Pro plans and above. We haven’t verified a count for Antigravity Remote Agents.</p>
           </div>
         </details>
       </div>

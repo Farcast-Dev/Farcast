@@ -124,6 +124,29 @@ export function buildDemoSnapshot(originMs: number, nowMs: number = Date.now()):
             }
           : null,
     },
+    {
+      id: "FC-245",
+      runId,
+      agent: "Kiro",
+      agentKey: "kiro",
+      task: "Harden sign-in rate limiting",
+      repo: "orbit-web",
+      branch: "main",
+      handoffMode: "artifacts",
+      status: "running",
+      rawStatus: "running",
+      awaitingAttach: false,
+      step: sec < 45 ? "Writing the spec for rate limits" : "Adding limiter middleware",
+      startedAt: base - 280_000,
+      finishedAt: undefined,
+      sessionId: "kiro_cloud_51d7c3e",
+      link: null,
+      artifactsRepo: "farcast-run-sign-in-01-kiro",
+      resultSha: null,
+      worktreePath: null,
+      prUrl: null,
+      error: null,
+    },
   ];
 
   const counts = emptyCounts();
@@ -274,6 +297,14 @@ export function buildDemoSnapshot(originMs: number, nowMs: number = Date.now()):
       text: "Updated the session provider",
     },
     {
+      t: -280,
+      id: "FC-245",
+      source: "t3",
+      actor: "Kiro",
+      kind: "launched",
+      text: "T3 dispatched rate limit hardening",
+    },
+    {
       t: -314,
       id: "FC-247",
       source: "t3",
@@ -295,7 +326,7 @@ export function buildDemoSnapshot(originMs: number, nowMs: number = Date.now()):
       source: "mcp",
       actor: "farcast-mcp",
       kind: "mcp",
-      text: "farcast_start(agent=all, repo=orbit-web, handoff=artifacts)",
+      text: "farcast_start(agent=[claude,codex,agy,kiro], repo=orbit-web, handoff=artifacts)",
       status: "ok",
       durationMs: 1280,
     },
@@ -376,7 +407,7 @@ export function buildDemoSnapshot(originMs: number, nowMs: number = Date.now()):
       status: "ok",
       exitCode: 0,
       durationMs: 194,
-      message: "2 running, 1 pulled",
+      message: "3 running, 1 pulled",
     },
     {
       t: 19,
@@ -416,11 +447,11 @@ export function buildDemoSnapshot(originMs: number, nowMs: number = Date.now()):
       id: 101,
       source: "mcp",
       action: "farcast_start",
-      argsSummary: '{"agent":"all","repo":"orbit-web","handoff":"artifacts"}',
+      argsSummary: '{"agent":["claude","codex","agy","kiro"],"repo":"orbit-web","handoff":"artifacts"}',
       status: "ok",
       exitCode: 0,
       durationMs: 1280,
-      message: "Dispatched Claude, Codex, and Antigravity",
+      message: "Dispatched Claude, Codex, Antigravity, and Kiro",
     },
   ];
 

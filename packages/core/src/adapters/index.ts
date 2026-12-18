@@ -26,12 +26,21 @@ import {
   type CodexAdapterOptions,
   type ParsedCodexJsonl,
 } from "./codex.ts";
+import {
+  KiroCloudAdapter,
+  RECOMMENDED_KIRO_VERSION,
+  findKiroSession,
+  parseKiroStreamJson,
+  type KiroAdapterOptions,
+  type ParsedKiroStreamJson,
+} from "./kiro.ts";
 
 export {
   AgyRemoteAdapter,
   AgyTmuxDriver,
   ClaudeCloudAdapter,
   CodexCloudAdapter,
+  KiroCloudAdapter,
   RECOMMENDED_CLAUDE_VERSION,
   parseClaudeAttachTarget,
   RECOMMENDED_CODEX_VERSION,
@@ -42,6 +51,9 @@ export {
   parseFollowupJson,
   isSafeTmuxVersion,
   parseCodexJsonl,
+  RECOMMENDED_KIRO_VERSION,
+  findKiroSession,
+  parseKiroStreamJson,
 };
 
 export type {
@@ -49,14 +61,17 @@ export type {
   AgyDriver,
   ClaudeAdapterOptions,
   CodexAdapterOptions,
+  KiroAdapterOptions,
   ParsedAgyLog,
   ParsedCodexJsonl,
+  ParsedKiroStreamJson,
 };
 
 export interface AdapterRegistryOptions {
   claude?: ClaudeAdapterOptions;
   codex?: CodexAdapterOptions;
   agy?: AgyAdapterOptions;
+  kiro?: KiroAdapterOptions;
 }
 
 export function createAdapterRegistry(
@@ -67,5 +82,6 @@ export function createAdapterRegistry(
     claude: new ClaudeCloudAdapter(runner, options.claude),
     codex: new CodexCloudAdapter(runner, options.codex),
     agy: new AgyRemoteAdapter(runner, options.agy),
+    kiro: new KiroCloudAdapter(runner, options.kiro),
   };
 }

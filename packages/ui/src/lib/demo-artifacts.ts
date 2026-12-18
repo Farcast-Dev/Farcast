@@ -179,6 +179,9 @@ export function createDemoArtifactsClient() {
           "farcast-run-sign-in-01-codex": demoRepo(
             agentCommits("codex", [{ message: "Work in progress", files: {} }]),
           ),
+          "farcast-run-sign-in-01-kiro": demoRepo(
+            agentCommits("kiro", [{ message: "Work in progress", files: {} }]),
+          ),
           "farcast-run-sign-in-01-agy": demoRepo(
             agentCommits("antigravity", [
               {

@@ -1,11 +1,11 @@
 ---
 name: farcast
-description: Run coding tasks on coding agents (Claude Code cloud sessions, OpenAI Codex Cloud, Antigravity Remote Agents) with the `farcast` CLI or `farcast-mcp` tools, then pull, compare, ship and clean up the results. Use when the user asks to send a task to a cloud agent, fan a task out to several agents ("--agent all", "race claude/codex/agy"), check on or wait for a Farcast run, pull or compare attempts, open a PR from the winning attempt, clean up Farcast runs, or run remote builds, tests, type checks or lint on Modal with farcast exec.
+description: Run coding tasks on coding agents (Claude Code cloud sessions, OpenAI Codex Cloud, Antigravity Remote Agents, Kiro cloud sessions) with the `farcast` CLI or `farcast-mcp` tools, then pull, compare, ship and clean up the results. Use when the user asks to send a task to a cloud agent, fan a task out to several agents ("--agent all", "race claude/codex/agy"), check on or wait for a Farcast run, pull or compare attempts, open a PR from the winning attempt, clean up Farcast runs, or run remote builds, tests, type checks or lint on Modal with farcast exec.
 ---
 
 # Farcast
 
-Farcast launches a task on one coding agent (`claude`, `codex`, `agy`) or all three, then brings the commits back into local git worktrees. By default each attempt pushes its own GitHub handoff branch (`farcast/<attempt-id>`, or `claude/farcast-<attempt-id>` for Claude); with `--handoff artifacts` it pushes to its own short-lived Cloudflare Artifacts repo instead. The vendor CLIs run with the user's own logins, and every agent runs in its vendor's cloud.
+Farcast launches a task on one coding agent (`claude`, `codex`, `agy`, `kiro`) or several (`all` is claude, codex and agy; kiro is opt-in), then brings the commits back into local git worktrees. By default each attempt pushes its own GitHub handoff branch (`farcast/<attempt-id>`, or `claude/farcast-<attempt-id>` for Claude); with `--handoff artifacts` it pushes to its own short-lived Cloudflare Artifacts repo instead. The vendor CLIs run with the user's own logins, and every agent runs in its vendor's cloud.
 
 You can drive it two ways. Use whichever is available:
 
@@ -25,24 +25,25 @@ When the user asks to configure Farcast or `doctor` reports a missing requiremen
 
 If `farcast` is missing, stop and point the user to step 1 of the guide. Don't install it yourself.
 
-Read the `doctor` output and tell the user what is missing for the agents they want. Do not try to fix auth yourself. Logins (`claude`, `codex`, `agy`, `gh auth login`, `cf auth login`) and the Cloudflare API token are for the user to set up. Never ask the user to paste a token into chat and never write one to a file. Common gaps:
+Read the `doctor` output and tell the user what is missing for the agents they want. Do not try to fix auth yourself. Logins (`claude`, `codex`, `agy`, `kiro-cli login`, `gh auth login`, `cf auth login`) and the Cloudflare API token are for the user to set up. Never ask the user to paste a token into chat and never write one to a file. Common gaps:
 
 - **Cloudflare:** only needed for `--handoff artifacts` (stricter isolation: Farcast’s token covers only that attempt’s throwaway repo; GitHub access already given to the vendor is unchanged). A signed-in `cf` CLI is enough; otherwise the token goes in the OS keyring (service `farcast`) or `CLOUDFLARE_API_TOKEN`. The default GitHub handoff needs no Cloudflare setup.
 - **claude:** `claude` installed and signed in (`claude auth login`), the Claude GitHub App on the repo, and a default cloud environment set with `/remote-env`. Optionally, the user's own Claude routine with an API trigger for automatic launches (never a shared one); with `--handoff artifacts` that environment must allow `*.artifacts.cloudflare.net`. Never read or copy Claude credentials (`~/.claude`, `CLAUDE_CODE_OAUTH_TOKEN`, setup-tokens).
 - **codex:** sign in with `codex login` and grant Codex access to the target repo. The default handoff requires GitHub push access; a task that reports `HTTP 403` on push finished without a handoff branch, so Farcast can't see the result. For `--handoff artifacts`, allow `*.artifacts.cloudflare.net`. Only pass `--env` to select a specific saved environment.
 - **agy:** experimental. Requires `tmux` and a connected remote project. Use the default GitHub handoff, not `--handoff artifacts`.
+- **kiro:** opt-in (not part of `--agent all`). Install `kiro-cli`, sign in with `kiro-cli login` (cloud sessions need Kiro Pro or higher) and connect the GitHub repo to Kiro.
 - **GitHub:** `ship` needs `gh` signed in. Private repos and deleting handoff branches need Git access to GitHub over HTTPS (`gh auth setup-git` provides it). Without it, `wait` on a private repo never sees the result.
 
 ## 2. Start a run
 
 ```bash
-farcast start --agent <claude|codex|agy|claude,codex|all> --repo <owner/name> --base <branch> --json "<task>"
+farcast start --agent <claude|codex|agy|kiro|claude,codex|all> --repo <owner/name> --base <branch> --json "<task>"
 ```
 
 - Run it **from inside a local clone of the target repo**. `claude --cloud` uses the GitHub repo of the current directory.
 - `--repo` is the GitHub `owner/name` (it defaults to the clone's `origin`). For a long brief, write it to a file and pass `--task-file <path>` instead of the argument. `--base` defaults to `main`, so pass it explicitly when the repo's default branch is different or when the work builds on another branch.
 - Write the task as a complete, standalone brief: the goal, the relevant files and the commands that check the work (tests, typecheck). The cloud agent can't see this conversation.
-- To compare Codex and Claude, use `--agent claude,codex`. Use `--agent all` only when the user also wants experimental Antigravity. Each agent uses the user's own plan quota.
+- To compare Codex and Claude, use `--agent claude,codex`. Use `--agent all` only when the user also wants experimental Antigravity. `all` never includes Kiro; name it (`--agent codex,kiro`) when the user asks for it. Each agent uses the user's own plan quota.
 - `start` returns after launch (Codex can take up to 60 seconds), not when the work is finished. Save the run `id` from the JSON and give it to the user, along with each attempt's `link` (the vendor's session page, if any).
 
 ### Starting Claude: `claude --cloud` or the user's routine
@@ -65,7 +66,7 @@ farcast followup <run> "<message>" --agent <agent> --json  # steer an attempt (m
 farcast stop <run> [--agent <agent>] --json
 ```
 
-Attempt statuses: `queued`, `running`, `done`, `failed`, `stale`, `stopped`. An attempt becomes `done` when `status` or `wait` finds its pushed result. Cloud runs often take 10–40 minutes. Don't poll in a tight loop: use `wait` with a timeout, or check back later. `farcast stop` cannot cancel any remote session; it only marks the attempt stopped locally (and ends the local `agy` CLI). An attempt that already has a result stays `done`. Tell the user to cancel it on chatgpt.com, claude.ai or in the Antigravity app.
+Attempt statuses: `queued`, `running`, `done`, `failed`, `stale`, `stopped`. An attempt becomes `done` when `status` or `wait` finds its pushed result. Cloud runs often take 10–40 minutes. Don't poll in a tight loop: use `wait` with a timeout, or check back later. `farcast stop` cannot cancel any remote session; it only marks the attempt stopped locally (and ends the local `agy` CLI). An attempt that already has a result stays `done`. Tell the user to cancel it on chatgpt.com, claude.ai, in the Antigravity app, or in Kiro web or the IDE.
 
 For `failed` or `stale` attempts, read `farcast logs` before reporting, and quote the relevant error.
 

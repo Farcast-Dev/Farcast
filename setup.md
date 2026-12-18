@@ -114,7 +114,7 @@ This works only if `claudeRoutineId` isn’t also set in `~/.farcast/config.json
 farcast doctor
 ```
 
-Check Git and the agents you configured. If you set up a Claude routine, look for `claude-routine`. If it’s missing, check the routine ID. If it reports a missing token, check the keyring or the environment of the process running Farcast. You can skip Cloudflare, Modal and Antigravity checks for this workflow.
+Check Git and the agents you configured. If you set up a Claude routine, look for `claude-routine`. If it’s missing, check the routine ID. If it reports a missing token, check the keyring or the environment of the process running Farcast. You can skip Cloudflare, Modal, Antigravity and Kiro checks for this workflow.
 
 Try one small task from your clone. Replace `owner/repo` with the GitHub repository and add `--base <branch>` if your base differs from `main`. This starts a real cloud task and asks the agent to push a commit to a handoff branch.
 
@@ -136,7 +136,7 @@ farcast compare abc123
 
 ## Optional setup
 
-[Modal](#modal) · [Antigravity (experimental)](#experimental-antigravity) · [Installation options](#installation-options) · [Configuration](#configuration) · [MCP clients](#mcp-clients) · [Cloudflare Artifacts (experimental)](#experimental-cloudflare-artifacts)
+[Modal](#modal) · [Antigravity (experimental)](#experimental-antigravity) · [Kiro](#kiro) · [Installation options](#installation-options) · [Configuration](#configuration) · [MCP clients](#mcp-clients) · [Cloudflare Artifacts (experimental)](#experimental-cloudflare-artifacts)
 
 ### Modal
 
@@ -181,6 +181,16 @@ Antigravity Remote Agents (`agy`) support is **experimental**. Runs can be slow.
 - agy has no headless mode for remote agents, so Farcast runs its interactive CLI in a detached `tmux` session and never types into it. `farcast status` reports folder-trust prompts. To answer those or check for any other question, run `tmux attach -t farcast-agy-<attempt>`.
 - Limits: remote conversations have no web link of their own, so Farcast shows the conversation ID (resume it with `agy --remote-agent -r <id>`) instead of a link; `stop` ends only the local CLI, because agy has no command to cancel a remote conversation.
 - **Use the default GitHub handoff.** With `--handoff artifacts`, Farcast never puts the write token in the `agy` prompt and expects an `ARTIFACTS_TOKEN` network secret in your `agy` project instead. Artifacts tokens cover a single repo and Farcast creates a new repo for each attempt, so a secret saved in advance cannot authorize the push.
+
+### Kiro
+
+Kiro cloud sessions (`kiro`) are opt-in: `--agent all` runs Claude, Codex and Antigravity only, so name Kiro yourself with `--agent kiro` or a list such as `--agent codex,kiro`.
+
+- Install the Kiro CLI with `curl -fsSL https://cli.kiro.dev/install | bash` (Farcast is verified with `kiro-cli` 3.11.0), then sign in once with `kiro-cli login`. Cloud sessions need a Kiro Pro plan or higher.
+- Connect the GitHub repository to Kiro (install Kiro's GitHub app on it from Kiro web or the IDE) so the cloud session can clone it and push the `farcast/<attempt-id>` handoff branch.
+- Farcast starts the session headlessly with `kiro-cli chat --v3 --no-interactive --cloud --repo owner/name`, sends the prompt on stdin and detaches once the session ID appears. The session keeps running in Kiro's cloud and `wait` picks up the pushed branch. `farcast followup` resumes the same session.
+- Limits: Kiro sessions have no web link, so Farcast shows the session ID instead. `kiro-cli` cannot cancel a cloud session, so `stop` only marks the attempt stopped locally; stop or delete the session in Kiro web or the IDE.
+- `--handoff artifacts` works as it does for Codex: the attempt's expiring write token goes in the prompt.
 
 ### Codex environment override
 

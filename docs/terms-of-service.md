@@ -6,7 +6,7 @@ Farcast runs on your machine. The agents you select run in their providers’ cl
 
 ## Summary
 
-- **Cloud tasks.** Claude Code, Codex and Antigravity use your own accounts. With `--agent all`, all three providers receive the task. Each applies its own usage limits.
+- **Cloud tasks.** Claude Code, Codex, Antigravity and Kiro use your own accounts. With `--agent all`, Anthropic, OpenAI and Google receive the task; Kiro receives it only when you name it (`--agent kiro` or a list such as `--agent codex,kiro`). Each applies its own usage limits.
 - **Returning code.** By default, agents push commits to branches on GitHub. With `--handoff artifacts`, Farcast copies the base branch to Cloudflare and creates a separate repository for each attempt.
 - **Build checks.** Only an explicit `farcast exec` command starts a [Modal sandbox](#modal). Check the upload with `farcast exec --dry-run` first.
 - **Publishing.** `farcast ship` opens a GitHub pull request. Its default title and body can reveal your task. Review [what gets published](#github) before shipping.
@@ -42,6 +42,12 @@ Farcast starts `agy --remote-agent` in a local `tmux` session. It reads the CLI 
 Section 6 of the [Antigravity terms](https://antigravity.google/terms/) permits supported interfaces to the unmodified harness and restricts direct use of credentials outside it, account pooling and use as a raw model proxy. The examples do not specifically address Farcast’s interactive `tmux` workflow. Check [Remote Agents availability and limitations](https://antigravity.google/docs/remote-agents/) for your account.
 
 **Before sharing code**, review Google’s data-use terms and your account settings. Google warns against submitting confidential material and describes circumstances in which people may review interactions. Third-party models may have additional terms. Use the default GitHub handoff for Antigravity unless you can supply the correct [repository token](#cloudflare-artifacts).
+
+## AWS: Kiro
+
+Farcast runs `kiro-cli chat --v3 --no-interactive --cloud --repo owner/name`, sends the prompt on stdin and stops the local CLI once it prints the cloud session ID. The [cloud session](https://kiro.dev/docs/cloud-sessions/) keeps running in Kiro's sandbox, which clones the repository through your connected GitHub account. Follow-ups resume the same session with `--resume-id`. Farcast leaves the `kiro-cli login` to Kiro and cannot cancel a cloud session; stop or delete it in Kiro web or the IDE.
+
+Kiro is offered under the [AWS Customer Agreement](https://aws.amazon.com/agreement/), the [Service Terms](https://aws.amazon.com/service-terms/) and the [AWS Privacy Notice](https://aws.amazon.com/privacy/). The [Kiro CLI](https://kiro.dev/downloads/) documents headless use in scripts and CI. **Before sharing code**, read Kiro's [data protection](https://kiro.dev/docs/privacy-and-security/data-protection/) page: for free and individual plans, content may be used for service improvement unless you opt out.
 
 ## Modal
 

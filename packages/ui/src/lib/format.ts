@@ -1,5 +1,5 @@
 import type { BadgeProps } from "@/components/ui/badge";
-import type { MonitorAgentStatus } from "@/types";
+import type { MonitorAgentItem, MonitorAgentStatus } from "@/types";
 
 export interface StatusStyleMeta {
   label: string;
@@ -119,14 +119,15 @@ export function isSafeHttpUrl(raw: string | null | undefined): raw is string {
   }
 }
 
-const VENDOR_HOSTS: Record<"claude" | "codex" | "agy", readonly string[]> = {
+const VENDOR_HOSTS: Record<MonitorAgentItem["agentKey"], readonly string[]> = {
   claude: ["claude.ai"],
   codex: ["chatgpt.com"],
   agy: ["antigravity.google", "antigravity.google.com"],
+  kiro: [],
 };
 
 // Stored links can come from agent-influenced output, so only open them on the agent's own vendor host.
-function isVendorHost(raw: string, agentKey: "claude" | "codex" | "agy"): boolean {
+function isVendorHost(raw: string, agentKey: MonitorAgentItem["agentKey"]): boolean {
   const { hostname, protocol } = new URL(raw);
   if (protocol !== "https:") return false;
   const host = hostname.toLowerCase();
@@ -140,7 +141,7 @@ function isVendorHost(raw: string, agentKey: "claude" | "codex" | "agy"): boolea
 export function resolveRemoteSessionUrl(agent: {
   link: string | null;
   sessionId: string | null;
-  agentKey: "claude" | "codex" | "agy";
+  agentKey: MonitorAgentItem["agentKey"];
 }): string | null {
   if (isSafeHttpUrl(agent.link) && isVendorHost(agent.link, agent.agentKey)) {
     // ChatGPT moved Codex task pages from /codex/tasks/<id> to /local/<id>; the old
@@ -158,7 +159,7 @@ export function resolveRemoteSessionUrl(agent: {
       ? `https://chatgpt.com/local/${encodeURIComponent(sid)}`
       : "https://chatgpt.com/codex";
   }
-  // Antigravity remote conversations have no per-conversation page to open.
+  // Antigravity and Kiro cloud sessions have no per-session page to open.
   return null;
 }
 

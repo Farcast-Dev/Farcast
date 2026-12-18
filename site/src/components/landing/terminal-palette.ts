@@ -11,7 +11,7 @@ export const TERMINAL_PALETTE = palette([
   "#199e70", // 4 codex and ok (--chart-3)
   "#d95926", // 5 claude (--chart-2)
   "#ff5b5b", // 6 failure (dark --destructive)
-  "#d55181", // 7 (--chart-5)
+  "#d55181", // 7 kiro (--chart-5)
   "#ffffff", // 8 white
   "#ffffff", // 9 you
   "#4591f7", // a Farcast (dark --primary)
