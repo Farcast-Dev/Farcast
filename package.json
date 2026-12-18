@@ -1,6 +1,6 @@
 {
   "name": "farcast",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "description": "Farcast CLI and MCP server for orchestrating cloud coding agents (Claude, Codex, agy) via Cloudflare Artifacts",
   "workspaces": [
