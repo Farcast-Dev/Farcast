@@ -28,6 +28,7 @@ export interface ExecOptions {
   timeoutSeconds?: number;
   keepGoing?: boolean;
   allow?: string[];
+  includeSource?: string[];
   env?: Record<string, string>;
   dryRun?: boolean;
   commands: string[];
@@ -269,25 +270,34 @@ export async function executeCompute(
   const root = fs.realpathSync(repo);
   // The checkout may be an agent's untrusted worktree: never run its hooks or fsmonitor.
   const git = await runner.run(
-    ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "ls-files", "-co", "--exclude-standard", "-z"],
+    ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "ls-files", "-t", "-co", "--exclude-standard", "-z"],
     { cwd: root },
   );
   if (git.exitCode) invalid("Run inside a Git repository or use --repo");
   const files: string[] = [],
     excluded: string[] = [];
-  for (const name of new Set(git.stdout.split("\0").filter(Boolean))) {
+  const reviewed = new Set(opts.includeSource);
+  const entries = new Set(git.stdout.split("\0").filter(Boolean));
+  for (const entry of entries) {
+    const name = entry.slice(2);
+    const include = entry.startsWith("H ") && reviewed.has(name) &&
+      /^secrets?\.[cm]?[jt]sx?$/i.test(path.basename(name));
     const file = path.resolve(root, name);
     const stat = fs.lstatSync(file, { throwIfNoEntry: false });
     if (
-      name.split("/").some((p) => sensitive.test(p) || p === "..") ||
+      name.split("/").some((p, i, parts) => p === ".." || (sensitive.test(p) && !(include && i === parts.length - 1))) ||
       !stat?.isFile() ||
       stat.nlink > 1 ||
       fs.realpathSync(file) !== file ||
       !file.startsWith(root + path.sep)
     ) {
       excluded.push(name);
-    } else files.push(name);
+    } else {
+      files.push(name);
+      if (include) reviewed.delete(name);
+    }
   }
+  if (reviewed.size) invalid("--include-source requires an exact tracked secret(s).js or .ts source path outside sensitive directories");
   const env = checked.env;
   const envValues = Object.values(env);
   const plan = makePlan(opts, config, checked, root, files, excluded);

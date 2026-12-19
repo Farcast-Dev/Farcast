@@ -913,8 +913,9 @@ export class ArtifactsHandoffProvider implements HandoffProvider {
       if (commits && commits[0]?.sha) {
         return commits[0].sha;
       }
-    } catch {
+    } catch (error) {
       // Fall through to git ls-remote fallback below.
+      if (params.strict && !attempt.artifactsRemote) throw error;
     }
 
     if (!attempt.artifactsRemote) return null;
@@ -933,11 +934,15 @@ export class ArtifactsHandoffProvider implements HandoffProvider {
 
       const res = await this.runner.run(
         ["git", "ls-remote", "--", attempt.artifactsRemote, `refs/heads/${branch}`],
-        { env: gitBearerAuthEnv(token.plaintext) }
+        { env: { ...gitBearerAuthEnv(token.plaintext), GIT_TERMINAL_PROMPT: "0" }, timeoutMs: 60_000 }
       );
+      if (params.strict && res.exitCode !== 0) throw new Error(res.stderr.trim() || `git ls-remote exited ${res.exitCode}`);
       if (res.exitCode !== 0) return null;
       return parseLsRemoteSha(res.stdout, branch);
-    } catch {
+    } catch (error) {
+      if (params.strict) throw new FarcastError("UNAVAILABLE", redactSecrets(
+        `Cannot check Artifacts handoff: ${error instanceof Error ? error.message : String(error)}`, [ephemeralPlaintext]
+      ));
       return null;
     } finally {
       if (ephemeralTokenId) {

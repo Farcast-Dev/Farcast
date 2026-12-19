@@ -2,10 +2,13 @@ import {
   EXIT_CODE,
   FarcastError,
   type AdapterStatusResult,
+  type AttemptLinks,
+  type AttemptRecord,
   type AttemptStatus,
   type CleanResult,
   type CompareResult,
   type DoctorResult,
+  type EventRecord,
   type ExecVerdict,
   type ExitCode,
   type GcResult,
@@ -113,9 +116,55 @@ export function formatTable(headers: readonly string[], rows: readonly (readonly
   return lines.join("\n");
 }
 
-export function formatStartResult(run: RunWithAttempts, options: { copied?: boolean } = {}): string {
+export function attemptLinks(a: AttemptRecord): AttemptLinks {
+  return a.links ?? {
+    session: a.link, sessionId: a.sessionId, branch: null, commit: null,
+    pr: a.prUrl, worktree: a.worktreePath, instructions: null,
+  };
+}
+
+export function formatLinks(a: AttemptRecord): string {
+  const links = attemptLinks(a);
+  const lines = [`  ${a.agent} (${a.id})`];
+  if (links.session) lines.push(`    Session: ${links.session}`);
+  if (links.sessionId) lines.push(`    Session ID: ${links.sessionId}`);
+  if (links.instructions) lines.push(`    ${links.instructions}`);
+  if (!links.session && !links.instructions) lines.push("    No session URL available.");
+  if (links.branch) lines.push(`    Branch: ${links.branch}`);
+  if (links.commit) lines.push(`    Commit: ${links.commit}`);
+  if (links.pr) lines.push(`    PR: ${links.pr}`);
+  if (links.worktree) lines.push(`    Worktree: ${links.worktree}`);
+  return lines.join("\n");
+}
+
+function formatAttemptDetails(a: AttemptRecord): string {
+  const lines = [formatLinks(a)];
+  const s = a.sync;
+  if (s) {
+    lines.push(
+      `    Sync: ${s.phase} | last check: ${s.lastCheckedAt} | last progress: ${s.lastProgressAt} | next check: ${s.nextCheckAt ?? "-"}`,
+      `    Provider: ${s.providerState} | last check: ${s.lastProviderCheckAt ?? "-"} | consecutive failures: ${s.consecutiveFailures}`
+    );
+    if (s.error) lines.push(`    Sync error: ${redactSecrets(s.error)}`);
+  }
+  return lines.join("\n");
+}
+
+export function formatNotifications(events: EventRecord[]): string {
+  if (!events.length) return "No pending notifications.";
+  return formatTable(["ID", "TIME", "ATTEMPT", "KIND", "MESSAGE"],
+    events.map(e => [String(e.id), e.time, e.attemptId, e.kind, redactSecrets(e.message)]));
+}
+
+export function formatStartResult(run: RunWithAttempts, options: {
+  copied?: boolean;
+  worker?: { pid: number };
+  workerError?: { message: string; resumeCommand: string };
+} = {}): string {
   const lines: string[] = [
     `Started run ${run.id}`,
+    ...(run.monitorUrl ? [`  Monitor: ${run.monitorUrl} (start with farcast ui --open if needed)`] : []),
+    ...(run.monitorSignInUrl ? [`  Dashboard sign-in (single use, 10 min): ${run.monitorSignInUrl}`] : []),
     `  Repo:    ${run.repo} (base: ${run.baseBranch})`,
     `  Handoff: ${run.handoffMode}`,
     `  Task:    ${truncate(run.task, 100)}`,
@@ -127,11 +176,19 @@ export function formatStartResult(run: RunWithAttempts, options: { copied?: bool
     a.agent,
     formatStatusBadge(a.status),
     a.handoffBranch,
-    a.sessionId ?? "-",
-    a.link ?? "-",
   ]);
 
-  lines.push(formatTable(["ATTEMPT", "AGENT", "STATUS", "BRANCH", "SESSION", "LINK"], rows));
+  lines.push(formatTable(["ATTEMPT", "AGENT", "STATUS", "BRANCH"], rows), ...run.attempts.map(formatAttemptDetails));
+
+  const waits = run.attempts.flatMap((a) => a.waitCommand ? [`  ${a.waitCommand}`] : []);
+  if (options.worker) {
+    lines.push("", `Watching in the background (PID ${options.worker.pid})`);
+  } else if (options.workerError) {
+    lines.push("", `Monitoring unavailable: ${options.workerError.message}`,
+      `The run already started. Resume monitoring with ${options.workerError.resumeCommand}`);
+  } else if (waits.length) {
+    lines.push("", "Run each wait in its own shell:", ...waits);
+  }
 
   for (const a of run.attempts) {
     if (!a.pendingCommand) continue;
@@ -141,7 +198,7 @@ export function formatStartResult(run: RunWithAttempts, options: { copied?: bool
       "",
       `  ${a.pendingCommand}`,
       "",
-      "Run it in a terminal. Farcast picks up the result from the handoff branch on its own;",
+      `Run it in a terminal. Check the handoff branch with \`farcast status ${run.id}\`.`,
       `\`farcast attach ${run.id} <session-url>\` is optional and adds the link and follow-ups.`
     );
   }
@@ -177,7 +234,7 @@ export function formatListResult(runs: readonly RunWithAttempts[], nowMs: number
     ];
   });
 
-  return formatTable(["RUN", "AGE", "REPO", "ATTEMPTS", "TASK"], rows);
+  return formatTable(["RUN", "CREATED AGO", "REPO", "ATTEMPTS", "TASK"], rows);
 }
 
 export function formatStatusResult(result: StatusResult, nowMs: number = Date.now()): string {
@@ -194,7 +251,7 @@ export function formatStatusResult(result: StatusResult, nowMs: number = Date.no
     const rows = entry.attempts.map((report) => {
       const a = report.attempt;
       const changedLabel = report.changed ? `${report.previousStatus} -> ${a.status}` : "-";
-      const detail = report.message ?? a.error ?? a.link ?? "-";
+      const detail = report.message ?? a.error ?? "-";
       return [
         a.agent,
         a.id,
@@ -209,9 +266,9 @@ export function formatStatusResult(result: StatusResult, nowMs: number = Date.no
     const table =
       rows.length === 0
         ? "  (no attempts)"
-        : formatTable(["AGENT", "ATTEMPT", "STATUS", "CHANGED", "AGE", "SHA", "DETAIL"], rows);
+        : formatTable(["AGENT", "ATTEMPT", "STATUS", "CHANGED", "UPDATED AGO", "SHA", "DETAIL"], rows);
 
-    sections.push([header, taskLine, table].join("\n"));
+    sections.push([header, taskLine, table, ...entry.attempts.map(r => formatAttemptDetails(r.attempt))].join("\n"));
   }
 
   return sections.join("\n\n");
@@ -394,7 +451,7 @@ export function formatCleanResult(result: CleanResult): string {
     String(item.tokensRevoked),
     item.worktreeRemoved ? "removed" : "skipped",
   ]);
-  lines.push(formatTable(["AGENT", "ATTEMPT", "ARTIFACTS", "TOKENS REVOKED", "WORKTREE"], rows));
+  lines.push(formatTable(["AGENT", "ATTEMPT", result.handoffMode === "github" ? "GITHUB BRANCH" : "ARTIFACTS", "TOKENS REVOKED", "WORKTREE"], rows));
   for (const item of result.cleanedAttempts) {
     if (item.handoffSkipped) lines.push(`NOTE ${item.agent} (${item.attemptId}): ${item.handoffSkipped}`);
     if (item.warning) lines.push(`WARNING ${item.agent} (${item.attemptId}): ${item.warning}`);

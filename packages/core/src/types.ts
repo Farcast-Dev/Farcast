@@ -101,7 +101,30 @@ export interface RunRecord {
   updatedAt: string;
 }
 
+export interface SyncHealth {
+  phase: string;
+  lastCheckedAt: string;
+  lastProgressAt: string;
+  nextCheckAt: string | null;
+  consecutiveFailures: number;
+  error: string | null;
+  providerState: string;
+  lastProviderCheckAt: string | null;
+}
+
+export interface AttemptLinks {
+  session: string | null;
+  branch: string | null;
+  commit: string | null;
+  pr: string | null;
+  worktree: string | null;
+  sessionId: string | null;
+  instructions: string | null;
+}
+
 export interface AttemptRecord {
+  sync?: SyncHealth;
+  links?: AttemptLinks;
   id: string;
   runId: string;
   agent: AgentName;
@@ -129,6 +152,8 @@ export interface AttemptRecord {
    * the user runs in a real terminal before `farcast attach`.
    */
   pendingCommand?: string;
+  /** Returned by start for active attempts only. */
+  waitCommand?: string;
   /** Latest `farcast exec --run` result for this attempt's pulled worktree. */
   execVerdict?: ExecVerdict | null;
   /** Head branch of the attempt's PR. Once it is the handoff branch it stays so, keeping that branch protected. */
@@ -152,6 +177,7 @@ export interface ExecVerdict {
 }
 
 export type EventKind =
+  | "sync"
   | "created"
   | "artifacts_ready"
   | "launched"
@@ -175,6 +201,8 @@ export interface EventRecord {
 }
 
 export interface RunWithAttempts extends RunRecord {
+  monitorUrl?: string;
+  monitorSignInUrl?: string;
   attempts: AttemptRecord[];
 }
 
@@ -229,6 +257,8 @@ export interface AdapterLaunchResult {
 }
 
 export interface AdapterStatusResult {
+  checkError?: string;
+  needsInput?: boolean;
   state: "running" | "done" | "failed" | "stopped" | "unknown";
   message?: string;
   doneSha?: string | null;
@@ -285,7 +315,13 @@ export interface ListOptions {
   limit?: number;
 }
 
+export const SUBSCRIBER_PATTERN = /^(?!-)[\w.:@/-]{1,160}$/;
+
 export interface StatusOptions {
+  waitDelayMs?: number;
+  agent?: AgentName;
+  includeStale?: boolean;
+  subscriber?: string;
   runId?: string;
   changed?: boolean;
   staleTimeoutSeconds?: number;
@@ -412,6 +448,8 @@ export interface ShipResult {
 export interface CleanOptions {
   runId: string;
   agent?: AgentName;
+  /** Allow deletion of handoff commits that have never been pulled. */
+  discard?: boolean;
   rotateAgySecret?: boolean;
   /** Remove checkouts with local work and delete handoff branches that a shipped PR still uses. */
   force?: boolean;
@@ -422,6 +460,7 @@ export interface CleanOptions {
 export interface CleanResult {
   runId: string;
   dryRun?: boolean;
+  handoffMode?: HandoffMode;
   cleanedAttempts: Array<{
     attemptId: string;
     agent: AgentName;
@@ -534,6 +573,8 @@ export type MonitorAgentStatus =
   | "stopped";
 
 export interface MonitorAgentItem {
+  sync?: SyncHealth;
+  links?: AttemptLinks;
   id: string;
   runId: string;
   agent: "Claude" | "Codex" | "Antigravity" | "Kiro";
@@ -572,6 +613,7 @@ export interface MonitorEventItem {
 }
 
 export interface MonitorRunSummary {
+  canDeleteHistory?: boolean;
   id: string;
   task: string;
   repo: string;

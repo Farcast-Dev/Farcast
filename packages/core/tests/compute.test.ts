@@ -37,7 +37,7 @@ function makeFakeRepo(files: Record<string, string> = { "README.md": "hello\n" }
         expect(cmd.slice(0, 5)).toEqual(["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]);
         return {
           exitCode: 0,
-          stdout: fileNames.join("\0") + "\0",
+          stdout: fileNames.map(name => (name.startsWith("untracked/") ? "? " : "H ") + name).join("\0") + "\0",
           stderr: "",
           timedOut: false,
         };
@@ -48,6 +48,17 @@ function makeFakeRepo(files: Record<string, string> = { "README.md": "hello\n" }
 
   return { root, runner };
 }
+
+test("only explicitly reviewed tracked source can override the secrets filename filter", async () => {
+  const source = "packages/fakes/seed/secrets.ts";
+  const denied = ["untracked/secrets.ts", ".aws/secrets.ts", "secrets.json", ".env", "secret.key"];
+  const {root, runner} = makeFakeRepo(Object.fromEntries([source, ...denied].map(name => [name, "fixture"])));
+  const preview = (includeSource: string[]) =>
+    executeCompute({repo: root, commands: [], dryRun: true, includeSource}, {}, runner);
+  expect((await preview([])).plan.files).toEqual([]);
+  expect((await preview([source])).plan.files).toEqual([source]);
+  for (const name of denied) await expectUsageError(() => preview([name]));
+});
 
 async function expectUsageError(fn: () => Promise<unknown>): Promise<FarcastError> {
   try {

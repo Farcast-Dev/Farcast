@@ -1,3 +1,4 @@
+import { kiroSessionUrl } from "../../../core/src/session-links.ts";
 import type { BadgeProps } from "@/components/ui/badge";
 import type { MonitorAgentItem, MonitorAgentStatus } from "@/types";
 
@@ -113,7 +114,7 @@ export function isSafeHttpUrl(raw: string | null | undefined): raw is string {
   if (!raw) return false;
   try {
     const parsed = new URL(raw);
-    return parsed.protocol === "https:" || parsed.protocol === "http:";
+    return !parsed.username && !parsed.password && (parsed.protocol === "https:" || parsed.protocol === "http:");
   } catch {
     return false;
   }
@@ -139,16 +140,20 @@ function isVendorHost(raw: string, agentKey: MonitorAgentItem["agentKey"]): bool
  * agent card opens its remote session directly on the vendor's website.
  */
 export function resolveRemoteSessionUrl(agent: {
+  links?: MonitorAgentItem["links"];
   link: string | null;
   sessionId: string | null;
   agentKey: MonitorAgentItem["agentKey"];
 }): string | null {
-  if (isSafeHttpUrl(agent.link) && isVendorHost(agent.link, agent.agentKey)) {
+  if (agent.agentKey === "kiro") return kiroSessionUrl(agent.links ? agent.links.sessionId : agent.sessionId);
+  const link = agent.links ? agent.links.session : agent.link;
+  if (isSafeHttpUrl(link) && isVendorHost(link, agent.agentKey)) {
     // ChatGPT moved Codex task pages from /codex/tasks/<id> to /local/<id>; the old
     // path now redirects to the home page, so rewrite links stored by older runs.
-    return agent.link.replace(/^https:\/\/chatgpt\.com\/codex\/tasks\//, "https://chatgpt.com/local/");
+    return link.replace(/^https:\/\/chatgpt\.com\/codex\/tasks\//, "https://chatgpt.com/local/");
   }
-  const sid = agent.sessionId?.trim();
+  const sid = (agent.links ? agent.links.sessionId : agent.sessionId)?.trim();
+  if (agent.links && !sid) return null;
   if (agent.agentKey === "claude") {
     return sid
       ? `https://claude.ai/code/${encodeURIComponent(sid)}`
@@ -159,7 +164,7 @@ export function resolveRemoteSessionUrl(agent: {
       ? `https://chatgpt.com/local/${encodeURIComponent(sid)}`
       : "https://chatgpt.com/codex";
   }
-  // Antigravity and Kiro cloud sessions have no per-session page to open.
+  // An Antigravity ID alone does not establish the account and project.
   return null;
 }
 

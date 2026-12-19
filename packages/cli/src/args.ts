@@ -2,6 +2,7 @@ import pkg from "../package.json";
 import {
   EXIT_CODE,
   FarcastError,
+  SUBSCRIBER_PATTERN,
   type AgentName,
   type AgentSelection,
   type AttachOptions,
@@ -39,11 +40,16 @@ export const COMMAND_NAMES = [
   "start",
   "list",
   "status",
+  "sync",
+  "notifications",
+  "links",
+  "open",
   "followup",
   "attach",
   "stop",
   "pull",
   "wait",
+  "watch",
   "compare",
   "ship",
   "clean",
@@ -57,6 +63,7 @@ export const COMMAND_NAMES = [
 export type CommandName = (typeof COMMAND_NAMES)[number];
 
 export interface UiOptions {
+  link?: boolean;
   port: number;
   host: string;
   open: boolean;
@@ -65,14 +72,21 @@ export interface UiOptions {
 /** Where `start` reads its task when it is not given inline; `commands.ts` resolves it into `options.task`. */
 export type TaskSource = { file: string } | "stdin";
 
+type WorkerFlags = { background?: boolean; notify?: "desktop" };
+
 export type ParsedCommand =
-  | { kind: "command"; command: "start"; options: StartOptions; taskSource?: TaskSource; json: boolean }
+  | { kind: "command"; command: "start"; options: StartOptions & WorkerFlags; taskSource?: TaskSource; json: boolean }
   | { kind: "command"; command: "list"; options: ListOptions; json: boolean }
   | { kind: "command"; command: "status"; options: StatusOptions; json: boolean }
+  | { kind: "command"; command: "sync"; options: { runId?: string }; json: boolean }
+  | { kind: "command"; command: "notifications"; options: { runId: string; subscriber: string; ack?: number }; json: boolean }
+  | { kind: "command"; command: "links"; options: { runId: string }; json: boolean }
+  | { kind: "command"; command: "open"; options: { runId: string; agent: AgentName }; json: boolean }
   | { kind: "command"; command: "followup"; options: FollowupOptions; json: boolean }
   | { kind: "command"; command: "attach"; options: AttachOptions; json: boolean }
   | { kind: "command"; command: "stop"; options: StopOptions; json: boolean }
   | { kind: "command"; command: "pull"; options: PullOptions; json: boolean }
+  | { kind: "command"; command: "watch"; options: WorkerFlags & { runId: string; timeoutSeconds?: number }; json: boolean }
   | { kind: "command"; command: "wait"; options: WaitOptions; json: boolean }
   | { kind: "command"; command: "compare"; options: { runId: string; file?: string }; json: boolean }
   | { kind: "command"; command: "ship"; options: ShipOptions; json: boolean }
@@ -99,9 +113,11 @@ Global flags:
   -v, --version          Show CLI version
 
 Commands:
-  start      Launch a new run on one, some, or all agents
+  start      Launch a new run on one or more agents
              farcast start --agent <claude|codex|agy|kiro|all|codex,kiro> [--repo <github-repo>] [options] "<task>"
-             all = claude, codex, agy; add kiro explicitly (e.g. --agent codex,kiro)
+             all = claude, codex. Name agy and kiro explicitly (e.g. --agent codex,kiro)
+             --background [--notify desktop] starts one temporary worker for this run
+             Returns the local monitorUrl and a separate waitCommand for each active attempt
              Task: "<task>", --task "<task>", --task - (stdin), or --task-file <path> (exactly one)
              --repo defaults to the current clone's origin remote
              Options: --base <branch> --handoff <github|artifacts> (default: github) --env <codex-env>
@@ -111,8 +127,21 @@ Commands:
              farcast list [--agent <claude|codex|agy|kiro>] [--status <status>] [--limit <n>]
 
   status     Poll and show status for one or all active runs
-             farcast status [<run>] [--changed] [--stale-timeout <sec>]
+             farcast status [<run>] [--changed [--subscriber NAME]] [--stale-timeout <sec>]
+             Use a subscriber name to track changes independently.
              Without <run>, attempts stale for longer than the stale timeout are listed, not re-checked
+
+  sync       Refresh attempt status once and exit
+             farcast sync [<run>]
+
+  notifications  List pending events or acknowledge one event for a subscriber
+             farcast notifications <run> --subscriber NAME [--ack ID]
+
+  links      Show session and result links for every attempt
+             farcast links <run>
+
+  open       Open a trusted agent session URL or print fallback details
+             farcast open <run> --agent <claude|codex|agy|kiro>
 
   followup   Send a follow-up message to an active attempt
              farcast followup <run> "<message>" [--agent <claude|codex|agy|kiro>]
@@ -131,6 +160,10 @@ Commands:
   wait       Wait until a run's attempt(s) reach a terminal state
              farcast wait <run> [--timeout <sec>] [--interval <sec>] [--agent <claude|codex|agy|kiro>]
 
+  watch      Monitor an existing run without relaunching agents
+             farcast watch <run> [--background] [--notify desktop] [--timeout <sec>]
+             Watches in the foreground by default. --background returns the worker PID.
+
   compare    Show a side-by-side diff summary across attempts in a run
              farcast compare <run> [--file <path>]
              Adds commit counts, shared/unique files, exec verdicts; --file prints each
@@ -141,9 +174,10 @@ Commands:
                           [--branch <name>] [--no-draft]
              Pushes the checkout's HEAD to farcast-pr/<run>-<agent> unless --branch.
 
-  clean      Delete Cloudflare Artifacts repo, revoke tokens, and remove local worktrees
+  clean      Delete handoff branches or Artifacts repos, revoke tokens, and remove local worktrees
              farcast clean <run> [--agent <claude|codex|agy|kiro>] [--rotate-agy-secret]
-                          [--dry-run] [--force]
+                          [--dry-run] [--force] [--discard]
+             Refuses unpulled results unless --discard.
              Refuses checkouts with local work and keeps a handoff branch a PR uses, unless --force.
              --rotate-agy-secret only records a reminder; rotate the agy secret yourself
 
@@ -152,7 +186,7 @@ Commands:
 
   exec       Run shell commands in a disposable Modal sandbox (modal setup)
              farcast exec [--repo DIR | --run <run> [--agent <claude|codex|agy|kiro>]]
-               [--workdir DIR] [--dry-run] [--keep-going]
+               [--workdir DIR] [--dry-run] [--keep-going] [--include-source PATH]...
                [--image IMAGE] [--allow HOST]... [--env KEY=VALUE]... [--cpu VCPU]
                [--memory GiB] [--timeout SECONDS] [--json] -- "command" ["command"...]
              Uploads eligible working files, including untracked files. Review --dry-run first.
@@ -167,6 +201,7 @@ Commands:
 
   ui         Start the live Farcast monitor web UI
              farcast ui [--port <port>] [--host <host>] [--open]
+             farcast ui --link prints a single-use sign-in link for the default monitor
 
 Exit codes:
   0  Success
@@ -295,6 +330,14 @@ function getBooleanFlag(flags: Map<string, string | boolean>, name: string): boo
   return flags.get(name) === true;
 }
 
+function workerFlags(flags: ParsedTokens["flags"], command: "start" | "watch"): WorkerFlags {
+  const background = getBooleanFlag(flags, "--background");
+  const notify = getStringFlag(flags, "--notify");
+  if (notify !== undefined && notify !== "desktop") usageError("Expected --notify desktop");
+  if (notify && command === "start" && !background) usageError("start --notify requires --background");
+  return { ...(background ? { background } : {}), ...(notify ? { notify } : {}) };
+}
+
 function parseAgent(value: string, flagName = "--agent"): AgentName {
   if ((VALID_AGENTS as readonly string[]).includes(value)) {
     return value as AgentName;
@@ -375,6 +418,12 @@ function requireNonEmpty(value: string | undefined, label: string): string {
     usageError(`Missing required ${label}`);
   }
   return value;
+}
+
+function parseSubscriber(flags: ParsedTokens["flags"]): string {
+  const name = requireNonEmpty(getStringFlag(flags, "--subscriber"), "--subscriber").trim();
+  if (!SUBSCRIBER_PATTERN.test(name)) usageError("Invalid --subscriber name");
+  return name;
 }
 
 function assertMaxPositionals(positionals: readonly string[], max: number, command: CommandName): void {
@@ -469,6 +518,8 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
         "--agy-model": { type: "string" },
         "--task": { type: "string" },
         "--task-file": { type: "string" },
+        "--background": { type: "boolean" },
+        "--notify": { type: "string" },
       });
       const finalJson = json || parsed.json;
       if (parsed.help) return { kind: "help", command, json: finalJson };
@@ -517,7 +568,8 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
       const project = getStringFlag(parsed.flags, "--project");
       const agyModel = getStringFlag(parsed.flags, "--agy-model");
 
-      const options: StartOptions = {
+      const options: StartOptions & WorkerFlags = {
+        ...workerFlags(parsed.flags, command),
         agent,
         ...(repoRaw !== undefined ? { repo: repoRaw } : {}),
         task,
@@ -554,9 +606,40 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
       return { kind: "command", command, options, json: finalJson };
     }
 
+    case "sync":
+    case "links":
+    case "open":
+    case "notifications": {
+      const parsed = parseTokens(rest, {
+        ...(command === "open" ? { "--agent": { type: "string" } } : {}),
+        ...(command === "notifications" ? { "--subscriber": { type: "string" }, "--ack": { type: "string" } } : {}),
+      });
+      assertMaxPositionals(parsed.positionals, 1, command);
+      const finalJson = json || parsed.json;
+      if (command === "sync" && !parsed.positionals.length) {
+        return { kind: "command", command, options: {}, json: finalJson };
+      }
+      const runId = requireNonEmpty(parsed.positionals[0], `<run> argument for "${command}"`);
+      if (command === "open") {
+        const agent = parseAgent(requireNonEmpty(getStringFlag(parsed.flags, "--agent"), "--agent"));
+        return { kind: "command", command, options: { runId, agent }, json: finalJson };
+      }
+      if (command === "notifications") {
+        const subscriber = parseSubscriber(parsed.flags);
+        const raw = getStringFlag(parsed.flags, "--ack");
+        if (raw !== undefined && (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(Number(raw)))) {
+          usageError("Expected a positive integer event ID for --ack");
+        }
+        const options = { runId, subscriber, ...(raw !== undefined ? { ack: Number(raw) } : {}) };
+        return { kind: "command", command, options, json: finalJson };
+      }
+      return { kind: "command", command, options: { runId }, json: finalJson };
+    }
+
     case "status": {
       const parsed = parseTokens(rest, {
         "--changed": { type: "boolean" },
+        "--subscriber": { type: "string" },
         "--stale-timeout": { type: "string" },
       });
       const finalJson = json || parsed.json;
@@ -565,11 +648,13 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
 
       const runId = parsed.positionals[0];
       const changed = getBooleanFlag(parsed.flags, "--changed");
+      if (parsed.flags.has("--subscriber") && !changed) usageError("--subscriber requires --changed");
       const staleRaw = getStringFlag(parsed.flags, "--stale-timeout");
 
       const options: StatusOptions = {
         ...(runId !== undefined ? { runId } : {}),
         ...(changed ? { changed: true } : {}),
+        ...(parsed.flags.has("--subscriber") ? { subscriber: parseSubscriber(parsed.flags) } : {}),
         ...(staleRaw !== undefined
           ? { staleTimeoutSeconds: parsePositiveNumber(staleRaw, "--stale-timeout") }
           : {}),
@@ -661,6 +746,24 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
       return { kind: "command", command, options, json: finalJson };
     }
 
+    case "watch": {
+      const parsed = parseTokens(rest, {
+        "--background": { type: "boolean" },
+        "--notify": { type: "string" },
+        "--timeout": { type: "string" },
+      });
+      assertMaxPositionals(parsed.positionals, 1, command);
+      const timeout = getStringFlag(parsed.flags, "--timeout");
+      return {
+        kind: "command", command, json: json || parsed.json,
+        options: {
+          runId: requireNonEmpty(parsed.positionals[0], '<run> argument for "watch"'),
+          ...workerFlags(parsed.flags, command),
+          ...(timeout !== undefined ? { timeoutSeconds: parsePositiveNumber(timeout, "--timeout") } : {}),
+        },
+      };
+    }
+
     case "wait": {
       const parsed = parseTokens(rest, {
         "--timeout": { type: "string" },
@@ -749,6 +852,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
       const parsed = parseTokens(rest, {
         "--agent": { type: "string" },
         "--rotate-agy-secret": { type: "boolean" },
+        "--discard": { type: "boolean" },
         "--dry-run": { type: "boolean" },
         "--force": { type: "boolean" },
       });
@@ -766,6 +870,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
         runId,
         ...(agentRaw !== undefined ? { agent: parseAgent(agentRaw) } : {}),
         ...(rotateAgySecret ? { rotateAgySecret: true } : {}),
+        ...(getBooleanFlag(parsed.flags, "--discard") ? { discard: true } : {}),
         ...(dryRun ? { dryRun: true } : {}),
         ...(force ? { force: true } : {}),
       };
@@ -798,18 +903,20 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
     case "exec": {
       const split = rest.indexOf("--");
       const allow: string[] = [];
+      const includeSource: string[] = [];
       const envEntries: string[] = [];
       const string = { type: "string" } as const;
       const parsed = parseTokens(split < 0 ? rest : rest.slice(0, split), {
         "--repo": string, "--run": string, "--agent": string, "--workdir": string, "--image": string,
         "--cpu": string, "--memory": string, "--timeout": string,
         "--allow": { ...string, collect: allow },
+        "--include-source": { ...string, collect: includeSource },
         "--env": { ...string, collect: envEntries },
         "--dry-run": { type: "boolean" }, "--keep-going": { type: "boolean" },
       });
       if (parsed.help) return { kind: "help", command, json: json || parsed.json };
       const { flags } = parsed;
-      if ([...flags.values(), ...allow, ...envEntries].some(v => typeof v === "string" && (!v.trim() || v.startsWith("--"))))
+      if ([...flags.values(), ...allow, ...includeSource, ...envEntries].some(v => typeof v === "string" && (!v.trim() || v.startsWith("--"))))
         usageError("Missing exec option value");
       const env: Record<string, string> = Object.create(null);
       for (const entry of envEntries) {
@@ -833,6 +940,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
         ...(agentRaw !== undefined ? { agent: parseAgent(agentRaw) } : {}),
         cpu: number("--cpu"), memoryGiB: flags.has("--memory") ? Number(value("--memory")?.replace(/GiB$/i, "")) : undefined,
         timeoutSeconds: number("--timeout"), allow, commands,
+        ...(includeSource.length ? { includeSource } : {}),
         ...(envEntries.length > 0 ? { env } : {}),
         dryRun: flags.has("--dry-run"), keepGoing: flags.has("--keep-going") || undefined,
       }};
@@ -873,6 +981,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
         "--port": { type: "string" },
         "--host": { type: "string" },
         "--open": { type: "boolean" },
+        "--link": { type: "boolean" },
       });
       const finalJson = json || parsed.json;
       if (parsed.help) return { kind: "help", command, json: finalJson };
@@ -888,7 +997,10 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
       }
       const host = hostRaw?.trim() || "127.0.0.1";
 
+      const link = getBooleanFlag(parsed.flags, "--link");
+      if (link && (portRaw || hostRaw || open)) usageError("--link cannot be combined with --host, --port or --open");
       const options: UiOptions = {
+        ...(link ? { link } : {}),
         port,
         host,
         open,

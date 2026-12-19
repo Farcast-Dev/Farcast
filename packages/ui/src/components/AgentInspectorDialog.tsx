@@ -1,8 +1,6 @@
 import {
   AlertCircle,
   BookMarked,
-  Check,
-  Copy,
   ExternalLink,
   FolderGit2,
   GitBranch,
@@ -12,6 +10,7 @@ import {
   Timer,
 } from "lucide-react";
 import * as React from "react";
+import { CopyButton } from "@/components/CopyButton";
 import { AgentLogo } from "@/components/AgentIcons";
 import { AttemptChanges } from "@/components/AttemptChanges";
 import { attemptArtifactsRepo } from "@/components/repo/ArtifactsScope";
@@ -35,6 +34,7 @@ import {
   attemptEndAt,
   formatClock,
   formatElapsed,
+  isSafeHttpUrl,
   resolveRemoteSessionUrl,
 } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -54,37 +54,6 @@ export interface AgentInspectorDialogProps {
   onClose: () => void;
   /** Opens the attempt's Artifacts repo in the full-width repository browser. */
   onBrowseRepo?: (agent: MonitorAgentItem) => void;
-}
-
-function CopyButton({ value, label }: { value: string; label: string }): React.ReactElement {
-  const [copied, setCopied] = React.useState(false);
-
-  React.useEffect(() => {
-    if (!copied) return;
-    const timer = window.setTimeout(() => setCopied(false), 1600);
-    return () => window.clearTimeout(timer);
-  }, [copied]);
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(true);
-    } catch {
-      // Clipboard may be restricted in sandboxed previews.
-    }
-  };
-
-  return (
-    <Button
-      variant="ghost"
-      size="icon-xs"
-      onClick={handleCopy}
-      aria-label={`Copy ${label}`}
-      title={copied ? "Copied" : `Copy ${label}`}
-    >
-      {copied ? <Check className="text-success-foreground" /> : <Copy />}
-    </Button>
-  );
 }
 
 // One request per opened attempt; cleared when the dialog closes so reopening fetches a fresh tail.
@@ -148,13 +117,15 @@ function MetadataField({ label, children }: { label: string; children: React.Rea
 }
 
 function MetadataGrid({ agent }: { agent: MonitorAgentItem }): React.ReactElement {
+  const sessionId = agent.links ? agent.links.sessionId : agent.sessionId;
+  const worktree = agent.links ? agent.links.worktree : agent.worktreePath;
   return (
     <div className="grid grid-cols-1 gap-3 rounded-xl bg-background p-4 text-xs sm:grid-cols-2">
       <MetadataField label="Session ID">
-        <span className="truncate">{agent.sessionId ?? "—"}</span>
-        {agent.sessionId && <CopyButton value={agent.sessionId} label="session ID" />}
+        <span className="truncate">{sessionId ?? "—"}</span>
+        {sessionId && <CopyButton value={sessionId} label="session ID" />}
       </MetadataField>
-      {agent.awaitingAttach && (
+      {agent.awaitingAttach && !agent.links?.instructions && (
         <MetadataField label="Optional attach">
           <span className="truncate">farcast attach {agent.runId} &lt;session-url&gt;</span>
         </MetadataField>
@@ -169,9 +140,17 @@ function MetadataGrid({ agent }: { agent: MonitorAgentItem }): React.ReactElemen
       </MetadataField>
       <MetadataField label="Worktree path">
         <FolderGit2 className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="truncate">{agent.worktreePath ?? "Not pulled yet"}</span>
-        {agent.worktreePath && <CopyButton value={agent.worktreePath} label="worktree path" />}
+        <span className="truncate" title={worktree ?? undefined}>{worktree ?? "Not pulled yet"}</span>
+        {worktree && <CopyButton value={worktree} label="worktree path" />}
       </MetadataField>
+      {agent.links?.instructions && (
+        <div className="sm:col-span-2">
+          <MetadataField label="Session instructions">
+            <span className="whitespace-pre-wrap break-all">{agent.links.instructions}</span>
+            <CopyButton value={agent.links.instructions} label="session instructions" />
+          </MetadataField>
+        </div>
+      )}
     </div>
   );
 }
@@ -183,7 +162,12 @@ function ExternalLinks({
   agent: MonitorAgentItem;
   onBrowseRepo?: (agent: MonitorAgentItem) => void;
 }): React.ReactElement {
-  const remoteUrl = resolveRemoteSessionUrl(agent);
+  const links = [
+    [resolveRemoteSessionUrl(agent), "Open remote session", ExternalLink],
+    [agent.links?.branch, "View branch", GitBranch],
+    [agent.links?.commit, "View commit", GitCommitHorizontal],
+    [agent.links ? agent.links.pr : agent.prUrl, "View pull request", GitPullRequest],
+  ] as const;
   return (
     <div className="flex flex-wrap gap-2">
       {onBrowseRepo && attemptArtifactsRepo(agent) && (
@@ -192,33 +176,59 @@ function ExternalLinks({
           Browse repository
         </Button>
       )}
-      {remoteUrl && (
+      {links.map(([href, label, Icon]) => isSafeHttpUrl(href) && (
         <Button
+          key={label}
           variant="outline"
           size="sm"
-          render={<a href={remoteUrl} target="_blank" rel="noopener noreferrer" aria-label="Open remote session" />}
+          render={<a href={href} target="_blank" rel="noopener noreferrer" />}
         >
-          <ExternalLink />
-          Open remote session
+          <Icon />
+          {label}
         </Button>
-      )}
-      {agent.prUrl && (
-        <Button
-          variant="outline"
-          size="sm"
-          render={<a href={agent.prUrl} target="_blank" rel="noopener noreferrer" aria-label="View pull request" />}
-        >
-          <GitPullRequest />
-          View Pull Request
-        </Button>
-      )}
+      ))}
     </div>
+  );
+}
+
+function SyncDetails({ sync }: { sync: NonNullable<MonitorAgentItem["sync"]> }): React.ReactElement {
+  const times = [
+    ["Last checked", sync.lastCheckedAt],
+    ["Last progress", sync.lastProgressAt],
+    ["Provider checked", sync.lastProviderCheckAt],
+    ["Next check due", sync.nextCheckAt],
+  ] as const;
+  return (
+    <section className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <h4 className="font-semibold text-sm tracking-tight">Sync health</h4>
+        <Badge variant={sync.error || sync.consecutiveFailures ? "warning" : "secondary"}>
+          {sync.phase.replaceAll("_", " ")}
+        </Badge>
+      </div>
+      <div className="grid grid-cols-1 gap-3 rounded-xl bg-background p-4 text-xs sm:grid-cols-2">
+        <MetadataField label="Provider state">{sync.providerState}</MetadataField>
+        <MetadataField label="Consecutive failures">{sync.consecutiveFailures}</MetadataField>
+        {times.map(([label, date]) => (
+          <MetadataField key={label} label={label}>
+            {date ? <time dateTime={date}>{new Date(date).toLocaleString()}</time> : "—"}
+          </MetadataField>
+        ))}
+      </div>
+      {sync.error && (
+        <Alert variant="error">
+          <AlertCircle />
+          <AlertTitle>Sync error</AlertTitle>
+          <AlertDescription className="break-words text-xs">{sync.error}</AlertDescription>
+        </Alert>
+      )}
+    </section>
   );
 }
 
 function SessionTimeline({ agent, events }: { agent: MonitorAgentItem; events: MonitorEventItem[] }): React.ReactElement {
   const sessionEvents = events.filter(
-    (ev) => ev.id === agent.id || (ev.runId === agent.runId && ev.actor.toLowerCase() === agent.agent.toLowerCase()),
+    (ev) => ev.runId === agent.runId && ev.id === agent.id,
   );
   return (
     <div>
@@ -226,14 +236,15 @@ function SessionTimeline({ agent, events }: { agent: MonitorAgentItem; events: M
       {sessionEvents.length === 0 ? (
         <p className="text-xs text-muted-foreground">No recorded events for this attempt yet.</p>
       ) : (
-        <div className="divide-y overflow-hidden rounded-xl bg-background">
+        <ol className="divide-y overflow-hidden rounded-xl bg-background">
           {sessionEvents.map((ev) => (
-            <div key={`${ev.id}-${ev.at}-${ev.kind}-${ev.text}`} className="flex items-start gap-3 px-3 py-2.5 text-xs">
-              <time className="shrink-0 font-mono text-muted-foreground tabular-nums">{formatClock(ev.at)}</time>
+            <li key={`${ev.id}-${ev.at}-${ev.kind}-${ev.text}`} className="flex flex-wrap items-start gap-3 px-3 py-2.5 text-xs">
+              <time title={new Date(ev.at).toLocaleString()} className="shrink-0 font-mono text-muted-foreground tabular-nums">{formatClock(ev.at)}</time>
+              <Badge variant="secondary">{ev.kind.replaceAll("_", " ")}</Badge>
               <p className="min-w-0 flex-1 text-foreground/90 break-words">{ev.text}</p>
-            </div>
+            </li>
           ))}
-        </div>
+        </ol>
       )}
     </div>
   );
@@ -310,11 +321,12 @@ export function AgentInspectorDialog({
                   <AlertDescription className="font-mono text-xs break-words">{agent.error}</AlertDescription>
                 </Alert>
               )}
+              {agent.sync && <SyncDetails sync={agent.sync} />}
               <MetadataGrid agent={agent} />
               <ExternalLinks agent={agent} onBrowseRepo={onBrowseRepo} />
-              <AttemptChanges agent={agent} isLive={isLive} />
-              <Separator />
               <SessionTimeline agent={agent} events={events} />
+              <Separator />
+              <AttemptChanges agent={agent} isLive={isLive} />
               {isLive && <LogTail agent={agent} />}
             </DialogPanel>
             <DialogFooter>

@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowRight, Eye, Layers, Plug, RefreshCw, Terminal } from "lucide-react";
+import { Activity, AlertTriangle, ArrowRight, ChevronRight, Eye, Layers, Plug, RefreshCw, Terminal } from "lucide-react";
 import * as React from "react";
 import { ActivityFeed } from "@/components/ActivityFeed";
 import { AgentInspectorDialog } from "@/components/AgentInspectorDialog";
@@ -31,40 +31,67 @@ function detectInitialMode(): FeedMode {
   return window.location.protocol === "file:" ? "demo" : "live";
 }
 
-function StatusSummary({ snapshot }: { snapshot: MonitorSnapshot }): React.ReactElement {
+function RunHeading({ snapshot, isLive, onOpenCalls }: {
+  snapshot: MonitorSnapshot;
+  isLive: boolean;
+  onOpenCalls: () => void;
+}): React.ReactElement {
   const mcpCount = snapshot.invocations.filter((i) => i.source === "mcp").length;
   const cliCount = snapshot.invocations.length - mcpCount;
   return (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
-      {STATUS_ORDER.map((status) => {
-        const count = snapshot.agents.filter((a) => a.status === status).length;
-        if (count === 0) return null;
-        const meta = STATUS_META[status];
-        return (
-          <span key={status} className="inline-flex items-center gap-1.5">
-            <span className={cn("size-1.5 rounded-full", meta.dotClass)} />
-            <span className="font-medium text-foreground tabular-nums">{count}</span>
-            <span>{meta.label.toLowerCase()}</span>
-          </span>
-        );
-      })}
-      {snapshot.invocations.length > 0 && (
-        <span className="inline-flex items-center gap-3 border-input border-l pl-4 font-mono text-[11px] tabular-nums">
-          <span className="inline-flex items-center gap-1">
-            <Plug className="size-3 text-primary" />
-            {mcpCount} MCP
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <Terminal className="size-3" />
-            {cliCount} CLI
-          </span>
-        </span>
-      )}
-    </div>
+    <header className="@container">
+      <div className="flex flex-col gap-3 @[48rem]:flex-row @[48rem]:items-start @[48rem]:justify-between">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <h1 className="font-heading font-semibold text-2xl tracking-tight">Remote agents</h1>
+            {snapshot.agents.length > 0 && (
+              <ul aria-label="Agent status" className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                {STATUS_ORDER.map((status) => {
+                  const count = snapshot.agents.filter((a) => a.status === status).length;
+                  if (!count) return null;
+                  const meta = STATUS_META[status];
+                  return (
+                    <li key={status} className="inline-flex items-center gap-1.5 text-[13px] text-foreground/80">
+                      <span className={cn("size-2 rounded-full", meta.dotClass)} />
+                      <span className="font-semibold text-foreground tabular-nums">{count}</span>
+                      {meta.label.toLowerCase()}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+          {snapshot.agents.length > 0 && snapshot.thread && (
+            <p title={snapshot.thread} className="mt-1.5 line-clamp-2 text-sm text-foreground/70 [overflow-wrap:anywhere]">
+              {snapshot.thread}
+            </p>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2 @[48rem]:max-w-[45%] @[48rem]:shrink-0 @[48rem]:justify-end">
+          {snapshot.invocations.length > 0 && (
+            <Button variant="outline" size="sm" onClick={onOpenCalls}
+              aria-label={`View call history, ${mcpCount} MCP and ${cliCount} CLI calls`}
+              className="gap-2.5 text-[13px] tabular-nums">
+              <span className="inline-flex items-center gap-1.5">
+                <Plug className="size-3.5 text-muted-foreground" />{mcpCount} MCP
+              </span>
+              <span className="h-3.5 w-px bg-input" />
+              <span className="inline-flex items-center gap-1.5">
+                <Terminal className="size-3.5 text-muted-foreground" />{cliCount} CLI
+              </span>
+              <ChevronRight className="size-3.5 text-muted-foreground" />
+            </Button>
+          )}
+          {isLive && snapshot.activeRunId && (
+            <RefreshRunButton key={snapshot.activeRunId} runId={snapshot.activeRunId} />
+          )}
+        </div>
+      </div>
+    </header>
   );
 }
 
-// Asks the server for one handoff-branch check of the run; the SSE feed shows any change.
+// One explicit sync; the SSE feed shows any change.
 function RefreshRunButton({ runId }: { runId: string }): React.ReactElement {
   const [pending, setPending] = React.useState(false);
   const [note, setNote] = React.useState<string | null>(null);
@@ -90,13 +117,13 @@ function RefreshRunButton({ runId }: { runId: string }): React.ReactElement {
       {note && <span role="status">{note}</span>}
       <Button
         variant="outline"
-        size="xs"
+        size="sm"
         loading={pending}
         onClick={() => void refresh()}
-        title="Check this run's handoff branches for pushed results"
+        title="Sync this run’s handoffs and provider status once"
       >
         <RefreshCw className="size-3" />
-        Refresh
+        Sync now
       </Button>
     </span>
   );
@@ -110,55 +137,38 @@ function CountBadge({ count }: { count: number }): React.ReactElement {
   );
 }
 
-function PageHeading({
-  title,
-  description,
-  children,
-}: {
-  title: string;
-  description?: React.ReactNode;
-  children?: React.ReactNode;
-}): React.ReactElement {
-  return (
-    <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-      <div className="flex min-w-0 flex-col gap-1">
-        <h1 className="font-heading font-semibold text-2xl tracking-tight">{title}</h1>
-        {description && <p className="line-clamp-2 text-muted-foreground text-sm">{description}</p>}
-      </div>
-      {children && <div className="flex flex-wrap items-center gap-3">{children}</div>}
-    </div>
-  );
-}
-
 function ActivityView({
+  initialTab,
   snapshot,
   nowMs,
   onSelectRun,
 }: {
   snapshot: MonitorSnapshot;
   nowMs: number;
+  initialTab: "activity" | "invocations";
   onSelectRun: (runId: string) => void;
 }): React.ReactElement {
   return (
     <div className="flex flex-col gap-6">
-      <PageHeading
-        title="Activity"
-        description="Orchestrator events, every MCP and CLI call Farcast recorded, and all runs in the database."
-      />
-      <Tabs defaultValue="activity" className="gap-4">
-        <div className="border-input border-b">
-          <TabsList variant="underline" className="-mb-px gap-1">
-            <TabsTab value="activity">
-              Orchestrator activity
+      <header className="flex flex-col gap-1">
+        <h1 className="font-heading font-semibold text-2xl tracking-tight">Activity</h1>
+        <p className="text-muted-foreground text-sm">Review agent events, inspect tool calls, or reopen a previous run.</p>
+      </header>
+      <Tabs defaultValue={initialTab} className="gap-4">
+        <div className="@container">
+          <TabsList className="w-full gap-1 rounded-xl p-1 text-foreground/75" aria-label="Activity views">
+            <TabsTab value="activity" className="min-h-9 flex-1 gap-1 px-1 text-xs sm:gap-2">
+              <Activity className="hidden size-4 @md:block" />
+              Events
               <CountBadge count={snapshot.events.length} />
             </TabsTab>
-            <TabsTab value="invocations">
-              <Plug className="size-3.5" />
-              MCP &amp; CLI
+            <TabsTab value="invocations" className="min-h-9 flex-1 gap-1 px-1 text-xs sm:gap-2">
+              <Plug className="hidden size-4 @md:block" />
+              <span className="hidden @md:inline">MCP &amp; CLI</span><span className="@md:hidden">Calls</span>
               <CountBadge count={snapshot.invocations.length} />
             </TabsTab>
-            <TabsTab value="runs">
-              <Layers className="size-3.5" />
+            <TabsTab value="runs" className="min-h-9 flex-1 gap-1 px-1 text-xs sm:gap-2">
+              <Layers className="hidden size-4 @md:block" />
               Runs
               <CountBadge count={snapshot.runs.length} />
             </TabsTab>
@@ -193,12 +203,12 @@ function MonitorFooter({
       <Eye className="size-3.5 shrink-0 opacity-75" />
       {isLive ? (
         <span className="min-w-0 break-all tabular-nums">
-          Read only · {sseState === "connected" ? "Live SSE connected" : "Polling fallback"} · {lastUpdate}
+          {sseState === "connected" ? "Live SSE connected" : "Polling fallback"} · {lastUpdate}
           {snapshot.dbPath ? ` · ${snapshot.dbPath}` : ""}
         </span>
       ) : (
         <span>
-          Read only · Simulated activity repeats every 90 seconds. T3 dispatches tasks via MCP/CLI and pulls results.
+          Read only · Simulated activity repeats every 90 seconds. Farcast dispatches tasks via MCP/CLI and pulls results.
         </span>
       )}
     </footer>
@@ -224,16 +234,11 @@ function RunView({
   warningMessage: string | null;
   onSelectAgent: (agent: MonitorAgentItem) => void;
   onSwitchToDemo: () => void;
-  onOpenActivity: () => void;
+  onOpenActivity: (tab: "activity" | "invocations") => void;
 }): React.ReactElement {
   return (
     <div className="flex flex-col gap-6">
-      <PageHeading title="Remote agents" description={snapshot.agents.length > 0 ? snapshot.thread : undefined}>
-        <StatusSummary snapshot={snapshot} />
-        {isLive && snapshot.activeRunId && (
-          <RefreshRunButton key={snapshot.activeRunId} runId={snapshot.activeRunId} />
-        )}
-      </PageHeading>
+      <RunHeading snapshot={snapshot} isLive={isLive} onOpenCalls={() => onOpenActivity("invocations")} />
 
       {warningMessage && (
         <Alert variant="warning">
@@ -266,7 +271,7 @@ function RunView({
           <h2 id="recent-activity" className="font-semibold text-base tracking-tight">
             Recent activity
           </h2>
-          <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={onOpenActivity}>
+          <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={() => onOpenActivity("activity")}>
             All activity
             <ArrowRight />
           </Button>
@@ -281,6 +286,7 @@ export function App(): React.ReactElement {
   const [mode, setMode] = React.useState<FeedMode>(detectInitialMode);
   const [demoOrigin, setDemoOrigin] = React.useState(() => Date.now());
   const [compact, setCompact] = React.useState(false);
+  const [activityTab, setActivityTab] = React.useState<"activity" | "invocations">("activity");
   const [view, setView] = React.useState<MonitorView>("overview");
   const [selectedRunId, setSelectedRunId] = React.useState<string | null>(null);
   const [selectedAgentId, setSelectedAgentId] = React.useState<string | null>(null);
@@ -319,7 +325,8 @@ export function App(): React.ReactElement {
     setBrowsingAgentId(null);
     setView("overview");
   };
-  const selectView = (next: MonitorView) => {
+  const selectView = (next: MonitorView, tab: "activity" | "invocations" = "activity") => {
+    setActivityTab(tab);
     setBrowsingAgentId(null);
     setView(next);
   };
@@ -356,11 +363,11 @@ export function App(): React.ReactElement {
             onToggleCompact={() => setCompact((prev) => !prev)}
           />
           <div className="min-w-0 flex-1 px-4 pt-4 pb-8 sm:px-8 sm:pt-6">
-            <div className="mx-auto w-full max-w-7xl">
+            <div className="w-full min-w-0">
               {browsingAgent ? (
                 <RepoBrowser agent={browsingAgent} isLive={isLive} onBack={() => setBrowsingAgentId(null)} />
               ) : view === "activity" ? (
-                <ActivityView snapshot={snapshot} nowMs={nowMs} onSelectRun={selectRun} />
+                <ActivityView initialTab={activityTab} snapshot={snapshot} nowMs={nowMs} onSelectRun={selectRun} />
               ) : (
                 <RunView
                   snapshot={snapshot}
@@ -371,7 +378,7 @@ export function App(): React.ReactElement {
                   warningMessage={warningMessage}
                   onSelectAgent={(agent) => setSelectedAgentId(agent.id)}
                   onSwitchToDemo={switchToDemo}
-                  onOpenActivity={() => selectView("activity")}
+                  onOpenActivity={(tab) => selectView("activity", tab)}
                 />
               )}
               <MonitorFooter isLive={isLive} sseState={live.sseState} snapshot={snapshot} />

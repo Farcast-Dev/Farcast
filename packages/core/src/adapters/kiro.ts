@@ -2,6 +2,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { dirname } from "node:path";
 import { formatSafeCommand, type CommandResult, type CommandRunner } from "../exec.ts";
 import { toGitHubOwnerRepo } from "../git.ts";
+import { kiroSessionUrl } from "../session-links.ts";
 import { redactSecrets } from "../redact.ts";
 import {
   EXIT_CODE,
@@ -154,6 +155,8 @@ function mapKiroSessionStatus(raw: unknown): AdapterStatusResult["state"] {
   const normalized = asNonEmptyString(raw)?.toLowerCase() ?? "";
   if (normalized === "running" || normalized === "active" || normalized === "busy") return "running";
   if (normalized === "failed" || normalized === "error") return "failed";
+  if (["completed", "done", "success"].includes(normalized)) return "done";
+  if (["stopped", "cancelled", "canceled"].includes(normalized)) return "stopped";
   return "unknown";
 }
 
@@ -319,7 +322,7 @@ export class KiroCloudAdapter implements AgentAdapter {
 
     return {
       sessionId,
-      link: null,
+      link: kiroSessionUrl(sessionId),
       logPath: ctx.logPath,
       initialOutput: logContent,
     };
@@ -335,6 +338,7 @@ export class KiroCloudAdapter implements AgentAdapter {
     let message: string | undefined =
       logParsed.error ?? logParsed.messages[logParsed.messages.length - 1];
     let rawOutput = logText;
+    let checkError: string | undefined;
 
     if (attempt.sessionId) {
       const res = await this.runner.run(
@@ -342,6 +346,9 @@ export class KiroCloudAdapter implements AgentAdapter {
         { timeoutMs: this.timeoutMs }
       );
       const session = res.exitCode === 0 ? findKiroSession(res.stdout, attempt.sessionId) : null;
+      if (!session) checkError = res.exitCode === 0
+        ? "Kiro did not list this session; the handoff will still be checked."
+        : `Kiro session lookup failed (exit ${res.exitCode}).`;
       if (session) {
         const remoteState = mapKiroSessionStatus(session.status);
         if (remoteState !== "unknown") state = remoteState;
@@ -357,7 +364,8 @@ export class KiroCloudAdapter implements AgentAdapter {
       state,
       message: message ? redactSecrets(message) : undefined,
       doneSha: logParsed.doneSha,
-      link: null,
+      checkError,
+      link: this.link(attempt),
       rawOutput: rawOutput ? redactSecrets(rawOutput) : undefined,
     };
   }
@@ -399,7 +407,7 @@ export class KiroCloudAdapter implements AgentAdapter {
       parsed.finalText ??
       parsed.messages[parsed.messages.length - 1] ??
       `Follow-up sent to Kiro session ${attempt.sessionId}`;
-    return { message: redactSecrets(summary), link: null };
+    return { message: redactSecrets(summary), link: this.link(attempt) };
   }
 
   async stop(attempt: AttemptRecord): Promise<{ stopped: boolean; message: string }> {
@@ -409,8 +417,8 @@ export class KiroCloudAdapter implements AgentAdapter {
     };
   }
 
-  link(): string | null {
-    return null;
+  link(attempt: AttemptRecord): string | null {
+    return kiroSessionUrl(attempt.sessionId);
   }
 
   async doctor(): Promise<AdapterDoctorCheck> {

@@ -6,47 +6,57 @@
       "name": "farcast",
       "devDependencies": {
         "@types/bun": "latest",
+        "effect": "4.2.1",
         "typescript": "^5.9.3",
       },
     },
     "packages/cli": {
       "name": "@farcast/cli",
-      "version": "0.2.2",
+      "version": "0.2.5",
       "bin": {
         "farcast": "src/index.ts",
       },
       "dependencies": {
         "@farcast/core": "workspace:*",
         "@farcast/modal": "workspace:*",
+        "@farcast/runtime": "workspace:*",
         "@farcast/ui": "workspace:*",
       },
     },
     "packages/core": {
       "name": "@farcast/core",
-      "version": "0.2.2",
+      "version": "0.2.5",
     },
     "packages/mcp": {
       "name": "@farcast/mcp",
-      "version": "0.2.2",
+      "version": "0.2.5",
       "bin": {
         "farcast-mcp": "src/index.ts",
       },
       "dependencies": {
         "@farcast/core": "workspace:*",
+        "@farcast/runtime": "workspace:*",
         "@modelcontextprotocol/sdk": "^1.26.0",
         "zod": "^3.25.0",
       },
     },
     "packages/modal": {
       "name": "@farcast/modal",
-      "version": "0.2.2",
+      "version": "0.2.5",
       "dependencies": {
         "modal": "0.12.0",
       },
     },
+    "packages/runtime": {
+      "name": "@farcast/runtime",
+      "dependencies": {
+        "@farcast/core": "workspace:*",
+        "effect": "4.2.1",
+      },
+    },
     "packages/ui": {
       "name": "@farcast/ui",
-      "version": "0.2.2",
+      "version": "0.2.5",
       "dependencies": {
         "@base-ui/react": "^1.0.0",
         "@cloudflare/artifacts": "0.1.0",
@@ -189,6 +199,8 @@
     "@farcast/mcp": ["@farcast/mcp@workspace:packages/mcp"],
 
     "@farcast/modal": ["@farcast/modal@workspace:packages/modal"],
+
+    "@farcast/runtime": ["@farcast/runtime@workspace:packages/runtime"],
 
     "@farcast/ui": ["@farcast/ui@workspace:packages/ui"],
 

@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { isSafeTmuxVersion } from "./adapters/agy.ts";
 import { createAdapterRegistry } from "./adapters/index.ts";
@@ -25,7 +26,7 @@ import {
   type ExecRunResult,
 } from "./compute.ts";
 import { ensureFarcastDirs, loadConfig, type FarcastConfig } from "./config.ts";
-import { FarcastDb } from "./db.ts";
+import { canDeleteHistory, FarcastDb, SCHEMA_VERSION } from "./db.ts";
 import { BunCommandRunner, type CommandRunner } from "./exec.ts";
 import {
   assertSafeGitRef,
@@ -90,8 +91,8 @@ import {
 
 /** Every agent Farcast can launch, in canonical order. */
 export const KNOWN_AGENTS: readonly AgentName[] = ["claude", "codex", "agy", "kiro"];
-/** What `--agent all` expands to; kiro is opt-in only. */
-export const ALL_AGENTS: readonly AgentName[] = ["claude", "codex", "agy"];
+/** What `--agent all` expands to; agy and kiro are opt-in. */
+export const ALL_AGENTS: readonly AgentName[] = ["claude", "codex"];
 
 /** Expands "all" and deduplicates a subset, keeping the canonical claude, codex, agy, kiro order. */
 export function resolveAgentSelection(selection: AgentSelection): AgentName[] {
@@ -171,6 +172,7 @@ function agentDisplayName(agent: AgentName): "Claude" | "Codex" | "Antigravity" 
 
 function toMonitorStatus(attempt: AttemptRecord): MonitorAgentStatus {
   if (attempt.status === "done") {
+    if (attempt.sync?.phase === "ready") return "ready";
     return attempt.worktreePath ? "pulled" : "ready";
   }
   return attempt.status;
@@ -198,7 +200,7 @@ function defaultStepForAttempt(attempt: AttemptRecord, status: MonitorAgentStatu
     case "running":
       return "Running remote task";
     case "ready":
-      return "Waiting for T3 to pull";
+      return "Ready to pull";
     case "pulled":
       return "Pulled into worktree";
     case "failed":
@@ -218,6 +220,15 @@ function parseTimestampMs(iso: string | null | undefined, fallback: number): num
 
 function staleWorktreeMessage(attempt: AttemptRecord): string {
   return `The checkout of ${attempt.agent} does not contain its latest result ${attempt.resultSha?.slice(0, 12)}; run \`farcast pull\` to replace it (add \`--force\` to discard local edits there)`;
+}
+
+function watcherAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
 }
 
 export class FarcastService implements FarcastServiceApi {
@@ -623,12 +634,47 @@ export class FarcastService implements FarcastServiceApi {
 
     return {
       ...run,
-      attempts: results,
+      ...this.dashboardLinks(),
+      attempts: results.map((attempt) =>
+        attempt.status === "queued" || attempt.status === "running"
+          ? { ...attempt, waitCommand: `farcast wait ${run.id} --agent ${attempt.agent} --timeout 3600 --json` }
+          : attempt
+      ),
     };
   }
 
   async list(options: ListOptions = {}): Promise<RunWithAttempts[]> {
     return this.db.listRuns(options);
+  }
+
+  dashboardLinks(): { monitorUrl: string; monitorSignInUrl?: string } {
+    const monitorUrl = "http://127.0.0.1:4319/";
+    try {
+      const token = "fc_ui_" + crypto.randomBytes(24).toString("base64url");
+      this.db.issueDashboardTicket(crypto.createHash("sha256").update(token).digest("hex"), this.nowImpl().getTime());
+      return { monitorUrl, monitorSignInUrl: monitorUrl + "?token=" + token };
+    } catch {
+      // A completed cloud launch must still return its run ID if issuing a ticket fails.
+      return { monitorUrl };
+    }
+  }
+
+  consumeDashboardTicket(token: string): boolean {
+    return /^fc_ui_[a-zA-Z0-9_-]{32}$/.test(token) &&
+      this.db.consumeDashboardTicket(crypto.createHash("sha256").update(token).digest("hex"), this.nowImpl().getTime());
+  }
+
+  claimWatcher(runId: string, timeoutSeconds: number): () => void {
+    const now = this.nowImpl().getTime();
+    return this.db.claimWatcher(runId, process.pid, now, now + timeoutSeconds * 1000 + 60_000, watcherAlive);
+  }
+
+  async sync(runId?: string): Promise<StatusResult> {
+    return this.status({ runId, includeStale: true });
+  }
+
+  async notifications({ runId, subscriber, ack }: { runId: string; subscriber: string; ack?: number }) {
+    return this.db.notifications(this.requireRunWithAttempts(runId).id, subscriber, ack);
   }
 
   async getRunDetails(runId: string): Promise<RunWithDetails> {
@@ -639,7 +685,8 @@ export class FarcastService implements FarcastServiceApi {
     return details;
   }
 
-  async status(options: StatusOptions = {}): Promise<StatusResult> {
+  async status(options: StatusOptions = {}, snapshotOnly = false): Promise<StatusResult> {
+    if (options.subscriber !== undefined) this.db.validateSubscriber(options.subscriber);
     const staleTimeoutSeconds =
       options.staleTimeoutSeconds ?? this.config.defaultStaleTimeoutSeconds;
     const targetRuns: RunWithAttempts[] = options.runId
@@ -650,7 +697,8 @@ export class FarcastService implements FarcastServiceApi {
 
     for (const run of targetRuns) {
       // bun:sqlite writes are synchronous, so a run's attempts can be polled concurrently.
-      const polled = await Promise.all(run.attempts.map(async (attempt) => {
+      const targets = options.agent ? this.selectAttempts(run, options.agent) : run.attempts;
+      const polled = await Promise.all(targets.map(async (attempt) => {
         const previousStatus = attempt.status;
         const previousReported = attempt.lastReportedStatus;
         let updatedAttempt = attempt;
@@ -672,7 +720,7 @@ export class FarcastService implements FarcastServiceApi {
         // `status <run>` still checks them.
         const staleUpdatedMs = Date.parse(attempt.updatedAt);
         const longStale =
-          !options.runId &&
+          !options.runId && !options.includeStale &&
           attempt.status === "stale" &&
           Number.isFinite(staleUpdatedMs) &&
           (this.nowImpl().getTime() - staleUpdatedMs) / 1000 > staleTimeoutSeconds;
@@ -680,20 +728,23 @@ export class FarcastService implements FarcastServiceApi {
           message = `Stale; not re-checked in the all-runs view (run \`farcast status ${run.id}\` to check it)`;
         }
         const shouldPoll =
-          !longStale &&
+          !snapshotOnly && !longStale && !attempt.handoffCleanedAt &&
           (attempt.status === "queued" ||
             attempt.status === "running" ||
             attempt.status === "stale");
 
         if (shouldPoll) {
           let handoffSha: string | null = null;
+          let syncError: string | null = null;
+          let providerChecked = false;
           try {
             const handoff = await this.getHandoffProvider(run.handoffMode);
-            handoffSha = await handoff.checkResultHead({ attempt, repo: run.repo });
+            handoffSha = await handoff.checkResultHead({ attempt, repo: run.repo, strict: true });
           } catch (err) {
-            message = redactSecrets(err instanceof Error ? err.message : String(err));
+            syncError = message = redactSecrets(err instanceof Error ? err.message : String(err));
           }
 
+          const handoffFailed = syncError !== null;
           const adapter = this.adapters[attempt.agent];
           let adapterResult: Awaited<ReturnType<AgentAdapter["status"]>> = {
             state: "unknown",
@@ -713,27 +764,26 @@ export class FarcastService implements FarcastServiceApi {
                 // Best-effort removal of the pending prompt file; `farcast clean` retries it.
               }
             }
-          } else if (!options.resultOnly && !awaitingAttach) {
+          } else if (!syncError && !options.resultOnly && !awaitingAttach) {
+            providerChecked = true;
             try {
               adapterResult = await adapter.status(attempt);
               adapterState = adapterResult.state;
-              if (adapterResult.message) {
+              if (adapterResult.checkError) {
+                syncError = message = redactSecrets(adapterResult.checkError);
+                adapterState = "unknown";
+              } else if (adapterResult.message) {
                 message = redactSecrets(adapterResult.message);
               }
             } catch (err) {
               adapterState = "unknown";
               if (!message) {
-                message = redactSecrets(err instanceof Error ? err.message : String(err));
+                syncError = message = redactSecrets(err instanceof Error ? err.message : String(err));
               }
             }
           }
 
-          // During a follow-up only a newer branch head completes it; an agent's printed marker may be from an earlier turn.
-          const resolvedSha = isNewResult(handoffSha)
-            ? handoffSha
-            : !attempt.resultSha && isNewResult(adapterResult.doneSha)
-              ? adapterResult.doneSha
-              : null;
+          const resolvedSha = isNewResult(handoffSha) ? handoffSha : null;
 
           const now = this.nowImpl();
           let nextStatus: AttemptStatus = attempt.status;
@@ -743,11 +793,11 @@ export class FarcastService implements FarcastServiceApi {
           if (resolvedSha) {
             nextStatus = "done";
             finishedAt = finishedAt ?? now.toISOString();
-          } else if (adapterResult.state === "failed") {
+          } else if (!syncError && adapterResult.state === "failed") {
             nextStatus = "failed";
             errorText = adapterResult.message ? redactSecrets(adapterResult.message) : errorText ?? "Agent failed";
             finishedAt = finishedAt ?? now.toISOString();
-          } else if (adapterResult.state === "stopped") {
+          } else if (!syncError && adapterResult.state === "stopped") {
             nextStatus = "stopped";
             finishedAt = finishedAt ?? now.toISOString();
           } else if (!awaitingAttach) {
@@ -757,7 +807,7 @@ export class FarcastService implements FarcastServiceApi {
               : 0;
             if (elapsedSeconds > staleTimeoutSeconds) {
               nextStatus = "stale";
-            } else if (adapterResult.state === "running") {
+            } else if (!syncError && adapterResult.state === "running") {
               nextStatus = "running";
             }
           }
@@ -767,17 +817,35 @@ export class FarcastService implements FarcastServiceApi {
             adapterResult.link ??
             attempt.link ??
             (foundSessionId ? adapter.link({ ...attempt, sessionId: foundSessionId }) : null);
-          if (foundSessionId) {
-            this.db.addEvent(attempt.id, "status", `Found ${attempt.agent} session ${foundSessionId} after launch`);
-          }
-          if (
-            nextStatus !== attempt.status ||
-            (resolvedSha && resolvedSha !== attempt.resultSha) ||
-            foundSessionId ||
-            nextLink !== attempt.link ||
-            errorText !== attempt.error
-          ) {
-            updatedAttempt = this.db.updateAttempt(attempt.id, {
+          const prior = attempt.sync;
+          const providerState = providerChecked ? adapterState : prior?.providerState ?? "unknown";
+          const needsInput = awaitingAttach || (providerChecked ? adapterResult.needsInput : prior?.phase === "needs_input");
+          const phase = syncError ? "sync_error" : resolvedSha ? "ready" : needsInput ? "needs_input"
+            : providerState === "done" ? "awaiting_handoff" : nextStatus;
+          if (phase === "awaiting_handoff") message = "Provider finished; waiting for a new handoff commit.";
+          const failures = syncError ? (prior?.consecutiveFailures ?? 0) + 1 : 0;
+          const elapsed = now.getTime() - Date.parse(attempt.startedAt ?? attempt.createdAt);
+          const delay = handoffFailed ? Math.min(600, 15 * 2 ** (failures - 1)) : phase === "awaiting_handoff" ? 10
+            : options.waitDelayMs !== undefined ? options.waitDelayMs / 1000 : elapsed < 120_000 ? 15 : elapsed < 600_000 ? 45 : 120;
+          const progress = foundSessionId || nextLink !== attempt.link || resolvedSha || nextStatus !== previousStatus ||
+            (providerChecked && providerState !== prior?.providerState && providerState !== "unknown");
+          const checkedAt = now.toISOString();
+          updatedAttempt = this.db.transaction(() => {
+            const latest = this.db.getAttempt(attempt.id)!;
+            if (latest.status !== previousStatus || latest.startedAt !== attempt.startedAt ||
+                latest.handoffCleanedAt !== attempt.handoffCleanedAt || latest.sessionId !== attempt.sessionId ||
+                latest.sync?.lastCheckedAt !== prior?.lastCheckedAt) return latest;
+            if (foundSessionId) {
+              this.db.addEvent(attempt.id, "status", `Found ${attempt.agent} session ${foundSessionId} after launch`);
+            }
+            const saved = this.db.updateAttempt(attempt.id, {
+              sync: {
+                phase, providerState, error: syncError, consecutiveFailures: failures, lastCheckedAt: checkedAt,
+                lastProviderCheckAt: providerChecked ? checkedAt : prior?.lastProviderCheckAt ?? null,
+                lastProgressAt: progress ? checkedAt : prior?.lastProgressAt ?? attempt.startedAt ?? attempt.createdAt,
+                nextCheckAt: ["done", "failed", "stopped"].includes(nextStatus) ? null : new Date(now.getTime() + delay * 1000).toISOString(),
+              },
+              updatedAt: progress || phase !== prior?.phase ? checkedAt : latest.updatedAt,
               ...(foundSessionId ? { sessionId: foundSessionId } : {}),
               status: nextStatus,
               resultSha: resolvedSha ?? attempt.resultSha,
@@ -796,15 +864,16 @@ export class FarcastService implements FarcastServiceApi {
                 `Status changed ${previousStatus} -> ${nextStatus}${resolvedSha ? ` (result ${resolvedSha.slice(0, 12)})` : ""}${message ? `: ${message}` : ""}`
               );
             }
-          }
+            return saved;
+          });
         }
 
         const changedSinceLastReport =
           options.changed
-            ? previousReported !== updatedAttempt.status
+            ? options.subscriber !== undefined ? this.db.reportChanged(updatedAttempt, options.subscriber) : previousReported !== updatedAttempt.status
             : previousStatus !== updatedAttempt.status;
 
-        if (options.changed) {
+        if (options.changed && options.subscriber === undefined) {
           this.db.markReportedStatus(updatedAttempt.id, updatedAttempt.status);
           updatedAttempt = { ...updatedAttempt, lastReportedStatus: updatedAttempt.status };
         }
@@ -823,8 +892,9 @@ export class FarcastService implements FarcastServiceApi {
       const attemptReports = polled.filter((r): r is StatusAttemptReport => r !== null);
 
       if (!options.changed || attemptReports.length > 0) {
+        const { attempts: _, ...metadata } = this.db.getRunWithAttempts(run.id)!;
         reportRuns.push({
-          run,
+          run: metadata,
           attempts: attemptReports,
         });
       }
@@ -851,14 +921,12 @@ export class FarcastService implements FarcastServiceApi {
     const results: Array<{ attemptId: string; agent: string; message: string; link: string | null }> =
       [];
 
-    const handoff = await this.getHandoffProvider(run.handoffMode).catch(() => null);
+    const handoff = await this.getHandoffProvider(run.handoffMode);
     for (const attempt of targets) {
       const adapter = this.adapters[attempt.agent];
       // The follow-up's result must be newer than whatever the branch holds now, seen by status or not.
-      // Best-effort: a follow-up must not need handoff credentials.
-      const currentHead = handoff
-        ? await handoff.checkResultHead({ attempt, repo: run.repo }).catch(() => null)
-        : null;
+      const currentHead = attempt.handoffCleanedAt ? null
+        : await handoff.checkResultHead({ attempt, repo: run.repo, strict: true });
       const res = await adapter.followup(attempt, message);
       const foundSessionId = attempt.sessionId ? null : res.sessionId?.trim() || null;
       const nextLink =
@@ -1089,30 +1157,28 @@ export class FarcastService implements FarcastServiceApi {
     const fixedIntervalMs =
       options.intervalSeconds !== undefined ? Math.max(50, Math.round(options.intervalSeconds * 1000)) : undefined;
     const deadlineMs = this.nowImpl().getTime() + timeoutSeconds * 1000;
-    // Back off (15s → 2min) unless the caller fixed an interval.
-    const intervalMs = (attempt: number): number => {
-      const delay = fixedIntervalMs ?? Math.min(WAIT_MAX_INTERVAL_MS, WAIT_BASE_INTERVAL_MS * 1.5 ** attempt);
-      return Math.max(50, Math.round(Math.min(delay, deadlineMs - this.nowImpl().getTime())));
-    };
+    let round = 0;
+    let nextCheck = deadlineMs;
+    const intervalMs = () => Math.max(50, Math.round(Math.min(nextCheck, deadlineMs) - this.nowImpl().getTime()));
     // Most polls only look for the pushed result; agent CLIs are asked at most every 10 minutes (to catch failures).
     let lastAgentCheckMs = Number.NEGATIVE_INFINITY;
 
     const result = await poll(async () => {
       const nowMs = this.nowImpl().getTime();
-      const agentCheck = nowMs - lastAgentCheckMs >= WAIT_AGENT_CHECK_INTERVAL_MS;
+      const watching = this.db.watcherPid(run.id, nowMs, watcherAlive) !== undefined;
+      const agentCheck = !watching && nowMs - lastAgentCheckMs >= WAIT_AGENT_CHECK_INTERVAL_MS;
       if (agentCheck) lastAgentCheckMs = nowMs;
-      const current = await this.status({ runId: run.id, resultOnly: !agentCheck });
+      const waitDelayMs = watching ? 1000 : fixedIntervalMs ?? Math.min(WAIT_MAX_INTERVAL_MS, WAIT_BASE_INTERVAL_MS * 1.5 ** round++);
+      const current = await this.status({ runId: run.id, agent: options.agent, resultOnly: !agentCheck, waitDelayMs }, watching);
       const runReport = current.runs[0];
-      const relevant = runReport
-        ? options.agent
-          ? runReport.attempts.filter((a) => a.attempt.agent === options.agent)
-          : runReport.attempts
-        : [];
+      const relevant = runReport?.attempts ?? [];
+      const upcoming = relevant.flatMap(({ attempt }) => attempt.sync?.nextCheckAt ? [Date.parse(attempt.sync.nextCheckAt)] : []);
+      nextCheck = watching || fixedIntervalMs || !upcoming.length ? this.nowImpl().getTime() + waitDelayMs : Math.min(...upcoming);
 
       const allTerminal =
-        relevant.length > 0 && relevant.every((r) => TERMINAL_STATUSES.has(r.attempt.status));
+        relevant.length > 0 && relevant.every((r) => r.attempt.handoffCleanedAt || (r.attempt.status !== "stale" && TERMINAL_STATUSES.has(r.attempt.status)));
 
-      if (allTerminal) {
+      if (allTerminal || relevant.some(r => r.attempt.agent === "agy" && r.attempt.sync?.phase === "needs_input")) {
         return {
           runs: runReport
             ? [{ run: runReport.run, attempts: relevant }]
@@ -1123,7 +1189,8 @@ export class FarcastService implements FarcastServiceApi {
       if (this.nowImpl().getTime() >= deadlineMs) {
         throw new FarcastError(
           "TIMEOUT",
-          `Timed out after ${timeoutSeconds}s waiting for run "${run.id}" to complete`
+          `Timed out after ${timeoutSeconds}s waiting for run "${run.id}" to complete. ` +
+          relevant.map(({ attempt }) => `${attempt.agent}: ${attempt.sync?.error ?? attempt.sync?.phase ?? attempt.status}`).join("; ")
         );
       }
       return undefined;
@@ -1386,6 +1453,22 @@ export class FarcastService implements FarcastServiceApi {
       !force && this.prUsesHandoffBranch(run, attempt)
         ? `Kept handoff branch ${attempt.handoffBranch}: PR ${attempt.prUrl} uses it (pass --force to delete it, which closes the PR)`
         : undefined;
+    const handoff = await this.getHandoffProvider(run.handoffMode);
+    const expectedHeads = new Map<string, string>();
+    const unpulled = new Map<string, string>();
+    if (!options.discard) {
+      for (const attempt of targets) {
+        if (attempt.handoffCleanedAt || keptBranch(attempt)) continue;
+        const head = await handoff.checkResultHead({ attempt, repo: run.repo, strict: true });
+        if (head) expectedHeads.set(attempt.id, head);
+        const result = head ?? attempt.resultSha;
+        if (!result || sameSha(result, attempt.baseSha) || sameSha(result, attempt.shippedSha)) continue;
+        if (!sameSha(result, await this.git.pulledResultSha(run.repo, attempt.id))) {
+          unpulled.set(attempt.id, `${attempt.agent} commit ${result.slice(0, 12)} was never pulled`);
+        }
+      }
+    }
+
     const rotateRequested = Boolean(options.rotateAgySecret) && targets.some((a) => a.agent === "agy");
     const manualAction = rotateRequested
       ? {
@@ -1399,6 +1482,7 @@ export class FarcastService implements FarcastServiceApi {
         run.attempts.every((a) => a.handoffCleanedAt || targets.some((t) => t.id === a.id));
       return {
         runId: run.id,
+        handoffMode: run.handoffMode,
         dryRun: true,
         cleanedAttempts: targets.map((attempt, index) => {
           const wouldDelete: string[] = [];
@@ -1420,6 +1504,11 @@ export class FarcastService implements FarcastServiceApi {
             wouldDelete.push(`Artifacts baseline repo ${artifactsBaselineRepoName(run.id)} and its tokens (if present)`);
           }
           const blocked = localWork.get(attempt.id);
+          const unseen = unpulled.get(attempt.id);
+          const warning = [
+            blocked && `clean will refuse without --force: ${blocked}`,
+            unseen && `clean will refuse without --discard: ${unseen}`,
+          ].filter(Boolean).join("; ");
           return {
             attemptId: attempt.id,
             agent: attempt.agent,
@@ -1427,7 +1516,7 @@ export class FarcastService implements FarcastServiceApi {
             tokensRevoked: 0,
             worktreeRemoved: false,
             wouldDelete,
-            ...(blocked ? { warning: `clean will refuse without --force: ${blocked}` } : {}),
+            ...(warning ? { warning } : {}),
             ...(handoffSkipped ? { handoffSkipped } : {}),
           };
         }),
@@ -1442,11 +1531,8 @@ export class FarcastService implements FarcastServiceApi {
       );
     }
 
-    let handoff: HandoffProvider | null = null;
-    try {
-      handoff = await this.getHandoffProvider(run.handoffMode);
-    } catch {
-      handoff = null;
+    if (unpulled.size) {
+      throw new FarcastError("USAGE_ERROR", `Refusing to clean run "${run.id}": ${[...unpulled.values()].join("; ")}. Pull first or pass --discard to delete unpulled results.`);
     }
 
     const cleanedAttempts: CleanResult["cleanedAttempts"] = [];
@@ -1463,9 +1549,12 @@ export class FarcastService implements FarcastServiceApi {
         notes.push(handoffSkipped);
       } else if (attempt.handoffCleanedAt) {
         // Already cleaned; a newer result clears this marker, so nothing here is unseen work.
-      } else if (handoff) {
+      } else if (run.handoffMode === "github" && !options.discard && !expectedHeads.has(attempt.id)) {
+        // Never delete a branch created after our preflight.
+        handoffCleaned = true;
+      } else {
         try {
-          const res = await handoff.cleanup({ attempt, repo: run.repo });
+          const res = await handoff.cleanup({ attempt, repo: run.repo, expectedSha: expectedHeads.get(attempt.id) });
           artifactsDeleted = res.artifactsDeleted;
           tokensRevoked = res.tokensRevoked;
           handoffCleaned = true;
@@ -1476,10 +1565,6 @@ export class FarcastService implements FarcastServiceApi {
           warnings.push(note);
           this.db.addEvent(attempt.id, "error", note);
         }
-      } else if (attempt.artifactsRepo) {
-        const note = "Artifacts handoff provider unavailable; tokens were not revoked and the repo was not deleted";
-        warnings.push(note);
-        this.db.addEvent(attempt.id, "error", note);
       }
 
       let worktreeRemoved = false;
@@ -1546,7 +1631,7 @@ export class FarcastService implements FarcastServiceApi {
     }
 
     const lastCleaned = cleanedAttempts[cleanedAttempts.length - 1];
-    if (handoff?.cleanupRun && lastCleaned && this.requireRunWithAttempts(run.id).attempts.every((a) => a.handoffCleanedAt)) {
+    if (handoff.cleanupRun && lastCleaned && this.requireRunWithAttempts(run.id).attempts.every((a) => a.handoffCleanedAt)) {
       try {
         const res = await handoff.cleanupRun(run.id);
         if (res.artifactsDeleted) {
@@ -1563,6 +1648,7 @@ export class FarcastService implements FarcastServiceApi {
 
     return {
       runId: run.id,
+      handoffMode: run.handoffMode,
       dryRun: false,
       cleanedAttempts,
       ...manualAction,
@@ -1679,6 +1765,26 @@ export class FarcastService implements FarcastServiceApi {
 
   async doctor(): Promise<DoctorResult> {
     const checks: DoctorCheckItem[] = [];
+    const schema = this.db.schemaVersion();
+    checks.push({
+      name: "database-schema", required: true, ok: schema === SCHEMA_VERSION,
+      detail: `Database v${schema}, running binary supports v${SCHEMA_VERSION}`,
+    });
+    const codexEnv = this.config.defaultCodexEnv;
+    const inherited = !!codexEnv && process.env.FARCAST_CODEX_ENV?.trim() === codexEnv;
+    const valid = !codexEnv || /^[^~\s]+~asenvcfg_[a-f0-9]+$/i.test(codexEnv);
+    checks.push({
+      name: "codex-environment", required: false, ok: valid && !inherited,
+      detail: [
+        inherited ? "FARCAST_CODEX_ENV is inherited. If stale, unset it and restart the parent session." : "",
+        !valid ? "Expected <workspace-id>~asenvcfg_<hex>. Check the signed-in workspace or omit the environment." :
+          codexEnv ? "ID format looks valid. Workspace access was not verified." : "Using the default Codex environment.",
+      ].filter(Boolean).join(" "),
+    });
+    const skill = path.join(os.homedir(), ".agents/skills/farcast/SKILL.md");
+    const current = readTailSafe(skill, 256 * 1024)?.includes("<!-- farcast-skill: 5 -->") ?? false;
+    checks.push({ name: "farcast-skill", required: false, ok: current,
+      detail: current ? "Background workflow v5" : `Missing or outdated: refresh ${skill} from skills/farcast/SKILL.md` });
 
     // 1. git
     const gitPath = this.runner.which("git");
@@ -1890,7 +1996,7 @@ export class FarcastService implements FarcastServiceApi {
             sameSha(head, attempt.shippedSha);
           if (!known) {
             skippedHandoffBranches.push(
-              `${label} (commit ${head.slice(0, 12)} was never pulled; pull it, or run farcast clean ${attempt.runId})`
+              `${label} (commit ${head.slice(0, 12)} was never pulled; pull it, or run farcast clean ${attempt.runId} --agent ${attempt.agent} --discard)`
             );
             continue;
           }
@@ -2127,6 +2233,10 @@ export class FarcastService implements FarcastServiceApi {
     };
   }
 
+  async deleteRunHistory(id: string): Promise<void> {
+    this.db.deleteRunHistory(id);
+  }
+
   async getMonitorSnapshot(runId?: string): Promise<MonitorSnapshot> {
     const nowMs = this.nowImpl().getTime();
     const recentRuns = this.db.listRuns({ limit: 50 });
@@ -2154,6 +2264,7 @@ export class FarcastService implements FarcastServiceApi {
         updatedAt: run.updatedAt,
         counts,
         agentCount: run.attempts.length,
+        canDeleteHistory: canDeleteHistory(run),
       };
     });
 
@@ -2164,6 +2275,12 @@ export class FarcastService implements FarcastServiceApi {
           let latestStep: string | null = null;
           for (let i = recentAttemptEvents.length - 1; i >= 0; i--) {
             const msg = recentAttemptEvents[i]?.message.trim();
+            if (msg && (msg.startsWith("{") || msg.startsWith("[{"))) {
+              if (attempt.agent === "kiro" && status === "running" && msg.includes('"interrupted"')) {
+                latestStep = "Local CLI disconnected. Waiting for a cloud result.";
+              }
+              break;
+            }
             if (msg) {
               latestStep = msg;
               break;
@@ -2180,6 +2297,8 @@ export class FarcastService implements FarcastServiceApi {
             runId: activeRun.id,
             agent: agentDisplayName(attempt.agent),
             agentKey: attempt.agent,
+            sync: attempt.sync,
+            links: attempt.links,
             task: activeRun.task,
             repo: activeRun.repo,
             branch: attempt.handoffBranch,

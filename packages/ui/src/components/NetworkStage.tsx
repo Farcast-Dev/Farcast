@@ -13,7 +13,8 @@ import {
   Timer,
 } from "lucide-react";
 import type * as React from "react";
-import { AgentLogo } from "@/components/AgentIcons";
+import { CopyButton } from "@/components/CopyButton";
+import { AgentLogo, FarcastMark } from "@/components/AgentIcons";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -28,6 +29,7 @@ import {
 import {
   STATUS_META,
   attemptEndAt,
+  formatAge,
   formatElapsed,
   resolveRemoteSessionUrl,
 } from "@/lib/format";
@@ -108,7 +110,7 @@ function AgentProgress({ agent }: { agent: MonitorAgentItem }): React.ReactEleme
       <>
         <GitCommitHorizontal className="size-3.5 shrink-0 text-warning-foreground" />
         <span className="truncate text-foreground/85">
-          {agent.step || "Waiting for T3 to pull"}
+          {agent.step || "Ready to pull"}
         </span>
       </>
     );
@@ -119,7 +121,7 @@ function AgentProgress({ agent }: { agent: MonitorAgentItem }): React.ReactEleme
       <>
         <ArrowDownToLine className="size-3.5 shrink-0 text-info-foreground" />
         <span className="truncate text-foreground/85">
-          {agent.step || "Pulled by T3"}
+          {agent.step || "Pulled into worktree"}
         </span>
       </>
     );
@@ -157,13 +159,13 @@ interface StageLayout {
 
 const STAGE_LAYOUTS: Record<number, StageLayout> = {
   1: {
-    grid: "mx-auto w-full max-w-md grid-cols-1",
+    grid: "w-full grid-cols-1",
     routes: "block",
     branch: "",
     twig: "",
   },
   2: {
-    grid: "mx-auto w-full max-w-3xl grid-cols-1 @xl:grid-cols-2",
+    grid: "w-full grid-cols-1 @xl:grid-cols-2",
     routes: "hidden @xl:block",
     branch: "@max-xl:mt-4 @max-xl:ml-3 @max-xl:border-input @max-xl:border-l @max-xl:pl-3.5",
     twig: "@max-xl:before:pointer-events-none @max-xl:before:absolute @max-xl:before:top-6 @max-xl:before:right-full @max-xl:before:h-px @max-xl:before:w-3.5 @max-xl:before:bg-input",
@@ -183,7 +185,9 @@ const STAGE_LAYOUTS: Record<number, StageLayout> = {
 };
 
 interface AgentCardProps {
+  single: boolean;
   agent: MonitorAgentItem;
+  nowMs: number;
   elapsed: string;
   onInspect: () => void;
   /** Connector drawn to the branch line when the stage stacks its cards. */
@@ -200,30 +204,39 @@ function AgentStatusBadge({ agent, className }: { agent: MonitorAgentItem; class
   );
 }
 
-// The agent's name links to its remote session; the link's ::after covers the whole card so the card is the target.
-function SessionLink({ agent, className, iconClassName }: { agent: MonitorAgentItem; className: string; iconClassName: string }): React.ReactElement {
-  const remoteUrl = resolveRemoteSessionUrl(agent);
-  if (!remoteUrl) {
-    return (
-      <span className={cn("inline-flex min-w-0 items-center font-semibold tracking-tight text-foreground", className)}>
-        <span className="truncate">{agent.agent}</span>
-      </span>
-    );
-  }
+function SessionActions({ agent, onInspect }: Pick<AgentCardProps, "agent" | "onInspect">): React.ReactElement {
+  const url = resolveRemoteSessionUrl(agent);
+  const id = agent.links ? agent.links.sessionId : agent.sessionId;
   return (
-    <a
-      href={remoteUrl}
-      target="_blank"
-      rel="noopener noreferrer"
-      title={`Open ${agent.agent} remote session (${remoteUrl})`}
-      className={cn(
-        "inline-flex min-w-0 items-center gap-1.5 font-semibold tracking-tight text-foreground outline-none after:absolute after:inset-0 after:rounded-[inherit] after:content-['']",
-        className,
+    <div className="flex min-w-0 items-center justify-between gap-2 text-xs">
+      {url ? (
+        <div className="flex min-w-0 items-center gap-1">
+          <a
+            href={url}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label={`Open ${agent.agent} remote session in a new tab`}
+            title={url}
+            className="inline-flex min-w-0 items-center gap-1.5 rounded-sm py-1 font-medium text-info-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            Open remote session
+            <ExternalLink className="size-3.5 shrink-0" />
+          </a>
+          <CopyButton value={url} label={`${agent.agent} session link`} />
+        </div>
+      ) : id ? (
+        <div className="flex min-w-0 items-center gap-1">
+          <span className="shrink-0 text-muted-foreground">Session ID</span>
+          <code className="truncate" title={id}>{id}</code>
+          <CopyButton value={id} label={`${agent.agent} session ID`} />
+        </div>
+      ) : (
+        <span className="text-muted-foreground">{agent.awaitingAttach ? "Session not linked" : "No session link"}</span>
       )}
-    >
-      <span className="truncate">{agent.agent}</span>
-      <ExternalLink className={cn("shrink-0 text-muted-foreground transition-opacity group-hover:opacity-100", iconClassName)} />
-    </a>
+      <Button variant="outline" size="xs" onClick={onInspect} aria-label={`Inspect ${agent.agent} details`}>
+        <Eye className="size-3.5" /> Details
+      </Button>
+    </div>
   );
 }
 
@@ -260,35 +273,33 @@ function VerdictBadge({ agent, className }: { agent: MonitorAgentItem; className
   );
 }
 
-function InspectButton({ agent, onInspect }: { agent: MonitorAgentItem; onInspect: () => void }): React.ReactElement {
+function SyncSummary({ agent, nowMs }: Pick<AgentCardProps, "agent" | "nowMs">) {
+  const { sync } = agent;
+  if (!sync) return null;
   return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon-xs"
-      className="relative z-10 text-muted-foreground hover:text-foreground"
-      aria-label={`Inspect ${agent.agent} details`}
-      title="Inspect local logs & metadata"
-      onClick={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        onInspect();
-      }}
-    >
-      <Eye className="size-3.5" />
-    </Button>
+    <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+      {sync.error || sync.consecutiveFailures > 0
+        ? <Badge variant="warning" title={sync.error ?? undefined}>Sync failed</Badge>
+        : <span className="truncate">{sync.phase.replaceAll("_", " ")}</span>}
+      <time className="shrink-0" dateTime={sync.lastCheckedAt} title={new Date(sync.lastCheckedAt).toLocaleString()}>
+        Checked {formatAge(sync.lastCheckedAt, nowMs)}
+      </time>
+    </div>
   );
 }
 
-function CompactAgentCard({ agent, elapsed, onInspect }: AgentCardProps): React.ReactElement {
+function CompactAgentCard({ agent, elapsed, nowMs, onInspect }: AgentCardProps): React.ReactElement {
   return (
-    <Card className="group relative grid w-full grid-cols-1 items-center gap-2.5 rounded-xl px-4 py-3 text-left transition-colors focus-within:ring-2 focus-within:ring-ring hover:border-input md:grid-cols-[230px_minmax(0,1fr)_220px_116px] md:gap-4">
+    <Card className="group relative grid w-full grid-cols-1 items-center gap-2.5 rounded-xl px-4 py-3 text-left transition-colors focus-within:ring-2 focus-within:ring-ring hover:border-input @3xl:grid-cols-[210px_minmax(0,1fr)_180px_90px] @3xl:gap-x-4">
       <div className="flex min-w-0 items-center gap-2.5">
         <AgentLogo agent={agent.agent} className="size-5 shrink-0" />
-        <SessionLink agent={agent} className="text-sm" iconClassName="size-3 opacity-55" />
+        <span className="truncate font-semibold text-sm">{agent.agent}</span>
         <AgentStatusBadge agent={agent} />
       </div>
-      <div className="min-w-0 truncate font-medium text-sm text-foreground">{agent.task}</div>
+      <div className="min-w-0">
+        <div className="truncate font-medium text-sm text-foreground">{agent.task}</div>
+        <SyncSummary agent={agent} nowMs={nowMs} />
+      </div>
       <div className="flex min-w-0 items-center gap-2 text-xs">
         <AgentProgress agent={agent} />
         <VerdictBadge agent={agent} className="ml-auto" />
@@ -298,23 +309,26 @@ function CompactAgentCard({ agent, elapsed, onInspect }: AgentCardProps): React.
           <Timer className="size-3.5 shrink-0 opacity-75" />
           <span>{elapsed}</span>
         </span>
-        <InspectButton agent={agent} onInspect={onInspect} />
+      </div>
+      <div className="min-w-0 border-t pt-2 @3xl:col-span-full">
+        <SessionActions agent={agent} onInspect={onInspect} />
       </div>
     </Card>
   );
 }
 
-function AgentCard({ agent, elapsed, onInspect, twig }: AgentCardProps): React.ReactElement {
+function AgentCard({ agent, elapsed, nowMs, onInspect, twig, single }: AgentCardProps): React.ReactElement {
   return (
     <Card
       className={cn(
         "group relative flex w-full min-w-0 flex-col gap-4 rounded-xl bg-background p-4 text-left transition-colors focus-within:ring-2 focus-within:ring-ring hover:border-input",
+        single && "@4xl:grid @4xl:grid-cols-2 @4xl:gap-x-8",
         twig,
       )}
     >
-      <div className="flex items-center gap-2.5">
+      <div className={cn("flex items-center gap-2.5", single && "@4xl:col-span-full")}>
         <AgentLogo agent={agent.agent} className="size-6 shrink-0" />
-        <SessionLink agent={agent} className="text-[15px]" iconClassName="size-3.5 opacity-50" />
+        <span className="truncate font-semibold text-[15px] tracking-tight">{agent.agent}</span>
         <AgentStatusBadge agent={agent} />
       </div>
 
@@ -326,14 +340,14 @@ function AgentCard({ agent, elapsed, onInspect, twig }: AgentCardProps): React.R
       <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
         <span className="inline-flex min-w-0 items-center gap-1">
           <BookMarked className="size-3.5 shrink-0 opacity-75" />
-          <span className="truncate max-w-[130px]">{agent.repo}</span>
+          <span className="truncate max-w-full">{agent.repo}</span>
         </span>
         <span aria-hidden="true" className="opacity-50">
           ·
         </span>
         <span className="inline-flex min-w-0 items-center gap-1">
           <GitBranch className="size-3.5 shrink-0 opacity-75" />
-          <span className="truncate max-w-[96px]">{agent.branch}</span>
+          <span className="truncate max-w-full">{agent.branch}</span>
         </span>
         <Badge variant="secondary" className="ml-auto font-normal text-muted-foreground">
           {agent.handoffMode === "artifacts" ? "Artifacts" : "GitHub"}
@@ -341,11 +355,14 @@ function AgentCard({ agent, elapsed, onInspect, twig }: AgentCardProps): React.R
       </div>
       </div>
 
-      <div className="flex min-h-5 items-center gap-2.5 border-t pt-3.5 text-xs">
-        <AgentProgress agent={agent} />
+      <div className={cn("flex min-w-0 flex-col gap-2 border-t pt-3.5 text-xs", single && "@4xl:border-t-0 @4xl:pt-0")}>
+        <div className="flex min-h-5 items-center gap-2.5">
+          <AgentProgress agent={agent} />
+        </div>
+        <SyncSummary agent={agent} nowMs={nowMs} />
       </div>
 
-      <div className="mt-auto flex items-center justify-between gap-2 font-mono text-xs text-muted-foreground">
+      <div className={cn("mt-auto flex items-center justify-between gap-2 font-mono text-xs text-muted-foreground", single && "@4xl:mt-0 @4xl:border-t @4xl:pt-3")}>
         <span className="truncate">{agent.id}</span>
         <div className="flex shrink-0 items-center gap-2">
           <VerdictBadge agent={agent} />
@@ -353,8 +370,10 @@ function AgentCard({ agent, elapsed, onInspect, twig }: AgentCardProps): React.R
             <Timer className="size-3.5 opacity-75" />
             <span>{elapsed}</span>
           </span>
-          <InspectButton agent={agent} onInspect={onInspect} />
         </div>
+      </div>
+      <div className="border-t pt-3">
+        <SessionActions agent={agent} onInspect={onInspect} />
       </div>
     </Card>
   );
@@ -383,10 +402,10 @@ function OrchestratorHub({
     <div className="mx-auto flex w-fit max-w-full flex-col gap-3 rounded-xl bg-background px-4 py-3.5 sm:px-5">
       <div className="flex items-center gap-3">
         <div className="grid size-9 shrink-0 place-items-center rounded-lg bg-primary font-semibold text-base tracking-tight text-primary-foreground">
-          T3
+          <FarcastMark mono className="size-5" />
         </div>
         <div className="min-w-0">
-          <div className="font-semibold text-[15px] leading-tight tracking-tight text-foreground">T3 orchestrator</div>
+          <div className="font-semibold text-[15px] leading-tight tracking-tight text-foreground">Farcast orchestrator</div>
           <div className="mt-0.5 truncate text-xs text-muted-foreground max-w-[320px] sm:max-w-[420px]">{thread}</div>
         </div>
         {!paused && (
@@ -413,7 +432,7 @@ function RouteLines({ agents, className }: { agents: MonitorAgentItem[]; classNa
   const colCount = Math.min(Math.max(agents.length, 1), 4);
   return (
     <div className={className}>
-      <svg viewBox="0 0 900 78" preserveAspectRatio="none" aria-hidden="true" className="block h-[76px] w-full overflow-visible">
+      <svg viewBox="0 0 900 78" preserveAspectRatio="none" aria-hidden="true" className={cn("block w-full overflow-visible", colCount === 1 ? "h-10" : "h-[76px]")}>
         {agents.slice(0, colCount).map((agent, idx) => {
           const targetX = colCount === 1 ? 450 : Math.round(((idx + 0.5) / colCount) * 900);
           const d = buildRoutePath(targetX);
@@ -484,17 +503,19 @@ export function NetworkStage({
   const AgentCardView = compact ? CompactAgentCard : AgentCard;
   const cards = agents.map((agent) => (
     <AgentCardView
+      nowMs={paused ? updatedAt : nowMs}
       key={agent.id}
       agent={agent}
       elapsed={formatElapsed(agent.startedAt, attemptEndAt(agent, paused, nowMs, updatedAt))}
       onInspect={() => onSelectAgent(agent)}
+      single={agents.length === 1}
       twig={layout?.twig}
     />
   ));
 
   if (compact) {
     return (
-      <section aria-label="Remote agents compact list">
+      <section className="@container" aria-label="Remote agents compact list">
         {agents.length === 0 ? (
           <div className="rounded-2xl bg-card">
             <StageEmpty title="No remote agents yet" onSwitchToDemo={switchToDemo} className="py-12">
@@ -524,7 +545,7 @@ export function NetworkStage({
       ) : (
         <StageEmpty title="No active remote agents" onSwitchToDemo={switchToDemo} className="py-12 md:py-14">
           Start a parallel cloud run via <code className="font-mono text-xs">farcast start</code> or an MCP tool call
-          from T3 Code to watch agents stream in live.
+          to watch agents stream in live.
         </StageEmpty>
       )}
     </section>

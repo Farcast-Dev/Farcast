@@ -373,10 +373,111 @@ async function execCli(
   return { exitCode, stdout, stderr };
 }
 
+describe("one-shot sync and session commands", () => {
+  test("sync, changed status and individual acknowledgements pass through and record reproducible commands", async () => {
+    const invocations: RecordInvocationInput[] = [];
+    const syncIds: (string | undefined)[] = [];
+    const requests: unknown[] = [];
+    const event = { id: 3, kind: "status" as const, time: SAMPLE_RUN.updatedAt, attemptId: "att", message: "Done" };
+    const { service, calls } = createMockService({
+      sync: async id => { syncIds.push(id); return SAMPLE_STATUS_RESULT; },
+      notifications: async options => { requests.push(options); return [event]; },
+      recordInvocation: entry => invocations.push(entry),
+    });
+    const args = ["notifications", "abc", "--subscriber", "review"];
+    expect((await execCli(["sync"], service)).stdout).toContain("Run run-abc123");
+    expect(JSON.parse((await execCli(["sync", "abc", "--json"], service)).stdout)).toEqual(SAMPLE_STATUS_RESULT);
+    expect(syncIds).toEqual([undefined, "abc"]);
+    await execCli(["status", "abc", "--changed", "--subscriber", "review"], service);
+    expect(calls[0]?.args).toEqual([{ runId: "abc", changed: true, subscriber: "review" }]);
+    expect((await execCli(args, service)).stdout).toContain("Done");
+    expect(JSON.parse((await execCli([...args, "--ack", "7", "--json"], service)).stdout)).toEqual([event]);
+    expect(requests).toEqual([{ runId: "abc", subscriber: "review" }, { runId: "abc", subscriber: "review", ack: 7 }]);
+    expect(invocations.map(i => i.argsSummary)).toEqual([
+      "farcast sync", "farcast sync abc", "farcast status abc --changed --subscriber review",
+      "farcast notifications abc --subscriber review", "farcast notifications abc --subscriber review --ack 7",
+    ]);
+  });
+
+  test("rejects missing selectors, ambiguous subscriber use and invalid event IDs", () => {
+    for (const args of [
+      ["sync", "abc", "def"], ["links"], ["open", "abc"], ["open", "abc", "--agent", "all"],
+      ["notifications", "abc"], ["notifications", "abc", "--subscriber", "--json"],
+      ["status", "--changed", "--subscriber", "bad name"], ["status", "--subscriber", "review"], ["status", "--changed", "--subscriber", " "],
+      ...["0", "1.1", "1e2", "-1", "9007199254740993"].map(id =>
+        ["notifications", "abc", "--subscriber", "review", "--ack", id]),
+    ]) expect(() => parseCliArgs(args)).toThrow(FarcastError);
+  });
+
+  test("start, status, sync and wait include full links and health alongside provider messages", async () => {
+    const attempt = {
+      ...SAMPLE_ATTEMPT_CODEX,
+      links: {
+        session: `https://chatgpt.com/codex/tasks/${"x".repeat(80)}`, sessionId: "id", instructions: null,
+        branch: "https://github.com/acme/widgets/tree/feature", commit: `https://github.com/acme/widgets/commit/${"a".repeat(40)}`,
+        pr: SAMPLE_SHIP_RESULT.prUrl, worktree: "/tmp/example",
+      },
+      sync: {
+        phase: "retrying", lastCheckedAt: SAMPLE_RUN.updatedAt, lastProgressAt: SAMPLE_RUN.createdAt,
+        nextCheckAt: "2026-12-13T01:00:00Z", consecutiveFailures: 2, error: "offline",
+        providerState: "running", lastProviderCheckAt: null,
+      },
+    };
+    const run = { ...SAMPLE_RUN, attempts: [attempt] };
+    const status = async () => ({ runs: [{ run: SAMPLE_RUN, attempts: [{ ...SAMPLE_STATUS_RESULT.runs[0]!.attempts[1]!, attempt }] }] });
+    const { service } = createMockService({
+      start: async () => run, status, wait: status, sync: status, getRunDetails: async () => ({ ...run, events: [] }),
+    });
+    for (const args of [["start", "--agent", "codex", "work"], ["status"], ["sync"], ["wait", "abc"], ["links", "abc"]]) {
+      const { stdout } = await execCli(args, service);
+      for (const link of Object.values(attempt.links)) if (link) expect(stdout).toContain(link);
+      if (args[0] !== "links") {
+        for (const detail of ["retrying", "offline", attempt.sync.nextCheckAt, "consecutive failures: 2"]) expect(stdout).toContain(detail);
+      }
+    }
+    const result = await execCli(["links", "abc", "--json"], service);
+    expect(JSON.parse(result.stdout).attempts[0].links).toEqual(attempt.links);
+  });
+
+  test("open selects only trusted provider sessions and falls back when absent, unsafe or headless", async () => {
+    const opened: string[] = [];
+    const args = ["open", "abc", "--agent", "codex", "--json"];
+    const attempt = { ...SAMPLE_ATTEMPT_CODEX };
+    const { service } = createMockService({
+      getRunDetails: async () => ({ ...SAMPLE_RUN, attempts: [attempt], events: [] }),
+    });
+    async function open(fail = false) {
+      let output = "";
+      expect(await runCli(args, { service, stdout: s => { output += s; }, openUrl: url => {
+        if (fail) throw new Error("headless");
+        opened.push(url);
+      } })).toBe(0);
+      return JSON.parse(output);
+    }
+    expect((await open()).opened).toBe(true);
+    expect((await open(true)).links.session).toBe(attempt.link);
+    for (const link of [null, "javascript:alert(1)", "http://chatgpt.com/local/a", "https://chatgpt.com.evil.local/local/a",
+      "https://x@chatgpt.com/local/a", "https://chatgpt.com:8443/local/a", "https://claude.ai/code/session_x"]) {
+      attempt.link = link;
+      const result = await open();
+      expect(result.opened).toBe(false);
+      expect(result.links.sessionId).toBe(attempt.sessionId);
+      expect(result.links.session).toBeNull();
+    }
+    expect(opened).toEqual([SAMPLE_ATTEMPT_CODEX.link!]);
+    expect((await execCli(["open", "abc", "--agent", "kiro"], service)).exitCode).toBe(EXIT_CODE.NOT_FOUND);
+  });
+});
+
 describe("parseCliArgs", () => {
   test("parses --help, -h, empty argv, and command --help", () => {
     expect(parseCliArgs([])).toEqual({ kind: "help", json: false });
     expect(parseCliArgs(["--help"])).toEqual({ kind: "help", json: false });
+    for (const command of ["sync", "links", "open", "notifications", "watch"] as const) {
+      for (const args of [[], ["abc"]]) {
+        expect(parseCliArgs([command, ...args, "--help"])).toEqual({ kind: "help", command, json: false });
+      }
+    }
     expect(parseCliArgs(["-h"])).toEqual({ kind: "help", json: false });
     expect(parseCliArgs(["start", "--help"])).toEqual({
       kind: "help",
@@ -581,11 +682,11 @@ describe("parseCliArgs", () => {
       options: { runId: "run-1", agent: "agy", rotateAgySecret: true },
     });
 
-    expect(parseCliArgs(["clean", "run-1", "--dry-run", "--force"])).toEqual({
+    expect(parseCliArgs(["clean", "run-1", "--dry-run", "--force", "--discard"])).toEqual({
       kind: "command",
       command: "clean",
       json: false,
-      options: { runId: "run-1", dryRun: true, force: true },
+      options: { runId: "run-1", dryRun: true, force: true, discard: true },
     });
 
     expect(parseCliArgs(["pull", "run-1", "--force"])).toEqual({
@@ -815,11 +916,13 @@ describe("claude attach", () => {
     const run: RunWithAttempts = {
       ...SAMPLE_RUN,
       attempts: [
-        { ...SAMPLE_ATTEMPT_CLAUDE, status: "queued", sessionId: null, link: null, pendingCommand },
+        { ...SAMPLE_ATTEMPT_CLAUDE, status: "queued", sessionId: null, link: null, pendingCommand, waitCommand: "farcast wait abc123 --agent claude --timeout 3600 --json" },
       ],
     };
-    const out = formatStartResult(run);
+    const out = formatStartResult({ ...run, monitorUrl: "http://127.0.0.1:4319/" });
+    expect(out).toContain("Monitor: http://127.0.0.1:4319/");
     expect(out).toContain(`  ${pendingCommand}`);
+    expect(out).toContain("farcast wait abc123 --agent claude --timeout 3600 --json");
     expect(out).toContain("`farcast attach run-abc123 <session-url>` is optional");
     expect(out).not.toContain("clipboard");
     expect(formatStartResult(run, { copied: true })).toContain("(command copied to your clipboard)");
@@ -929,6 +1032,14 @@ describe("runCli all 14 commands (human and --json modes)", () => {
     expect(helpRes.exitCode).toBe(EXIT_CODE.OK);
     expect(helpRes.stdout.trim()).toBe(HELP_TEXT.trim());
     expect(helpRes.stderr).toBe("");
+
+    expect((await execCli(["start", "--help"], service)).stdout).not.toContain("farcast exec");
+    const execHelp = await execCli(["exec", "--help"], service);
+    expect(execHelp.stdout).toContain("--include-source");
+    expect(execHelp.stdout).not.toContain("farcast start");
+    expect(parseCliArgs(["exec", "--dry-run", "--include-source", "seed/secrets.ts"])).toMatchObject({
+      options: { includeSource: ["seed/secrets.ts"] },
+    });
 
     const verHuman = await execCli(["--version"], service);
     expect(verHuman.exitCode).toBe(EXIT_CODE.OK);
@@ -1439,6 +1550,7 @@ describe("formatCleanResult", () => {
     expect(withAction).toContain("ACTION REQUIRED: rotate it");
 
     const real = formatCleanResult({
+      handoffMode: "github",
       runId: "run-1",
       dryRun: false,
       cleanedAttempts: [
@@ -1452,6 +1564,82 @@ describe("formatCleanResult", () => {
         },
       ],
     });
+    expect(real).toContain("GITHUB BRANCH");
+    expect(real).not.toContain("ARTIFACTS");
     expect(real).toContain("NOTE codex (run-1-codex): Kept handoff branch farcast/run-1-codex");
+  });
+});
+
+describe("run-scoped monitoring", () => {
+  test("rejects invalid worker options before any launch", () => {
+    for (const args of [
+      ["start", "--agent", "all", "--notify", "desktop", "task"],
+      ["start", "--agent", "all", "--background", "--notify", "mail", "task"],
+      ["watch"], ["watch", "abc", "def"], ["watch", "abc", "--timeout", "0"],
+      ["watch", "abc", "--notify", "email"], ["watch", "abc", "--timeout", "NaN"],
+    ]) expect(() => parseCliArgs(args)).toThrow(FarcastError);
+  });
+
+  test("starts a single worker after launch and records flags without forwarding them to the agent", async () => {
+    const invocations: RecordInvocationInput[] = [];
+    const { service, calls } = createMockService({ recordInvocation: entry => invocations.push(entry) });
+    const requests: unknown[] = [];
+    let stdout = "";
+    const worker = { runId: SAMPLE_RUN.id, pid: 4123 };
+    const code = await runCli(["start", "--agent", "all", "--background", "--notify", "desktop", "--json", "task"], {
+      service, stdout: s => { stdout += s; },
+      startBackground: async (_, options) => { requests.push(options); return worker; },
+    });
+    expect(code).toBe(0);
+    expect(JSON.parse(stdout)).toMatchObject({ id: SAMPLE_RUN.id, worker });
+    expect(calls).toEqual([{ method: "start", args: [{ agent: "all", task: "task", repoLocalPath: process.cwd() }] }]);
+    expect(requests).toEqual([{ runId: SAMPLE_RUN.id, notify: "desktop" }]);
+    expect(invocations[0]?.argsSummary).toContain("--background --notify desktop");
+    expect(invocations[0]?.runId).toBe(SAMPLE_RUN.id);
+  });
+
+  test("preserves a successful launch when the worker fails and gives a redacted recovery command", async () => {
+    const { service, calls } = createMockService();
+    let stdout = "";
+    const code = await runCli(["start", "--agent", "codex", "task", "--background", "--json"], {
+      service, stdout: s => { stdout += s; },
+      startBackground: async () => { throw new Error("unable to start art_v1_supersecret123456"); },
+    });
+    expect(code).toBe(0);
+    expect(calls).toHaveLength(1);
+    expect(JSON.parse(stdout)).toMatchObject({
+      id: SAMPLE_RUN.id,
+      workerError: {
+        message: "unable to start [REDACTED_ARTIFACTS_TOKEN]",
+        resumeCommand: `farcast watch ${SAMPLE_RUN.id} --background`,
+      },
+    });
+  });
+
+  test("watch resumes by prefix in foreground or background and records the full run ID", async () => {
+    const invocations: RecordInvocationInput[] = [];
+    const { service, calls } = createMockService({ recordInvocation: entry => invocations.push(entry) });
+    const requests: unknown[] = [];
+    for (const background of [false, true]) {
+      let stdout = "";
+      const code = await runCli(["watch", "abc", "--timeout", "60", "--notify", "desktop", ...(background ? ["--background", "--json"] : [])], {
+        service, stdout: s => { stdout += s; },
+        watchRun: async (_, options) => {
+          requests.push(options);
+          return { runId: SAMPLE_RUN.id, outcomes: [{ agent: "claude", status: "done" }] };
+        },
+        startBackground: async (_, options) => {
+          requests.push(options);
+          return { runId: SAMPLE_RUN.id, pid: 4123 };
+        },
+      });
+      expect(code).toBe(0);
+      if (background) expect(JSON.parse(stdout)).toEqual({ runId: SAMPLE_RUN.id, pid: 4123 });
+      else expect(stdout).toContain("claude: done");
+    }
+    expect(calls).toHaveLength(0);
+    expect(requests).toEqual(Array(2).fill({ runId: "abc", timeoutSeconds: 60, notify: "desktop" }));
+    expect(invocations.map(i => i.runId)).toEqual([SAMPLE_RUN.id, SAMPLE_RUN.id]);
+    expect(invocations[1]?.argsSummary).toContain("farcast watch abc --background --notify desktop --timeout 60");
   });
 });

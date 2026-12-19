@@ -51,8 +51,8 @@ export function buildDemoSnapshot(originMs: number, nowMs: number = Date.now()):
           : sec < 48
             ? "Checking token expiry cases"
             : sec < 68
-              ? "Waiting for T3 to pull"
-              : "Pulled by T3",
+              ? "Ready to pull"
+              : "Pulled into worktree",
       startedAt: base - 502_000,
       finishedAt: claudeStatus === "running" ? undefined : base + 48_000,
       sessionId: "sess_claude_9b30ad27",
@@ -103,7 +103,7 @@ export function buildDemoSnapshot(originMs: number, nowMs: number = Date.now()):
       status: agyStatus,
       rawStatus: "done",
       awaitingAttach: false,
-      step: agyStatus === "ready" ? "Waiting for T3 to pull" : "Pulled by T3",
+      step: agyStatus === "ready" ? "Ready to pull" : "Pulled into worktree",
       startedAt: base - 417_000,
       finishedAt: base - 18_000,
       sessionId: "agy_remote_8c79f24",
@@ -139,7 +139,7 @@ export function buildDemoSnapshot(originMs: number, nowMs: number = Date.now()):
       step: sec < 45 ? "Writing the spec for rate limits" : "Adding limiter middleware",
       startedAt: base - 280_000,
       finishedAt: undefined,
-      sessionId: "kiro_cloud_51d7c3e",
+      sessionId: "00000000-0000-4000-8000-0000051d7c3e",
       link: null,
       artifactsRepo: "farcast-run-sign-in-01-kiro",
       resultSha: null,
@@ -152,6 +152,27 @@ export function buildDemoSnapshot(originMs: number, nowMs: number = Date.now()):
   const counts = emptyCounts();
   for (const agent of agents) {
     counts[agent.status] += 1;
+    const checked = agent.finishedAt ?? base - 5_000;
+    const failed = agent.agentKey === "kiro";
+    agent.sync = {
+      phase: failed ? "sync_error" : agent.status,
+      lastCheckedAt: new Date(checked).toISOString(),
+      lastProgressAt: new Date(agent.finishedAt ?? agent.startedAt).toISOString(),
+      nextCheckAt: agent.finishedAt ? null : new Date(checked + 120_000).toISOString(),
+      consecutiveFailures: failed ? 1 : 0,
+      error: failed ? "Provider status request timed out." : null,
+      providerState: agent.finishedAt ? "done" : "running",
+      lastProviderCheckAt: new Date(checked).toISOString(),
+    };
+    agent.links = {
+      session: agent.link,
+      sessionId: agent.sessionId,
+      branch: null,
+      commit: null,
+      pr: agent.prUrl,
+      worktree: agent.worktreePath,
+      instructions: agent.link ? null : `Open ${agent.agent} and select session ${agent.sessionId}.`,
+    };
   }
 
   const runs: MonitorRunSummary[] = [
@@ -196,7 +217,7 @@ export function buildDemoSnapshot(originMs: number, nowMs: number = Date.now()):
       source: "t3",
       actor: "Claude",
       kind: "pulled",
-      text: "T3 pulled the middleware changes into a review worktree",
+      text: "Farcast pulled the middleware changes into a review worktree",
     },
     {
       t: 67,
@@ -250,7 +271,7 @@ export function buildDemoSnapshot(originMs: number, nowMs: number = Date.now()):
       source: "t3",
       actor: "Antigravity",
       kind: "pulled",
-      text: "T3 pulled the redirect fix into a review worktree",
+      text: "Farcast pulled the redirect fix into a review worktree",
     },
     {
       t: 19,
@@ -268,9 +289,17 @@ export function buildDemoSnapshot(originMs: number, nowMs: number = Date.now()):
       source: "mcp",
       actor: "farcast-mcp",
       kind: "mcp",
-      text: "resource:farcast://runs — streamed active run snapshot to T3",
+      text: "resource:farcast://runs — streamed active run snapshot to Farcast",
       status: "ok",
       durationMs: 14,
+    },
+    {
+      t: -5,
+      id: "FC-245",
+      source: "agent",
+      actor: "Kiro",
+      kind: "sync",
+      text: "Provider status request timed out. Last known state: running.",
     },
     {
       t: -18,
@@ -302,7 +331,7 @@ export function buildDemoSnapshot(originMs: number, nowMs: number = Date.now()):
       source: "t3",
       actor: "Kiro",
       kind: "launched",
-      text: "T3 dispatched rate limit hardening",
+      text: "Farcast dispatched rate limit hardening",
     },
     {
       t: -314,
@@ -310,7 +339,7 @@ export function buildDemoSnapshot(originMs: number, nowMs: number = Date.now()):
       source: "t3",
       actor: "Codex",
       kind: "launched",
-      text: "T3 dispatched session recovery",
+      text: "Farcast dispatched session recovery",
     },
     {
       t: -417,
@@ -318,7 +347,7 @@ export function buildDemoSnapshot(originMs: number, nowMs: number = Date.now()):
       source: "t3",
       actor: "Antigravity",
       kind: "launched",
-      text: "T3 dispatched the redirect fix",
+      text: "Farcast dispatched the redirect fix",
     },
     {
       t: -500,
@@ -336,7 +365,7 @@ export function buildDemoSnapshot(originMs: number, nowMs: number = Date.now()):
       source: "t3",
       actor: "Claude",
       kind: "launched",
-      text: "T3 dispatched the middleware refactor",
+      text: "Farcast dispatched the middleware refactor",
     },
   ];
 

@@ -1,4 +1,5 @@
 const SECRET_PATTERNS: Array<{ pattern: RegExp; replacement: string }> = [
+  { pattern: /fc_ui_[A-Za-z0-9_-]{32}/g, replacement: "[REDACTED_DASHBOARD_TICKET]" },
   // Cloudflare Artifacts repo tokens (art_v1_... / art_v2_... with optional ?expires=...)
   {
     pattern: /\bart_v\d+_[A-Za-z0-9_-]+(?:\?expires=\d+)?/g,

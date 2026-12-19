@@ -499,7 +499,7 @@ describe("FarcastService monitor snapshot & telemetry", () => {
     expect(byKey.get("claude")?.step).toBe("Pulled into worktree");
     expect(byKey.get("codex")?.agent).toBe("Codex");
     expect(byKey.get("codex")?.status).toBe("ready");
-    expect(byKey.get("codex")?.step).toBe("Waiting for T3 to pull");
+    expect(byKey.get("codex")?.step).toBe("Ready to pull");
     expect(byKey.get("agy")?.agent).toBe("Antigravity");
     expect(byKey.get("agy")?.status).toBe("running");
     expect(byKey.get("agy")?.step).toBe("Running integration tests");
@@ -508,4 +508,16 @@ describe("FarcastService monitor snapshot & telemetry", () => {
     expect(snapshot.events.some((e) => e.source === "agent" && e.actor === "Antigravity")).toBe(true);
     expect(snapshot.events.some((e) => e.source === "mcp" && e.actor === "MCP")).toBe(true);
   });
+});
+
+test("watcher ownership survives late cleanup and recovers from dead or expired processes", () => {
+  const db = createTestDb();
+  db.createRun(makeRun("run_watch"));
+  const old = db.claimWatcher("run_watch", 10, 0, 100, () => true);
+  expect(() => db.claimWatcher("run_watch", 11, 1, 101, () => true)).toThrow("already has a watcher");
+  const release = db.claimWatcher("run_watch", 11, 2, 102, () => false);
+  old();
+  expect(db.watcherPid("run_watch", 3, () => true)).toBe(11);
+  expect(db.watcherPid("run_watch", 102, () => true)).toBeUndefined();
+  release();
 });

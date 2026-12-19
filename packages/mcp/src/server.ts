@@ -3,7 +3,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { redactSecrets } from "../../core/src/redact.ts";
 import type { FarcastServiceApi } from "../../core/src/service-api.ts";
-import { EXIT_CODE, FarcastError } from "../../core/src/types.ts";
+import { EXIT_CODE, FarcastError, SUBSCRIBER_PATTERN } from "../../core/src/types.ts";
 import type { ErrorCode, ExitCode, RecordInvocationInput } from "../../core/src/types.ts";
 
 const MCP_SERVER_NAME = "farcast-mcp";
@@ -14,7 +14,11 @@ const AgentSelectionSchema = z.union([
   z.enum(["claude", "codex", "agy", "kiro", "all"]),
   z.array(AgentNameSchema).min(1),
 ]);
+const NotifySchema = z.literal("desktop").optional().describe("Send local desktop notifications for this run.");
 const HandoffModeSchema = z.enum(["artifacts", "github"]);
+const SubscriberSchema = z.string().trim().regex(SUBSCRIBER_PATTERN).describe(
+  "Stable consumer identifier, such as a thread ID. Use a different value for each independent reader.",
+);
 const AttemptStatusSchema = z.enum([
   "queued",
   "running",
@@ -74,6 +78,8 @@ export function buildCliCommandForTool(
       pushFlag(parts, "--env", args.env);
       pushFlag(parts, "--project", args.project);
       pushFlag(parts, "--agy-model", args.agyModel);
+      pushFlag(parts, "--background", args.background);
+      pushFlag(parts, "--notify", args.notify);
       break;
     }
     case "farcast_list": {
@@ -87,7 +93,19 @@ export function buildCliCommandForTool(
       parts.push("status");
       pushPositional(parts, args.runId);
       pushFlag(parts, "--changed", args.changed);
+      pushFlag(parts, "--subscriber", args.subscriber);
       pushFlag(parts, "--stale-timeout", args.staleTimeoutSeconds);
+      break;
+    }
+    case "farcast_sync":
+    case "farcast_links":
+    case "farcast_notifications": {
+      parts.push(toolName.slice("farcast_".length));
+      pushPositional(parts, args.runId);
+      if (toolName === "farcast_notifications") {
+        pushFlag(parts, "--subscriber", args.subscriber);
+        pushFlag(parts, "--ack", args.ack);
+      }
       break;
     }
     case "farcast_followup": {
@@ -115,6 +133,14 @@ export function buildCliCommandForTool(
       pushPositional(parts, args.runId);
       pushFlag(parts, "--agent", args.agent);
       pushFlag(parts, "--force", args.force);
+      break;
+    }
+    case "farcast_watch": {
+      parts.push("watch");
+      pushPositional(parts, args.runId);
+      parts.push("--background");
+      pushFlag(parts, "--notify", args.notify);
+      pushFlag(parts, "--timeout", args.timeoutSeconds);
       break;
     }
     case "farcast_wait": {
@@ -152,6 +178,7 @@ export function buildCliCommandForTool(
       pushFlag(parts, "--rotate-agy-secret", args.rotateAgySecret);
       pushFlag(parts, "--dry-run", args.dryRun);
       pushFlag(parts, "--force", args.force);
+      pushFlag(parts, "--discard", args.discard);
       break;
     }
     case "farcast_logs": {
@@ -208,7 +235,7 @@ function pendingCommandNotice(result: unknown): string | null {
   for (const attempt of rec.attempts as Array<Record<string, unknown>>) {
     if (typeof attempt.pendingCommand !== "string") continue;
     notes.push(
-      `${String(attempt.agent)} attempt ${String(attempt.id)} is awaiting attach. Ask the user to run this in a real terminal (from a checkout of the repo):\n\n  ${attempt.pendingCommand}\n\nFarcast picks up the result from the handoff branch on its own, so farcast_wait works without further steps. Optionally call farcast_attach with runId "${rec.id}" and the claude.ai/code session URL it prints to record the link and enable follow-ups (CLI: farcast attach ${rec.id} <session-url>).`,
+      `${String(attempt.agent)} attempt ${String(attempt.id)} is awaiting launch. Ask the user to run this in a real terminal (from a checkout of the repo):\n\n  ${attempt.pendingCommand}\n\nCall farcast_wait to check the handoff branch for results. Optionally call farcast_attach with runId "${rec.id}" and the claude.ai/code session URL it prints to record the link and enable follow-ups (CLI: farcast attach ${rec.id} <session-url>).`,
     );
   }
   return notes.length > 0 ? notes.join("\n\n") : null;
@@ -267,7 +294,10 @@ function summarizeToolSuccess(toolName: string, result: unknown): string | null 
   if (!result || typeof result !== "object") return null;
   const rec = result as Record<string, unknown>;
   switch (toolName) {
+    case "farcast_watch":
+      return `Started background watcher for run ${String(rec.runId)}`;
     case "farcast_start":
+      if (rec.workerError) return `Started run ${String(rec.id)}, but monitoring failed. Resume with farcast_watch.`;
       if (typeof rec.id === "string" && Array.isArray(rec.attempts)) {
         return `Started run ${rec.id} (${rec.attempts.length} attempt(s))`;
       }
@@ -277,6 +307,11 @@ function summarizeToolSuccess(toolName: string, result: unknown): string | null 
         return `Listed ${rec.runs.length} run(s)`;
       }
       return null;
+    case "farcast_notifications":
+      return Array.isArray(rec.events) ? `Returned ${rec.events.length} pending event(s)` : null;
+    case "farcast_links":
+      return Array.isArray(rec.attempts) ? `Read links for ${rec.attempts.length} attempt(s)` : null;
+    case "farcast_sync":
     case "farcast_status":
     case "farcast_wait":
       if (Array.isArray(rec.runs)) {
@@ -403,7 +438,7 @@ async function runToolWithService(
 
   try {
     const result = await fn();
-    const runId = initialRunId ?? extractRunIdFromResult(result);
+    const runId = extractRunIdFromResult(result) ?? initialRunId;
     safeRecordInvocation(service, {
       source: "mcp",
       action: toolName,
@@ -452,10 +487,19 @@ function safeDecodeURIComponent(value: string): string {
   }
 }
 
-/**
- * Creates a stateless Farcast MCP server backed by the given FarcastServiceApi.
- */
-export function createFarcastMcpServer(service: FarcastServiceApi): McpServer {
+interface McpOptions {
+  startBackground?: (
+    service: FarcastServiceApi,
+    options: { runId: string; notify?: "desktop"; timeoutSeconds?: number },
+  ) => Promise<{ pid: number; runId: string }>;
+}
+
+export function createFarcastMcpServer(service: FarcastServiceApi, { startBackground }: McpOptions = {}): McpServer {
+  function requireWatcher() {
+    if (!startBackground) throw new FarcastError("UNAVAILABLE", "Background watcher unavailable in this MCP host.");
+    return startBackground;
+  }
+
   const runTool = (
     toolName: string,
     args: Record<string, unknown>,
@@ -481,10 +525,12 @@ export function createFarcastMcpServer(service: FarcastServiceApi): McpServer {
     {
       title: "Start Farcast Run",
       description:
-        "Launch one or several cloud coding agents (claude, codex, agy, kiro) on a repository task. Non-blocking: immediately returns run ID, attempts, status, and remote links. The claude attempt returns a pendingCommand the user runs in their own terminal to start the Claude cloud session; its result is then picked up automatically.",
+        "Launch cloud coding agents (claude, codex, agy, kiro). Share the returned run ID, monitorSignInUrl (single-use local dashboard link valid for 10 minutes, fallback monitorUrl), and available session links. The monitor needs farcast ui running. If Claude returns a pendingCommand, the user must run it in their terminal. Set background=true to monitor the run in a detached worker. If workerError is returned, resume with farcast_watch without relaunching. Otherwise use farcast_wait per agent when background is off.",
       inputSchema: {
+        background: z.boolean().optional().describe("Start a temporary watcher after launching. Defaults to false."),
+        notify: NotifySchema,
         agent: AgentSelectionSchema.describe(
-          "Agent(s) to launch: 'claude', 'codex', 'agy', 'kiro', 'all' for parallel fan-out across claude, codex and agy (kiro is opt-in), or an array of names for a subset (e.g. ['codex', 'kiro']).",
+          "Agent(s) to launch: 'claude', 'codex', 'agy', 'kiro', 'all' for parallel fan-out across claude and codex (agy and kiro are opt-in), or an array of names for a subset (e.g. ['codex', 'kiro']).",
         ),
         repo: z
           .string()
@@ -540,7 +586,25 @@ export function createFarcastMcpServer(service: FarcastServiceApi): McpServer {
             agyModel: args.agyModel,
           }),
         };
-        return service.start(options);
+        if (args.notify && !args.background) {
+          throw new FarcastError("USAGE_ERROR", "Desktop notifications require background=true.");
+        }
+        const launch = args.background ? requireWatcher() : undefined;
+        const run = await service.start(options);
+        if (!launch) return run;
+        const watch = { runId: run.id, ...omitUndefined({ notify: args.notify }) };
+        try {
+          return { ...run, worker: await launch(service, watch) };
+        } catch (error) {
+          const detail = redactSecrets(error instanceof Error ? error.message : String(error));
+          return {
+            ...run,
+            workerError: {
+              message: `Run started. Resume monitoring with farcast_watch without relaunching. ${detail}`,
+              resumeCommand: buildCliCommandForTool("farcast_watch", watch),
+            },
+          };
+        }
       }),
   );
 
@@ -602,6 +666,7 @@ export function createFarcastMcpServer(service: FarcastServiceApi): McpServer {
           .boolean()
           .optional()
           .describe("When true, return only attempts whose status changed since last check."),
+        subscriber: SubscriberSchema.optional().describe("Stable reader ID for independent change tracking. Requires changed: true."),
         staleTimeoutSeconds: z
           .number()
           .positive()
@@ -609,22 +674,26 @@ export function createFarcastMcpServer(service: FarcastServiceApi): McpServer {
           .describe("Seconds without activity before marking an attempt as stale."),
       },
       annotations: {
-        readOnlyHint: true,
+        readOnlyHint: false,
         destructiveHint: false,
-        idempotentHint: true,
+        idempotentHint: false,
         openWorldHint: true,
       },
     },
     async (args) =>
-      runTool("farcast_status", args, async () =>
-        service.status(
+      runTool("farcast_status", args, async () => {
+        if (args.subscriber && !args.changed) {
+          throw new FarcastError("USAGE_ERROR", "subscriber requires changed: true.");
+        }
+        return service.status(
           omitUndefined({
             runId: args.runId,
             changed: args.changed,
+            subscriber: args.subscriber,
             staleTimeoutSeconds: args.staleTimeoutSeconds,
           }),
-        ),
-      ),
+        );
+      }),
   );
 
   // 4. farcast_followup
@@ -754,6 +823,21 @@ export function createFarcastMcpServer(service: FarcastServiceApi): McpServer {
       ),
   );
 
+  server.registerTool(
+    "farcast_watch",
+    {
+      title: "Watch an Existing Farcast Run",
+      description: "Start or resume a detached, bounded watcher without launching cloud agents. Returns the run ID and worker PID. Read changes with farcast_notifications.",
+      inputSchema: {
+        runId: z.string().trim().min(1).describe("Existing run ID or unique prefix."),
+        notify: NotifySchema,
+        timeoutSeconds: z.number().finite().positive().optional().describe("Maximum watcher lifetime in seconds."),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    async (args) => runTool("farcast_watch", args, () => requireWatcher()(service, args)),
+  );
+
   // 8. farcast_wait
   server.registerTool(
     "farcast_wait",
@@ -877,7 +961,7 @@ export function createFarcastMcpServer(service: FarcastServiceApi): McpServer {
     {
       title: "Clean Farcast Run Resources",
       description:
-        "Delete GitHub handoff branches or ephemeral Artifacts repositories, revoke scoped tokens, and remove local worktrees for a run. Refuses checkouts with local work and keeps a handoff branch that a shipped PR uses, unless force is true. Use dryRun to preview.",
+        "Delete GitHub handoff branches or ephemeral Artifacts repositories, revoke scoped tokens, and remove local worktrees for a run. Refuses checkouts with local work and keeps a handoff branch that a shipped PR uses, unless force is true. Refuses unpulled results unless discard is true. Use dryRun to preview.",
       inputSchema: {
         runId: z.string().min(1).describe("Target run ID."),
         agent: AgentNameSchema.optional().describe(
@@ -891,6 +975,7 @@ export function createFarcastMcpServer(service: FarcastServiceApi): McpServer {
           .boolean()
           .optional()
           .describe("When true, report what would be deleted without deleting anything."),
+        discard: z.boolean().optional().describe("Allow deleting unpulled results only with explicit user approval."),
         force: z
           .boolean()
           .optional()
@@ -912,6 +997,7 @@ export function createFarcastMcpServer(service: FarcastServiceApi): McpServer {
             rotateAgySecret: args.rotateAgySecret,
             dryRun: args.dryRun,
             force: args.force,
+            discard: args.discard,
           }),
         }),
       ),
@@ -972,6 +1058,56 @@ export function createFarcastMcpServer(service: FarcastServiceApi): McpServer {
     async () => runTool("farcast_doctor", {}, async () => service.doctor()),
   );
 
+  server.registerTool(
+    "farcast_sync",
+    {
+      title: "Sync Farcast Runs Once",
+      description: "Check attempts once, including stale attempts, and return status. Omit runId to sync across runs.",
+      inputSchema: { runId: z.string().trim().min(1).optional() },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+    },
+    async (args) => runTool("farcast_sync", args, async () => {
+      if (!service.sync) throw new FarcastError("UNAVAILABLE", "Sync is unavailable.");
+      return service.sync(args.runId);
+    }),
+  );
+
+  server.registerTool(
+    "farcast_notifications",
+    {
+      title: "Read or Acknowledge Farcast Notifications",
+      description: "Read up to 100 pending events for one run and subscriber. After delivering an event, pass its ID as ack to acknowledge only that event and read the next batch.",
+      inputSchema: {
+        runId: z.string().trim().min(1),
+        subscriber: SubscriberSchema,
+        ack: z.number().int().positive().safe().optional().describe("One delivered event ID."),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    },
+    async (args) => runTool("farcast_notifications", args, async () => {
+      if (!service.notifications) throw new FarcastError("UNAVAILABLE", "Notifications are unavailable.");
+      return { events: await service.notifications(args) };
+    }),
+  );
+
+  server.registerTool(
+    "farcast_links",
+    {
+      title: "Get Farcast Run Links",
+      description: "Issue a single-use dashboard sign-in link valid for 10 minutes and read recorded session, branch, commit, PR and worktree links and provider instructions for each attempt. Use farcast_sync first to refresh status.",
+      inputSchema: { runId: z.string().trim().min(1) },
+      annotations: { readOnlyHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async (args) => runTool("farcast_links", args, async () => {
+      const run = await service.getRunDetails(args.runId);
+      return {
+        runId: run.id,
+        ...service.dashboardLinks?.(),
+        attempts: run.attempts.map(({ id, agent, links }) => ({ attemptId: id, agent, links })),
+      };
+    }),
+  );
+
   // Resource 1: farcast://runs
   server.registerResource(
     "farcast-runs",
@@ -979,7 +1115,7 @@ export function createFarcastMcpServer(service: FarcastServiceApi): McpServer {
     {
       title: "Farcast Runs",
       description:
-        "JSON list of all Farcast orchestration runs and their attempts.",
+        "Recorded Farcast runs and attempts, including available links and sync health.",
       mimeType: "application/json",
     },
     async (uri) => {
@@ -1055,7 +1191,7 @@ export function createFarcastMcpServer(service: FarcastServiceApi): McpServer {
     {
       title: "Farcast Run Details",
       description:
-        "Detailed JSON representation of a single Farcast run including attempts and events.",
+        "Recorded attempts, links, sync health and event history for a single Farcast run.",
       mimeType: "application/json",
     },
     async (uri, variables) => {

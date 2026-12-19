@@ -87,6 +87,16 @@ describe("startFarcastUiServer", () => {
     service.db.addEvent(attempt.id, "launched", "Launched Claude remote session");
     service.db.addEvent(attempt.id, "status", "Running integration tests");
     service.db.updateAttempt(attempt.id, {
+      sync: {
+        phase: "awaiting_handoff",
+        providerState: "done",
+        lastCheckedAt: nowIso,
+        lastProgressAt: nowIso,
+        nextCheckAt: new Date(Date.parse(nowIso) + 10_000).toISOString(),
+        lastProviderCheckAt: nowIso,
+        consecutiveFailures: 0,
+        error: null,
+      },
       execVerdict: { passed: true, exitCode: 0, durationMs: 900, headSha: null, checkedAt: nowIso },
     });
 
@@ -131,6 +141,9 @@ describe("startFarcastUiServer", () => {
     expect(snapshot.agents[0]?.agent).toBe("Claude");
     expect(snapshot.agents[0]?.status).toBe("running");
     expect(snapshot.agents[0]?.awaitingAttach).toBe(false);
+    expect(snapshot.agents[0]?.sync).toMatchObject({ phase: "awaiting_handoff", lastCheckedAt: nowIso });
+    expect(snapshot.agents[0]?.links).toMatchObject({ session: attempt.link, branch: null });
+    expect(snapshot.events.some((event) => event.id === attempt.id && event.kind === "sync")).toBe(true);
     expect(snapshot.agents[0]?.execVerdict).toMatchObject({ passed: true, exitCode: 0 });
     expect(snapshot.invocations.length).toBe(1);
     expect(snapshot.invocations[0]?.action).toBe("farcast_start");
@@ -268,7 +281,19 @@ describe("startFarcastUiServer", () => {
   });
 
   test("resolveRemoteSessionUrl resolves original session URLs and safe vendor fallbacks", async () => {
-    const { resolveRemoteSessionUrl } = await import("../src/lib/format.ts");
+    const { resolveRemoteSessionUrl, isSafeHttpUrl } = await import("../src/lib/format.ts");
+    const { buildDemoSnapshot } = await import("../src/demo.ts");
+    const demo = buildDemoSnapshot(0, 25_000);
+    const claude = demo.agents.find((agent) => agent.agentKey === "claude")!;
+    expect(demo.events.some((event) => event.kind === "sync")).toBe(true);
+    expect(demo.agents.find((agent) => agent.agentKey === "kiro")?.sync?.consecutiveFailures).toBe(1);
+    expect(resolveRemoteSessionUrl({ ...claude, link: null })).toBe(claude.links!.session);
+    expect(resolveRemoteSessionUrl({
+      ...claude,
+      links: { ...claude.links!, session: "https://claude.ai.example.org", sessionId: null },
+    })).toBeNull();
+    expect(isSafeHttpUrl("https://user:token@github.com/acme/demo")).toBe(false);
+    expect(isSafeHttpUrl("javascript:alert(1)")).toBe(false);
 
     expect(
       resolveRemoteSessionUrl({
@@ -311,6 +336,8 @@ describe("startFarcastUiServer", () => {
       }),
     ).toBeNull();
 
+    const id = "00000000-0000-4000-8000-000000000123";
+    expect(resolveRemoteSessionUrl({ agentKey: "kiro", sessionId: id, link: null })).toBe(`https://app.kiro.dev/session/${id}`);
     // Rejects unsafe non-http(s) schemes
     expect(
       resolveRemoteSessionUrl({
@@ -391,14 +418,14 @@ describe("POST /api/refresh", () => {
     });
   }
 
-  test("is token-protected, POST-only, checks one run with resultOnly, and is rate limited per run", async () => {
+  test("is token-protected, POST-only, syncs one run, and is rate limited per run", async () => {
     const service = createTestService();
     seedRun(service, "r1");
     seedRun(service, "r2");
-    const calls: StatusOptions[] = [];
+    const calls: Array<string | undefined> = [];
     const fake = Object.create(service) as FarcastService;
-    fake.status = async (options: StatusOptions = {}) => {
-      calls.push(options);
+    fake.sync = async (runId) => {
+      calls.push(runId);
       return { runs: [] };
     };
     const handle = startFarcastUiServer({ service: fake, port: 0, html: "<html>ok</html>" });
@@ -421,7 +448,7 @@ describe("POST /api/refresh", () => {
 
     const ok = await fetch(`${handle.url}/api/refresh?run=r1`, { method: "POST", headers: auth });
     expect(ok.status).toBe(200);
-    expect(calls).toEqual([{ runId: "r1", resultOnly: true }]);
+    expect(calls).toEqual(["r1"]);
 
     const limited = await fetch(`${handle.url}/api/refresh?run=r1`, { method: "POST", headers: auth });
     expect(limited.status).toBe(429);
@@ -443,6 +470,7 @@ describe("POST /api/refresh", () => {
     seedRun(service, "abc123def");
     const calls: StatusOptions[] = [];
     const fake = Object.create(service) as FarcastService;
+    Object.defineProperty(fake, "sync", { value: undefined });
     fake.status = async (options: StatusOptions = {}) => {
       calls.push(options);
       return { runs: [] };
@@ -695,4 +723,58 @@ describe("host header allowlist", () => {
     expect(config.available).toBe(false);
     expect((await fetch(`${handle.url}/api/artifacts/namespaces/farcast/repos/x/log`)).status).toBe(503);
   });
+});
+
+test("history deletion requires authentication, exact confirmation and a settled, cleaned run", async () => {
+  const service = createTestService();
+  const time = new Date().toISOString();
+  const run = service.db.createRun({
+    id: "abcd1234", task: "test", repo: "test/repo", baseBranch: "main",
+    handoffMode: "github", groupId: "group", createdAt: time, updatedAt: time,
+  });
+  const a = service.db.createAttempt({
+    id: "abcd1234-kiro", runId: run.id, agent: "kiro", status: "running", sessionId: "00000000-0000-4000-8000-000000000123",
+    link: null, lastReportedStatus: null, artifactsRepo: null, artifactsRemote: null, artifactsTokenId: null,
+    handoffBranch: "farcast/test", resultSha: null, baseSha: null, worktreePath: null, prUrl: null,
+    tmuxSession: null, logPath: null, error: null, createdAt: time, updatedAt: time, startedAt: time, finishedAt: null,
+  });
+  service.db.addEvent(a.id, "output", '{"type":"runError","data":{"stage":"interrupted"}}');
+  expect((await service.getMonitorSnapshot()).agents[0]?.links?.session).toBe(`https://app.kiro.dev/session/${a.sessionId}`);
+  expect((await service.getMonitorSnapshot()).agents[0]?.step).toContain("Waiting for a cloud result");
+  const handle = startFarcastUiServer({ service, port: 0 });
+  handles.push(handle);
+  const auth = { Authorization: `Bearer ${handle.accessToken}` };
+  const headers = { ...auth, "X-Farcast-Delete": run.id };
+  const url = `${handle.url}/api/history?run=${run.id}`;
+  const method = "DELETE";
+  expect((await fetch(url, { headers })).status).toBe(405);
+  expect((await fetch(url + "&token=" + handle.accessToken, { method })).status).toBe(401);
+  expect((await fetch(url, { method, headers: { ...headers, Origin: "https://example.org" } })).status).toBe(403);
+  expect((await fetch(url, { method, headers: auth })).status).toBe(400);
+  expect((await fetch(url, { method, headers })).status).toBe(409);
+  service.db.updateAttempt(a.id, { status: "stopped" });
+  expect((await fetch(url, { method, headers })).status).toBe(409);
+  service.db.updateAttempt(a.id, { handoffCleanedAt: time });
+  expect((await service.getMonitorSnapshot()).runs[0]?.canDeleteHistory).toBe(true);
+  await expect(service.deleteRunHistory("abcd")).rejects.toThrow("Run not found");
+  expect((await fetch(url, { method, headers })).status).toBe(200);
+  expect(service.db.getRun(run.id)).toBeNull();
+  expect(service.db.listEvents(a.id)).toHaveLength(0);
+});
+
+test("dashboard tickets only redeem once on a page GET and are exchanged for the server cookie", async () => {
+  const service = createTestService();
+  const handle = startFarcastUiServer({ service, port: 0 });
+  handles.push(handle);
+  const { search } = new URL(service.dashboardLinks().monitorSignInUrl!);
+  const url = handle.url + "/" + search;
+  expect((await fetch(handle.url + "/api/status" + search)).status).toBe(401);
+  expect((await fetch(url, { method: "HEAD", redirect: "manual" })).status).toBe(401);
+  const results = await Promise.all([1, 2].map(() => fetch(url, { redirect: "manual" })));
+  expect(results.map(r => r.status).sort()).toEqual([303, 401]);
+  const login = results.find(r => r.status === 303)!;
+  expect(login.headers.get("location")).toBe("/");
+  const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
+  expect(cookie).not.toContain("fc_ui_");
+  expect((await fetch(handle.url + "/api/status", { headers: { cookie } })).status).toBe(200);
 });

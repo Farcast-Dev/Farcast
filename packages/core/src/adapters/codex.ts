@@ -300,6 +300,7 @@ function readLogSafely(logPath: string | null): string {
 export class CodexCloudAdapter implements AgentAdapter {
   readonly name = "codex" as const;
   private readonly binary: string;
+  private statusUnsupported = false;
   private readonly timeoutMs: number;
 
   constructor(
@@ -419,8 +420,9 @@ export class CodexCloudAdapter implements AgentAdapter {
     let message: string | undefined =
       logParsed.error ?? logParsed.messages[logParsed.messages.length - 1];
     let rawOutput: string = logText;
+    let checkError: string | undefined;
 
-    if (attempt.sessionId) {
+    if (attempt.sessionId && !this.statusUnsupported) {
       const remoteRes = await this.runner.run(
         [this.binary, "cloud", "status", attempt.sessionId, "--json"],
         { timeoutMs: this.timeoutMs }
@@ -475,9 +477,17 @@ export class CodexCloudAdapter implements AgentAdapter {
             message = remoteParsed.messages[remoteParsed.messages.length - 1];
           }
         }
+      } else if (/(?:unrecognized|unknown) (?:sub)?command[: ]+['"]?(?:cloud|status)\b/i.test(remoteRes.stderr)) {
+        this.statusUnsupported = true;
+      } else {
+        checkError = `Codex cloud status unavailable (exit ${remoteRes.exitCode}); the handoff will still be checked.`;
       }
     }
 
+    if (this.statusUnsupported && (state === "running" || state === "unknown")) {
+      state = "unknown";
+      message = "No remote status command in this Codex CLI. Watching the handoff branch.";
+    }
     if (state === "unknown" && doneSha) {
       state = "done";
     }
@@ -486,6 +496,7 @@ export class CodexCloudAdapter implements AgentAdapter {
       state,
       message: message ? redactSecrets(message) : undefined,
       doneSha,
+      checkError,
       link,
       rawOutput: rawOutput ? redactSecrets(rawOutput) : undefined,
     };
@@ -504,35 +515,20 @@ export class CodexCloudAdapter implements AgentAdapter {
       );
     }
 
-    const primaryCmd = [
-      this.binary,
-      "exec",
-      "--cloud",
-      "--json",
-      "resume",
-      attempt.sessionId,
-      message,
-    ];
-    let result = await this.runner.run(primaryCmd, { timeoutMs: this.timeoutMs });
-    let usedCmd = primaryCmd;
-
+    const cmd = [this.binary, "exec", "resume", "--cloud", "--json", attempt.sessionId, "-"];
+    const result = await this.runner.run(cmd, { stdin: message, timeoutMs: this.timeoutMs });
+    if (result.timedOut) {
+      throw new FarcastError("TIMEOUT", "Codex follow-up timed out. Check the session before retrying.", {
+        cliReproducer: formatSafeCommand(cmd),
+      });
+    }
     if (result.exitCode !== 0) {
-      const fallbackCmd = [this.binary, "resume", "--cloud", attempt.sessionId, message];
-      const fallbackRes = await this.runner.run(fallbackCmd, { timeoutMs: this.timeoutMs });
-      if (fallbackRes.exitCode === 0) {
-        result = fallbackRes;
-        usedCmd = fallbackCmd;
-      } else {
-        const primaryOut = redactSecrets([result.stdout, result.stderr].filter(Boolean).join("\n").trim());
-        const fallbackOut = redactSecrets(
-          [fallbackRes.stdout, fallbackRes.stderr].filter(Boolean).join("\n").trim()
-        );
-        throw new FarcastError(
-          "ADAPTER_ERROR",
-          `Codex follow-up failed (exit ${fallbackRes.exitCode}): ${fallbackOut || primaryOut || "no output"}`,
-          { cliReproducer: formatSafeCommand(usedCmd) }
-        );
-      }
+      const output = redactSecrets([result.stdout, result.stderr].filter(Boolean).join("\n").trim());
+      throw new FarcastError(
+        "ADAPTER_ERROR",
+        `Codex follow-up failed (exit ${result.exitCode}): ${output || "no output"}`,
+        { cliReproducer: formatSafeCommand(cmd) }
+      );
     }
 
     const maskedStdout = redactSecrets(result.stdout.trim());

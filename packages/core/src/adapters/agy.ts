@@ -260,10 +260,11 @@ export class AgyTmuxDriver implements AgyDriver {
     if (pane.alive) {
       const conv = conversationId ? ` for remote conversation ${conversationId}` : "";
       const active = `agy tmux session '${attempt.tmuxSession}' is active${conv}`;
-      const message = detectTrustPrompt(pane.output)
+      const needsInput = detectTrustPrompt(pane.output);
+      const message = needsInput
         ? `Needs input: tmux attach -t ${attempt.tmuxSession}. ${active}`
         : active;
-      return { ...base, state: "running", message };
+      return { ...base, state: "running", message, needsInput };
     }
     // Remote agy conversations survive local tmux teardown, so tmux exiting after
     // conversation creation is NOT a failure — the handoff branch is the done signal.

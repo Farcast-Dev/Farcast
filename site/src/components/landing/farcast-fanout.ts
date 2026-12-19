@@ -61,9 +61,10 @@ export default function create() {
     const sending = tasks.some((task) => lt >= task.tp - 0.3 && lt < task.tp);
     g.box(1, 9, 18, 6, sending ? "heavy" : "round", "9");
     g.text(3, 10, "farcast start", "0");
-    g.text(3, 11, "--agent all", "1");
+    g.text(3, 11, "--agent", "1");
+    g.text(2, 12, "claude,codex,agy", "1");
     const last = tasks.filter((task) => task.tp <= lt).pop();
-    g.text(3, 12, last ? "sent #" + last.id : "starting", "1");
+    g.text(3, 13, last ? "sent #" + last.id : "starting", "1");
     g.hline(19, 25, 12, "─", "b");
     // the run
     g.box(26, 7, 26, 11, "heavy", "a");
