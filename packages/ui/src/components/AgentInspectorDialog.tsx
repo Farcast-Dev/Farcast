@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import * as React from "react";
 import { CopyButton } from "@/components/CopyButton";
+import { ExpandableText } from "@/components/ExpandableText";
 import { AgentLogo } from "@/components/AgentIcons";
 import { AttemptChanges } from "@/components/AttemptChanges";
 import { attemptArtifactsRepo } from "@/components/repo/ArtifactsScope";
@@ -241,7 +242,9 @@ function SessionTimeline({ agent, events }: { agent: MonitorAgentItem; events: M
             <li key={`${ev.id}-${ev.at}-${ev.kind}-${ev.text}`} className="flex flex-wrap items-start gap-3 px-3 py-2.5 text-xs">
               <time title={new Date(ev.at).toLocaleString()} className="shrink-0 font-mono text-muted-foreground tabular-nums">{formatClock(ev.at)}</time>
               <Badge variant="secondary">{ev.kind.replaceAll("_", " ")}</Badge>
-              <p className="min-w-0 flex-1 text-foreground/90 break-words">{ev.text}</p>
+              <div className="min-w-0 flex-1 text-foreground/90 [overflow-wrap:anywhere]">
+                <ExpandableText text={ev.text} />
+              </div>
             </li>
           ))}
         </ol>
@@ -250,7 +253,7 @@ function SessionTimeline({ agent, events }: { agent: MonitorAgentItem; events: M
   );
 }
 
-function InspectorHeader({ agent, elapsed }: { agent: MonitorAgentItem; elapsed: string }): React.ReactElement {
+function InspectorHeader({ agent }: { agent: MonitorAgentItem }): React.ReactElement {
   const meta = STATUS_META[agent.status];
   return (
     <DialogHeader>
@@ -265,7 +268,17 @@ function InspectorHeader({ agent, elapsed }: { agent: MonitorAgentItem; elapsed:
           {meta.label}
         </Badge>
       </div>
-      <DialogDescription className="text-foreground/90">{agent.task}</DialogDescription>
+      <DialogDescription className="sr-only">Task, session activity and changes for {agent.repo}</DialogDescription>
+    </DialogHeader>
+  );
+}
+
+function TaskSummary({ agent, elapsed }: { agent: MonitorAgentItem; elapsed: string }) {
+  return (
+    <section className="flex flex-col gap-2 text-sm [overflow-wrap:anywhere]">
+      <div className="text-foreground/90">
+        <ExpandableText text={agent.task} label="Show full task" />
+      </div>
       <div className="flex flex-wrap items-center gap-3 pt-1 text-xs text-muted-foreground">
         <span className="inline-flex items-center gap-1">
           <BookMarked className="size-3.5" />
@@ -284,7 +297,7 @@ function InspectorHeader({ agent, elapsed }: { agent: MonitorAgentItem; elapsed:
           {elapsed}
         </span>
       </div>
-    </DialogHeader>
+    </section>
   );
 }
 
@@ -306,14 +319,15 @@ export function AgentInspectorDialog({
 
   return (
     <Dialog open={agent !== null} onOpenChange={handleOpenChange}>
-      <DialogPopup className="max-w-2xl">
+      <DialogPopup bottomStickOnMobile={false} className="max-h-[calc(100dvh-2rem)] max-w-2xl">
         {agent && (
           <>
-            <InspectorHeader
-              agent={agent}
-              elapsed={formatElapsed(agent.startedAt, attemptEndAt(agent, paused, nowMs, updatedAt))}
-            />
+            <InspectorHeader agent={agent} />
             <DialogPanel className="flex flex-col gap-4">
+              <TaskSummary
+                agent={agent}
+                elapsed={formatElapsed(agent.startedAt, attemptEndAt(agent, paused, nowMs, updatedAt))}
+              />
               {agent.error && (
                 <Alert variant="error">
                   <AlertCircle />
