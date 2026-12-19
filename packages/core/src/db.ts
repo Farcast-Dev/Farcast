@@ -1,3 +1,6 @@
+import { automationSchema } from "./automation.ts";
+import { campaignSchema } from "./campaign-schema.ts";
+import { verificationSchema } from "./verification.ts";
 import { Database } from "bun:sqlite";
 import fs from "node:fs";
 import path from "node:path";
@@ -308,6 +311,9 @@ CREATE TABLE acknowledgements (
   digest TEXT PRIMARY KEY,
   expires_at INTEGER NOT NULL
 );`,
+  verificationSchema,
+  campaignSchema,
+  automationSchema,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
@@ -338,7 +344,7 @@ export function canDeleteHistory(run: RunWithAttempts): boolean {
 }
 
 export class FarcastDb {
-  private readonly db: Database;
+  readonly db: Database;
 
   constructor(dbPath: string) {
     if (dbPath !== ":memory:") {

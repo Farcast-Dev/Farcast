@@ -1,3 +1,4 @@
+import type { CampaignInput } from "../../core/src/campaign-types.ts";
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
@@ -67,6 +68,17 @@ export function buildCliCommandForTool(
 ): string {
   const parts: string[] = ["farcast"];
 
+  if (toolName.startsWith("farcast_campaign_") || toolName === "farcast_review" || toolName === "farcast_sweep") {
+    if (toolName.startsWith("farcast_campaign_")) parts.push("campaign", shellQuote(toolName.slice("farcast_campaign_".length)));
+    else parts.push(toolName.slice("farcast_".length));
+    pushPositional(parts, args.campaignId);
+    for (const [key, value] of Object.entries(args)) {
+      if (key === "campaignId") continue;
+      const flag = key === "runId" ? "run" : key === "timeoutSeconds" ? "timeout" : key.replace(/[A-Z]/g, m => "-" + m.toLowerCase());
+      pushFlag(parts, "--" + flag, value);
+    }
+    return redactSecrets(parts.join(" "));
+  }
   switch (toolName) {
     case "farcast_start": {
       parts.push("start");
@@ -488,13 +500,14 @@ function safeDecodeURIComponent(value: string): string {
 }
 
 interface McpOptions {
+  startCampaignBackground?: typeof import("@farcast/runtime").startCampaignBackground;
   startBackground?: (
     service: FarcastServiceApi,
     options: { runId: string; notify?: "desktop"; timeoutSeconds?: number },
   ) => Promise<{ pid: number; runId: string }>;
 }
 
-export function createFarcastMcpServer(service: FarcastServiceApi, { startBackground }: McpOptions = {}): McpServer {
+export function createFarcastMcpServer(service: FarcastServiceApi, { startBackground, startCampaignBackground }: McpOptions = {}): McpServer {
   function requireWatcher() {
     if (!startBackground) throw new FarcastError("UNAVAILABLE", "Background watcher unavailable in this MCP host.");
     return startBackground;
@@ -518,6 +531,57 @@ export function createFarcastMcpServer(service: FarcastServiceApi, { startBackgr
       },
     },
   );
+
+  const text = z.string().trim().min(1);
+  const id = { campaignId: text };
+  const target = { ...id, key: text.optional(), runId: text.optional() };
+  const count = z.number().int().positive();
+  const rating = z.enum(["low", "medium", "high"]);
+  function campaignTool(action: CampaignInput["action"], description: string, inputSchema: z.ZodRawShape) {
+    const name = action === "review" || action === "sweep" ? `farcast_${action}` : `farcast_campaign_${action}`;
+    const schema = z.object(inputSchema).strict();
+    server.registerTool(name, { description, inputSchema: schema }, async (args) =>
+      runTool(name, args, async () => {
+        if (!service.campaign) throw new FarcastError("UNAVAILABLE", "Campaigns unavailable");
+        const { background, ...options } = schema.parse(args);
+        if (background && !startCampaignBackground) throw new FarcastError("UNAVAILABLE", "Campaign worker unavailable");
+        const result = await service.campaign({ ...options, action });
+        if (background && startCampaignBackground) {
+          result.worker = await startCampaignBackground(id.campaignId.parse(options.campaignId));
+        }
+        return result;
+      }),
+    );
+  }
+  campaignTool("create", "Create a paused campaign. No work launches until resumed and dispatched.", {
+    repo: text, objective: text, base: text.optional(), handoff: HandoffModeSchema.optional(),
+    maxActive: count.max(32).optional(), maxTasks: count.max(1000).optional(), maxCalls:count.max(100000).optional(),
+  });
+  campaignTool("add", "Queue one independent task. Reuse its unique key on retry.", {
+    ...id, key: text, task: text, agent: AgentNameSchema,
+  });
+  campaignTool("list", "List local campaign summaries.", {});
+  campaignTool("status", "Inspect campaign tasks, evidence and blockers.", id);
+  campaignTool("cancel","Permanently halt intake and request cancellation. Check each remote outcome.",id);
+  campaignTool("pause", "Pause dispatch. Existing remote sessions continue.", id);
+  campaignTool("resume", "Enable dispatch. Set background to start a detached campaign worker.", {
+    ...id, background: z.boolean().optional(),
+  });
+  campaignTool("tick", "Run one scheduling pass. Can launch cloud agents on an active campaign.", id);
+  campaignTool("seal", "Stop accepting additional tasks while allowing queued work to drain.", id);
+  campaignTool("wait", "Wait for pending campaign events. Acknowledge each only after handling it.", {
+    ...id, subscriber: SubscriberSchema, timeoutSeconds: z.number().int().min(0).max(3600).optional(),
+  });
+  campaignTool("ack", "Acknowledge a single campaign event for one subscriber.", {
+    ...id, subscriber: SubscriberSchema, event: count,
+  });
+  campaignTool("resolve", "Abandon an uncertain task by key. Does not cancel a remote session.", { ...id, key: text });
+  campaignTool("packet", "Get review material for one result by key or runId. Check for incomplete coverage.", target);
+  campaignTool("review", "Record one independent review by key or runId. Mark complete only for full coverage.", {
+    ...target, headSha: text, baseSha: text, reviewer: text, win: rating, risk: rating,
+    recommendation: z.enum(["ship", "fix", "hold", "drop"]), findings: text, complete: z.boolean().optional(),
+  });
+  campaignTool("sweep", "Rank campaign results and flag overlap without publishing or closing changes.", id);
 
   // 1. farcast_start
   server.registerTool(
@@ -1107,6 +1171,35 @@ export function createFarcastMcpServer(service: FarcastServiceApi, { startBackgr
       };
     }),
   );
+
+  async function campaignResource(uri: URL, campaignId?: string) {
+    const started = Date.now();
+    const invocation = {
+      source: "mcp" as const, runId: null, argsSummary: uri.href,
+      action: campaignId ? "resource:farcast://campaigns/{id}" : "resource:farcast://campaigns",
+    };
+    try {
+      if (!service.campaign) throw new FarcastError("UNAVAILABLE", "Campaigns unavailable");
+      const result = await service.campaign(campaignId ? { action: "status", campaignId } : { action: "list" });
+      const text = JSON.stringify(redactUnknown(result), null, 2);
+      safeRecordInvocation(service, {
+        ...invocation, status: "ok", exitCode: EXIT_CODE.OK, durationMs: Date.now() - started, message: "Read campaigns",
+      });
+      return { contents: [{ uri: uri.href, mimeType: "application/json", text }] };
+    } catch (error) {
+      const message = redactSecrets(error instanceof Error ? error.message : String(error));
+      safeRecordInvocation(service, {
+        ...invocation, status: "error", durationMs: Date.now() - started, message,
+        exitCode: error instanceof FarcastError ? error.exitCode : EXIT_CODE.FAILED,
+      });
+      throw new Error(message);
+    }
+  }
+  server.registerResource("farcast-campaigns", "farcast://campaigns",
+    { title: "Campaign summaries", mimeType: "application/json" }, uri => campaignResource(uri));
+  server.registerResource("farcast-campaign", new ResourceTemplate("farcast://campaigns/{id}", { list: undefined }),
+    { title: "Campaign tasks and evidence", mimeType: "application/json" }, (uri, variables) =>
+      campaignResource(uri, safeDecodeURIComponent(String(variables.id))));
 
   // Resource 1: farcast://runs
   server.registerResource(

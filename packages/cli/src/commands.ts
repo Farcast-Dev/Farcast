@@ -1,4 +1,4 @@
-import { startBackground, watchRun } from "@farcast/runtime";
+import { startCampaignBackground, startBackground, watchRun } from "@farcast/runtime";
 import { kiroSessionUrl } from "../../core/src/session-links.ts";
 import fs from "node:fs";
 import {
@@ -24,6 +24,7 @@ import {
   attemptLinks,
   formatAttachResult,
   formatCleanResult,
+  formatCampaign,
   formatCompareResult,
   formatDoctorResult,
   formatError,
@@ -67,6 +68,7 @@ export interface CliDeps {
   stderr?: (s: string) => void;
   now?: () => number;
   startUiServer?: StartUiServerFn;
+  startCampaignBackground?: typeof startCampaignBackground;
   startBackground?: typeof startBackground;
   watchRun?: typeof watchRun;
   openUrl?: (url: string) => void;
@@ -286,6 +288,22 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<ExitCode> {
     let summaryMessage: string | null = null;
 
     switch (parsed.command) {
+      case "campaign":
+      case "verify":
+      case "review":
+      case "sweep": {
+        if (!service.campaign) throw new FarcastError("UNAVAILABLE", "Campaigns unavailable");
+        const { background, ...input } = parsed.options;
+        if (parsed.taskSource) input.task = await readTaskSource(parsed.taskSource, deps.readStdin ?? (() => Bun.stdin.text()));
+        const result = await service.campaign(input);
+        if (background && input.campaignId) {
+          result.worker = await (deps.startCampaignBackground ?? startCampaignBackground)(input.campaignId);
+        }
+        if (input.action === "verify" && result.status === "failed") exitCode = EXIT_CODE.FAILED;
+        summaryMessage = `Campaign ${input.action} ${input.campaignId ?? result.campaign?.id ?? input.runId ?? ""}`.trim();
+        writeOut(parsed.json ? formatJson(result) : formatCampaign(result));
+        break;
+      }
       case "start": {
         if (parsed.taskSource) {
           parsed.options.task = await readTaskSource(

@@ -1,3 +1,4 @@
+import type { VerificationProfile } from "./verification.ts";
 import type { ComputeConfig } from "./compute.ts";
 import { FarcastError } from "./types.ts";
 import fs from "node:fs";
@@ -24,6 +25,8 @@ export interface FarcastConfig {
   /** Claude Code scheduled task (`trig_...`) with an API trigger that Farcast fires to start Claude attempts. */
   claudeRoutineId?: string;
   compute?: ComputeConfig;
+  automation?: Record<string, import("./automation.ts").Automation>;
+  verification?: { profiles: Record<string, VerificationProfile> };
 }
 
 export const DEFAULT_CONFIG_VALUES = {
@@ -54,6 +57,8 @@ interface StoredConfigFile {
   defaultAgyModel?: string;
   claudeRoutineId?: string;
   compute?: ComputeConfig;
+  automation?: Record<string, import("./automation.ts").Automation>;
+  verification?: { profiles: Record<string, VerificationProfile> };
 }
 
 export function expandHomeDir(inputPath: string, homeDir: string = os.homedir()): string {
@@ -206,6 +211,8 @@ function readConfigFileSafe(configPath: string): StoredConfigFile {
       defaultAgyProject: readOptionalString(obj.defaultAgyProject),
       defaultAgyModel: readOptionalString(obj.defaultAgyModel),
       compute: readOptionalComputeConfig(obj.compute),
+      automation: obj.automation as StoredConfigFile["automation"],
+      verification: obj.verification as StoredConfigFile["verification"],
       claudeRoutineId: readOptionalString(obj.claudeRoutineId),
     };
   } catch {
@@ -284,6 +291,8 @@ export function loadConfig(
     fileConfig.claudeRoutineId;
 
   const compute = overrides.compute ?? fileConfig.compute;
+  const automation = overrides.automation ?? fileConfig.automation;
+  const verification = overrides.verification ?? fileConfig.verification;
 
   return {
     farcastHome,
@@ -318,6 +327,8 @@ export function loadConfig(
     ...(defaultAgyProject ? { defaultAgyProject } : {}),
     ...(defaultAgyModel ? { defaultAgyModel } : {}),
     ...(compute ? { compute } : {}),
+    ...(automation ? {automation}:{}),
+    ...(verification ? { verification } : {}),
     ...(claudeRoutineId ? { claudeRoutineId } : {}),
   };
 }
@@ -354,6 +365,8 @@ export function saveConfig(config: FarcastConfig): void {
     ...(config.defaultAgyProject ? { defaultAgyProject: config.defaultAgyProject } : {}),
     ...(config.defaultAgyModel ? { defaultAgyModel: config.defaultAgyModel } : {}),
     compute: config.compute,
+    automation: config.automation,
+    verification: config.verification,
     ...(config.claudeRoutineId ? { claudeRoutineId: config.claudeRoutineId } : {}),
   };
 

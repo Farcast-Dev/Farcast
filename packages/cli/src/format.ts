@@ -696,3 +696,22 @@ export function formatExecRunResult(result: import("../../core/src/compute.ts").
   }
   return lines.join("\n");
 }
+
+export function formatCampaign(result: import("../../core/src/campaign-types.ts").CampaignResult): string {
+  const { campaign, campaigns, tasks, events, ...details } = result;
+  const rows = (campaigns ?? (campaign ? [campaign] : [])).map(c =>
+    `${c.id}  ${c.repo}@${c.base}  ${c.objective}\n  ${c.cancelled ? "cancelled" : c.paused ? "paused" : "active"}${c.sealed ? ", sealed" : ""}  ${c.active}/${c.maxActive} running  ${c.queued} queued  ${c.blocked} blocked  ${c.done}/${c.total} done  limit ${c.maxTasks}${c.maxCalls ? "  submissions "+c.calls+"/"+c.maxCalls : ""}`
+  );
+  if (campaigns && !campaigns.length) rows.push("No campaigns.");
+  for (const t of tasks ?? []) {
+    rows.push(`${t.key}  ${t.agent}  ${t.runId ?? "-"}  ${t.status}  ${t.evidence?.status ?? "unchecked"}  ${t.decision}`);
+    if (t.instructions) rows.push(t.instructions);
+    if (t.prUrl) rows.push(t.prUrl);
+    if (t.error) rows.push(`  ${t.error}`);
+    if (t.overlaps.length) rows.push(`  Overlaps ${t.overlaps.join(", ")}`);
+  }
+  if (events && !events.length) rows.push("No pending events.");
+  for (const e of events ?? []) rows.push(`#${e.id}  ${e.kind}  ${e.message}`);
+  if (Object.keys(details).length) rows.push(formatJson(details));
+  return rows.join("\n");
+}

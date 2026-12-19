@@ -6,9 +6,9 @@ Farcast runs on your machine. The agents you select run in their providers’ cl
 
 ## Summary
 
-- **Cloud tasks.** Claude Code, Codex, Antigravity and Kiro use your own accounts. With `--agent all`, Anthropic, OpenAI and Google receive the task; Kiro receives it only when you name it (`--agent kiro` or a list such as `--agent codex,kiro`). Each applies its own usage limits.
+- **Cloud tasks.** Claude Code, Codex, Antigravity and Kiro use your own accounts. With `--agent all`, Anthropic and OpenAI receive the task. Antigravity and Kiro require explicit selection. Each campaign task uses one named provider. Each applies its own usage limits.
 - **Returning code.** By default, agents push commits to branches on GitHub. With `--handoff artifacts`, Farcast copies the base branch to Cloudflare and creates a separate repository for each attempt.
-- **Build checks.** Only an explicit `farcast exec` command starts a [Modal sandbox](#modal). Check the upload with `farcast exec --dry-run` first.
+- **Build checks.** The CLI can start [Modal sandboxes](#modal) through `exec`, `verify` or an explicitly configured campaign verification profile. Preview inputs before granting access.
 - **Publishing.** `farcast ship` opens a GitHub pull request. Its default title and body can reveal your task. Review [what gets published](#github) before shipping.
 
 ## Principles Farcast follows
@@ -53,6 +53,8 @@ For certain models, AWS may retain inputs and outputs for abuse detection, and p
 
 ## Modal
 
+A [campaign profile](../setup.md#verification-profiles) can authorize uploads of future agent commits under allowed paths, including newly added content. A benchmark can submit six separate jobs. An integration check can include changes from several runs. Inspect every plan from `farcast verify RUN --dry-run --json` before manual approval. Treat these as additional data transfers and budget for separate charges. Review packets can contain source code and should go only to authorized reviewers.
+
 Run `farcast exec` locally to send builds, tests or other commands to a disposable [Modal sandbox](https://modal.com/docs/guide/sandboxes). The local Modal SDK authenticates with your account. Farcast does not give cloud agents your Modal login or automatically run failed checks on your machine.
 
 **Review the upload.** Run `farcast exec --dry-run` with the same `--repo` or `--run` selection you plan to use. With `--run`, Farcast checks each selected, pulled worktree separately. Under [Modal’s terms](https://modal.com/legal/terms), you are responsible for the data you upload and your rights to share it.
@@ -87,3 +89,5 @@ Check the provider’s dashboard if you need to confirm that remote work and bil
 ## What would break the terms
 
 Do not share personal accounts, pool subscriptions, rotate accounts to evade limits, extract agent login tokens or bypass interactive sign-in checks. If you plan to offer a hosted service or run tasks for others, confirm the applicable commercial terms with each provider first.
+
+Optional [campaign automation](campaigns.md#optional-automation) can send tasks and patches to configured model clients and filtered source archives to native workers. Explicit delivery can merge through GitHub and invoke release programs. Review each destination's permissions and billing before enabling it.

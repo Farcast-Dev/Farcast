@@ -38,3 +38,4 @@ export {
   type AdapterRegistryOptions,
 } from "./adapters/index.ts";
 export * from "./service.ts";
+export * from "./campaign-types.ts";

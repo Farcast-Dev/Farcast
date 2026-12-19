@@ -1,4 +1,6 @@
 import type {
+  CampaignTask,
+  CampaignSummary,
   InvocationRecord,
   MonitorAgentItem,
   MonitorAgentStatus,
@@ -501,6 +503,7 @@ export function buildDemoSnapshot(originMs: number, nowMs: number = Date.now()):
 
   return {
     thread: "Improve sign-in reliability",
+    campaigns: [demoCampaign],
     activeRunId: runId,
     runs,
     agents,
@@ -510,3 +513,33 @@ export function buildDemoSnapshot(originMs: number, nowMs: number = Date.now()):
     dbPath: "~/.farcast/farcast.db (demo)",
   };
 }
+
+const demoCampaign: CampaignSummary = {
+  id: "demo", objective: "Reduce sign-in latency", repo: "orbit/relay-api", base: "main",
+  baseSha: "10a411b", paused: false, sealed: true, maxActive: 2, maxTasks: 5,
+  total: 3, active: 1, blocked: 1, queued: 0, done: 1, updatedAt: "2026-01-01T00:00:00Z",
+};
+
+export const demoTasks: CampaignTask[] = [
+  {
+    key: "sessions", task: "Reduce duplicate session reads", agent: "codex", runId: null,
+    status: "done", headSha: "704f783", error: null,
+    evidence: { status: "passed", eligible: true, headSha: "704f783", profile: "default",
+      steps: [{ exitCode: 0, durationMs: 312 }, { exitCode: 0, durationMs: 840 }],
+      benchmark: { before: [150, 159, 157], after: [104, 109, 102], direction: "faster" } },
+    reviews: [{
+      reviewer: "Claude", headSha: "704f783", baseSha: demoCampaign.baseSha, win: "high", risk: "low",
+      recommendation: "ship", complete: true, findings: "One fewer lookup per sign-in. Expired sessions still require authentication.",
+    }],
+    decision: "ship", overlaps: [],
+  },
+  {
+    key: "redirects", task: "Remove redundant redirect checks", agent: "claude", runId: null,
+    status: "failed", headSha: null, error: "The cloud session ended without a result. Inspect the handoff before retrying.",
+    evidence: null, reviews: [], decision: "hold", overlaps: [],
+  },
+  {
+    key: "middleware", task: "Refactor authentication middleware", agent: "claude", runId: null,
+    status: "running", headSha: null, error: null, evidence: null, reviews: [], decision: "pending", overlaps: [],
+  },
+];

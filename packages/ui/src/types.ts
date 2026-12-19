@@ -108,7 +108,64 @@ export interface MonitorRunSummary {
   agentCount: number;
 }
 
+export interface CampaignSummary {
+  automation?:string|null; maxCalls?:number|null; calls?:number; cancelled?:boolean;
+  revision?: number;
+  maxRepairs?: number;
+  baseChanged?: boolean;
+  profile?: string | null;
+  id: string;
+  objective: string;
+  repo: string;
+  base: string;
+  baseSha: string;
+  paused: boolean;
+  sealed: boolean;
+  maxActive: number;
+  maxTasks: number;
+  total: number;
+  active: number;
+  blocked: number;
+  queued: number;
+  done: number;
+  updatedAt: string;
+}
+export interface CampaignReview {
+  reviewer: string;
+  headSha: string;
+  baseSha: string;
+  win: string;
+  risk: string;
+  recommendation: string;
+  findings: string;
+  complete: boolean;
+}
+export interface CampaignTask {
+  instructions?: string;
+  prUrl?: string;
+  history?: { mode: string; status: string; headSha: string; baseSha: string; profile: string; started: string; finished: string|null; members: string[] }[];
+  key: string;
+  task: string;
+  agent: "codex" | "claude" | "agy" | "kiro";
+  runId: string | null;
+  status: string;
+  headSha: string | null;
+  error: string | null;
+  evidence: {
+    status: string;
+    eligible: boolean;
+    headSha: string;
+    profile: string;
+    baseSha?: string;
+    steps?: { platform?:string; exitCode: number; durationMs: number }[];
+    benchmark?: { before: number[]; after: number[]; direction: string };
+  } | null;
+  reviews: CampaignReview[];
+  decision: string;
+  overlaps: string[];
+}
 export interface MonitorSnapshot {
+  campaigns?: CampaignSummary[];
   thread: string;
   activeRunId: string | null;
   runs: MonitorRunSummary[];

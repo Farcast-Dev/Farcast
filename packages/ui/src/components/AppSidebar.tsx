@@ -1,4 +1,4 @@
-import { Activity, FolderGit2, LayoutDashboard, Moon, Play, Radio, Search, Sun, Trash2, Undo2 } from "lucide-react";
+import { Activity, FolderGit2, LayoutDashboard, ListChecks, Moon, Play, Radio, Search, Sun, Trash2, Undo2 } from "lucide-react";
 import * as React from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogPopup, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
@@ -26,7 +26,7 @@ import { cn } from "@/lib/utils";
 import type { MonitorAgentItem, MonitorAgentStatus, MonitorRunSummary } from "@/types";
 
 export type FeedMode = "live" | "demo";
-export type MonitorView = "overview" | "activity";
+export type MonitorView = "overview" | "activity" | "campaigns";
 
 const FILTER_MIN_RUNS = 4;
 
@@ -83,6 +83,7 @@ function MonitorNav({
 }: Pick<AppSidebarProps, "view" | "eventCount" | "browsingAgent" | "onSelectView">): React.ReactElement {
   const items: Array<{ id: MonitorView; label: string; icon: React.ReactNode; badge?: number }> = [
     { id: "overview", label: "Overview", icon: <LayoutDashboard aria-hidden="true" /> },
+    { id: "campaigns", label: "Campaigns", icon: <ListChecks aria-hidden="true" /> },
     { id: "activity", label: "Activity", icon: <Activity aria-hidden="true" />, badge: eventCount },
   ];
   return (

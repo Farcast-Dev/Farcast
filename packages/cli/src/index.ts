@@ -21,7 +21,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<Exit
 }
 
 if (import.meta.main && isWorker()) {
-  process.exit(await workerMain().catch(() => 1));
+  process.exit(await workerMain({ compute: modalProvider }).catch(() => 1));
 } else if (import.meta.main) {
   const exitCode = await main();
   process.exit(exitCode);

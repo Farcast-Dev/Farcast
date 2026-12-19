@@ -22,6 +22,10 @@ import {
 import { buildCliCommandForTool, createFarcastMcpServer } from "../src/server.ts";
 
 const EXPECTED_TOOLS = [
+  "farcast_campaign_create", "farcast_campaign_add", "farcast_campaign_list", "farcast_campaign_status",
+  "farcast_campaign_cancel","farcast_campaign_pause", "farcast_campaign_resume", "farcast_campaign_tick", "farcast_campaign_seal",
+  "farcast_campaign_wait", "farcast_campaign_ack", "farcast_campaign_resolve", "farcast_campaign_packet",
+  "farcast_review", "farcast_sweep",
   "farcast_start",
   "farcast_list",
   "farcast_status",
@@ -416,6 +420,34 @@ describe("farcast-mcp server", () => {
 
   afterEach(async () => {
     await closeAll();
+  });
+
+  test("campaign tools bound inputs, return structured results and reproduce the CLI", async () => {
+    await closeAll();
+    const inputs: unknown[] = [];
+    const recorded: string[] = [];
+    await setup({
+      campaign: async input => { inputs.push(input); return { events: [] }; },
+      recordInvocation: input => { recorded.push(input.argsSummary); },
+    }, { startCampaignBackground: async campaignId => ({ campaignId, pid: 73 }) });
+    const wait = await client.callTool({ name: "farcast_campaign_wait", arguments: {
+      campaignId: "123", subscriber: "host", timeoutSeconds: 10,
+    } });
+    expect(wait.structuredContent).toEqual({ events: [] });
+    expect(recorded[0]).toBe("farcast campaign wait 123 --subscriber host --timeout 10");
+    const resume = await client.callTool({ name: "farcast_campaign_resume", arguments: { campaignId: "123", background: true } });
+    expect(resume.structuredContent).toMatchObject({ worker: { campaignId: "123", pid: 73 } });
+    await client.readResource({ uri: "farcast://campaigns" });
+    await client.readResource({ uri: "farcast://campaigns/123" });
+    const unsafe = await client.callTool({ name: "farcast_campaign_create", arguments: {
+      repo: "a/b", objective: "obj", profile: "auto",
+    } });
+    expect(unsafe.isError).toBe(true);
+    expect(inputs).toEqual([
+      { action: "wait", campaignId: "123", subscriber: "host", timeoutSeconds: 10 },
+      { action: "resume", campaignId: "123" },
+      { action: "list" }, { action: "status", campaignId: "123" },
+    ]);
   });
 
   test("listTools() returns exactly the planned tools and excludes farcast_gc", async () => {

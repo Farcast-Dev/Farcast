@@ -53,6 +53,7 @@ export interface FileDiffResult {
 }
 
 export interface ShipDraftPrParams {
+  expectedSha?: string;
   worktreePath: string;
   repo: string;
   baseBranch: string;
@@ -688,7 +689,7 @@ export class GitWorktreeManager {
       "--no-verify",
       "--",
       originRemote,
-      `HEAD:refs/heads/${safeBranchName}`,
+      `${params.expectedSha ?? "HEAD"}:refs/heads/${safeBranchName}`,
     ]);
     if (pushRes.exitCode !== 0) {
       throw new FarcastError(

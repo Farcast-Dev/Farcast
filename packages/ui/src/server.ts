@@ -278,6 +278,7 @@ async function loadSnapshot(
 
 function snapshotFingerprint(snapshot: MonitorSnapshot): string {
   return JSON.stringify({
+    campaigns: snapshot.campaigns,
     thread: snapshot.thread,
     activeRunId: snapshot.activeRunId,
     runs: snapshot.runs,
@@ -416,6 +417,31 @@ export function startFarcastUiServer(
           return jsonResponse(snapshot);
         } catch (err) {
           return jsonResponse({ error: errorMessage(err) }, 500);
+        }
+      }
+
+      if (pathname === "/api/campaign") {
+        const campaignId = url.searchParams.get("id")?.trim();
+        if (!campaignId) return jsonResponse({ error: "Missing campaign ID" }, 400);
+        if (!service.campaign) return jsonResponse({ error: "Campaigns unavailable" }, 501);
+        try {
+          const { tasks } = await service.campaign({ action: "status", campaignId });
+          return jsonResponse({
+            tasks: tasks?.map(({ evidence, ...task }) => ({
+              ...task,
+              evidence: evidence && {
+                status: evidence.status,
+                eligible: evidence.eligible,
+                headSha: evidence.headSha,
+                profile: evidence.profile,
+                baseSha: evidence.baseSha,
+                steps: evidence.steps,
+                benchmark: evidence.benchmark,
+              },
+            })),
+          });
+        } catch (err) {
+          return jsonResponse({ error: errorMessage(err) }, err instanceof FarcastError && err.code === "NOT_FOUND" ? 404 : 500);
         }
       }
 

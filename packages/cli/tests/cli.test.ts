@@ -1643,3 +1643,38 @@ describe("run-scoped monitoring", () => {
     expect(invocations[1]?.argsSummary).toContain("farcast watch abc --background --notify desktop --timeout 60");
   });
 });
+
+describe("campaign commands", () => {
+  test("queue, resume, verify and sweep use the same service contract and reproduce commands", async () => {
+    const inputs: unknown[] = [];
+    const commands: string[] = [];
+    const { service } = createMockService({
+      campaign: async input => { inputs.push(input); return { status: input.action === "verify" ? "failed" : "ok" }; },
+      recordInvocation: record => { commands.push(record.argsSummary); },
+    });
+    for (const argv of [
+      ["campaign", "create", "--repo", "a/b", "--max-active", "2", "Fix bugs"],
+      ["campaign", "add", "123", "--key", "x", "--agent", "codex", "Fix typo"],
+      ["campaign", "wait", "123", "--subscriber", "thread", "--timeout", "1"],
+      ["sweep", "123"],
+    ]) expect((await execCli(argv, service)).exitCode).toBe(0);
+    const verified = await execCli(["verify", "abc", "--approval", "digest", "--integrate", "xyz,def", "--json"], service);
+    expect(verified.exitCode).toBe(1);
+    expect(JSON.parse(verified.stdout).status).toBe("failed");
+    expect(inputs).toEqual([
+      { action: "create", repo: "a/b", maxActive: 2, objective: "Fix bugs" },
+      { action: "add", campaignId: "123", key: "x", agent: "codex", task: "Fix typo" },
+      { action: "wait", campaignId: "123", subscriber: "thread", timeoutSeconds: 1 },
+      { action: "sweep", campaignId: "123" },
+      { action: "verify", runId: "abc", approval: "digest", integrate: ["xyz", "def"] },
+    ]);
+    expect(commands[2]).toBe("farcast campaign wait 123 --subscriber thread --timeout 1");
+    expect((await execCli(["verify","abc"], service)).exitCode).toBe(2);
+    expect((await execCli(["campaign","tick","abc","--approval","digest"], service)).exitCode).toBe(2);
+    let output = "";
+    expect(await runCli(["campaign","resume","123","--background","--json"], {
+      service, stdout: s => { output += s; }, startCampaignBackground: async campaignId => ({ campaignId, pid: 99 }),
+    })).toBe(0);
+    expect(JSON.parse(output).worker).toEqual({ campaignId: "123", pid: 99 });
+  });
+});

@@ -428,6 +428,7 @@ export interface CompareResult {
 }
 
 export interface ShipOptions {
+  expectedSha?: string;
   runId: string;
   agent?: AgentName;
   title?: string;
@@ -646,6 +647,7 @@ export interface ArtifactsBrowseAccess {
 }
 
 export interface MonitorSnapshot {
+  campaigns?: import("./campaign-types.ts").CampaignSummary[];
   thread: string;
   activeRunId: string | null;
   runs: MonitorRunSummary[];
