@@ -188,6 +188,8 @@ Kiro cloud sessions (`kiro`) are opt-in: `--agent all` runs Claude, Codex and An
 
 - Install the Kiro CLI with `curl -fsSL https://cli.kiro.dev/install | bash` (Farcast is verified with `kiro-cli` 3.11.0), then sign in once with `kiro-cli login`. Cloud sessions need a Kiro Pro plan or higher.
 - Connect the GitHub repository to Kiro (install Kiro's GitHub app on it from Kiro web or the IDE) so the cloud session can clone it and push the `farcast/<attempt-id>` handoff branch.
+- Kiro works from the GitHub checkout. Local edits stay on your machine. If Farcast cannot identify the repository, pass `--repo owner/name`.
+- If Git reports `not a git repository` under `/projects`, the shell may be above the checkout. Farcast asks Kiro to locate the matching repository and verify its root before editing. If the checkout is missing, check the Kiro GitHub app’s access to that repository and start a new run.
 - Farcast starts the session headlessly with `kiro-cli chat --v3 --no-interactive --cloud --repo owner/name`, sends the prompt on stdin and detaches once the session ID appears. The session keeps running in Kiro's cloud and `wait` picks up the pushed branch. `farcast followup` resumes the same session.
 - Limits: Kiro sessions have no web link, so Farcast shows the session ID instead. `kiro-cli` cannot cancel a cloud session, so `stop` only marks the attempt stopped locally; stop or delete the session in Kiro web or the IDE.
 - `--handoff artifacts` works as it does for Codex: the attempt's expiring write token goes in the prompt.

@@ -47,7 +47,9 @@ Section 6 of the [Antigravity terms](https://antigravity.google/terms/) permits 
 
 Farcast runs `kiro-cli chat --v3 --no-interactive --cloud --repo owner/name`, sends the prompt on stdin and stops the local CLI once it prints the cloud session ID. The [cloud session](https://kiro.dev/docs/cloud-sessions/) keeps running in Kiro's sandbox, which clones the repository through your connected GitHub account. Follow-ups resume the same session with `--resume-id`. Farcast leaves the `kiro-cli login` to Kiro and cannot cancel a cloud session; stop or delete it in Kiro web or the IDE.
 
-Kiro is offered under the [AWS Customer Agreement](https://aws.amazon.com/agreement/), the [Service Terms](https://aws.amazon.com/service-terms/) and the [AWS Privacy Notice](https://aws.amazon.com/privacy/). The [Kiro CLI](https://kiro.dev/downloads/) documents headless use in scripts and CI. **Before sharing code**, read Kiro's [data protection](https://kiro.dev/docs/privacy-and-security/data-protection/) page: for free and individual plans, content may be used for service improvement unless you opt out.
+Kiro is offered under the [AWS Customer Agreement](https://aws.amazon.com/agreement/), the [Service Terms](https://aws.amazon.com/service-terms/) and the [AWS Privacy Notice](https://aws.amazon.com/privacy/). The [Kiro CLI guide](https://kiro.dev/docs/cli/headless/) documents headless use in scripts and CI. **Before sharing code**, read Kiro's [data protection](https://kiro.dev/docs/privacy-and-security/data-protection/) page: for free and individual plans, content may be used for service improvement unless you opt out.
+
+For certain models, AWS may retain inputs and outputs for abuse detection, and people may review them. This is separate from the service improvement opt-out. See [AWS Service Terms §50.14.2](https://aws.amazon.com/service-terms/).
 
 ## Modal
 
@@ -65,7 +67,7 @@ Run `farcast exec` locally to send builds, tests or other commands to a disposab
 
 With `--handoff artifacts`, Farcast uses your Cloudflare account through the [Artifacts API](https://developers.cloudflare.com/artifacts/api/rest-api/) or the `cf` CLI. It imports the base branch once per run and forks a temporary repository for each attempt. Review [Cloudflare’s agreement](https://www.cloudflare.com/terms/) before transferring private code.
 
-- **Claude and Codex.** Farcast includes a single-repository write token in the prompt. The provider may retain it in session history. The token expires after two hours by default. `farcast clean` and `farcast gc` request revocation when cleaning up the attempt.
+- **Claude, Codex and Kiro.** Farcast includes a single-repository write token in the prompt. The provider may retain it in session history. The token expires after two hours by default. `farcast clean` and `farcast gc` request revocation when cleaning up the attempt.
 - **Antigravity.** Farcast expects an `ARTIFACTS_TOKEN` network secret in your project and omits the write token from the prompt. A token for an earlier repository cannot authorize a new attempt. You manage the project secret. `farcast clean --rotate-agy-secret` only records a reminder.
 - **Live monitor.** The local monitor proxies [read-only content requests](https://developers.cloudflare.com/artifacts/api/rest-api/#browser-and-cors-access) for Farcast attempt repositories in the configured namespace. It keeps short-lived read tokens on the server. The browser receives repository content. The proxy blocks repository listing, token management and writes. Protect the monitor URL and session cookie as access to that code.
 

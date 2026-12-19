@@ -74,7 +74,7 @@ export const farcastMore: Pick<
     ],
   },
   closing: {
-    title: "One task. Three agents.",
+    title: "One task. Pick your agents.",
     body: "Compare the diffs locally. Test each result. Ship the best one as a pull request.",
     primary: { label: "Install Farcast", href: `${REPO_URL}#quick-install` },
     secondary: { label: "Read the docs", href: `${REPO_URL}#readme` },
