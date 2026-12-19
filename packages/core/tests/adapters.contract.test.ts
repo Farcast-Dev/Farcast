@@ -985,11 +985,14 @@ describe("KiroCloudAdapter specifics", () => {
     expect(launched.initialOutput).not.toContain(TOKEN);
   });
 
-  it("omits --repo when the run's repo is not a GitHub repo", async () => {
+  it("rejects a non-GitHub repo before launching an empty Kiro sandbox", async () => {
     const runner = new FakeCommandRunner(["kiro-cli"], () => ({ ...ok(kiroLaunchStream(SESSION)), stoppedEarly: true }));
     const adapter = new KiroCloudAdapter(runner);
-    await adapter.launch(makeLaunchContext("kiro", join(tempDir, "k.log"), { run: makeRun({ repo: "/srv/git/local.git" }) }));
-    expect(runner.calls[0]?.cmd).not.toContain("--repo");
+    const ctx = makeLaunchContext("kiro", join(tempDir, "k.log"), {
+      run: makeRun({ repo: "/srv/git/local.git" }),
+    });
+    await expect(adapter.launch(ctx)).rejects.toThrow("--repo owner/name");
+    expect(runner.calls).toHaveLength(0);
   });
 
   it("maps launch failures: timeout, auth, run errors", async () => {

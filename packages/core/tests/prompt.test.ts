@@ -2,6 +2,26 @@ import { describe, expect, test } from "bun:test";
 import { buildAgentPrompt, extractDoneSha } from "../src/prompt.ts";
 
 describe("buildAgentPrompt", () => {
+  test("only Kiro gets cloud checkout discovery instructions before the task", () => {
+    const prompt = (agent: "kiro" | "codex") => buildAgentPrompt({
+      agent,
+      repo: "acme/service",
+      baseBranch: "main",
+      task: "Fix tests",
+      handoff: {
+        mode: "github",
+        repoName: null,
+        remoteUrl: "https://github.com/acme/service.git",
+        branch: "farcast/att_99",
+      },
+    });
+    const kiro = prompt("kiro");
+    expect(kiro.split("<TASK>")[0]).toContain("/projects");
+    expect(kiro).toContain("rev-parse --show-toplevel");
+    expect(kiro).toContain("no matching checkout");
+    expect(prompt("codex")).not.toContain("/projects");
+  });
+
   test("appends immutable Artifacts push contract with writeToken outside <TASK>", () => {
     const token = "art_v2_x_0123456789abcdef0123456789abcdef01234567?expires=1760000000";
     const remote = "https://acct123.artifacts.cloudflare.net/git/default/run-att1.git";

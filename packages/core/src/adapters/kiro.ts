@@ -251,6 +251,12 @@ export class KiroCloudAdapter implements AgentAdapter {
 
     const extraSecrets = [ctx.handoff.writeToken];
     const slug = toGitHubOwnerRepo(ctx.run.repo);
+    if (!GITHUB_SLUG_RE.test(slug)) {
+      throw new FarcastError(
+        "USAGE_ERROR",
+        "Kiro cloud needs a GitHub repository. Pass --repo owner/name and grant Kiro access to it."
+      );
+    }
     const cmd = [
       this.binary,
       "chat",
@@ -259,7 +265,8 @@ export class KiroCloudAdapter implements AgentAdapter {
       "--cloud",
       "--output-format",
       "stream-json",
-      ...(GITHUB_SLUG_RE.test(slug) ? ["--repo", slug] : []),
+      "--repo",
+      slug,
     ];
 
     // The prompt carries the Artifacts write token, so send it on stdin: argv is world-readable.

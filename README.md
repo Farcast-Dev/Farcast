@@ -37,7 +37,7 @@ npx skills add Farcast-Dev/Farcast --skill farcast
 
 **Antigravity is experimental.** It can be slow, and runs need `tmux` on your machine. To compare Codex and Claude without it, use `--agent claude,codex`. `--agent all` includes Antigravity.
 
-**Kiro is opt-in.** `--agent all` runs Claude, Codex and Antigravity only. Add Kiro by name, for example `--agent kiro` or `--agent codex,kiro`. It needs `kiro-cli` and a Kiro Pro plan or higher; see [Connect Kiro](setup.md#kiro).
+**Kiro is opt-in.** Use a GitHub repository connected to Kiro. If Farcast cannot identify it from your remote, pass `--repo owner/name`. `--agent all` runs Claude, Codex and Antigravity only. Add Kiro by name, for example `--agent kiro` or `--agent codex,kiro`. It needs `kiro-cli` and a Kiro Pro plan or higher; see [Connect Kiro](setup.md#kiro).
 
 ## Run a task
 
