@@ -7,7 +7,7 @@ import { EXIT_CODE, FarcastError, SUBSCRIBER_PATTERN } from "../../core/src/type
 import type { ErrorCode, ExitCode, RecordInvocationInput } from "../../core/src/types.ts";
 
 const MCP_SERVER_NAME = "farcast-mcp";
-const MCP_SERVER_VERSION = "0.2.5";
+const MCP_SERVER_VERSION = "0.2.6";
 
 const AgentNameSchema = z.enum(["claude", "codex", "agy", "kiro"]);
 const AgentSelectionSchema = z.union([
