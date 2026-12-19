@@ -289,7 +289,6 @@ This repository includes curated agent skills under `.agents/skills/` for contri
 - `artifacts` — Cloudflare Artifacts API and Git token conventions
 - `bun` — Bun runtime, SQLite, and single-file binary compilation guidance
 - `cli-creator` — CLI ergonomics, `--json` output, and exit-code conventions
-- `design-taste-frontend` — Landing page and site design guidance
 - `emil-design-eng` — UI polish, interaction and animation guidance
 - `mcp-builder` — MCP server tool/resource schema and stdio transport standards
 - `security-review` — Secret handling, token scoping, and prompt/worktree isolation checks
