@@ -26,7 +26,7 @@ import {
   type ExecRunResult,
 } from "./compute.ts";
 import { ensureFarcastDirs, loadConfig, type FarcastConfig } from "./config.ts";
-import { canDeleteHistory, FarcastDb, SCHEMA_VERSION } from "./db.ts";
+import { canDeleteHistory, isSettledRun, FarcastDb, SCHEMA_VERSION } from "./db.ts";
 import { BunCommandRunner, type CommandRunner } from "./exec.ts";
 import {
   assertSafeGitRef,
@@ -769,10 +769,16 @@ export class FarcastService implements FarcastServiceApi {
             try {
               adapterResult = await adapter.status(attempt);
               adapterState = adapterResult.state;
+              // A push can land while Kiro is listing sessions. Check again before ending the wait.
+              if (attempt.agent === "kiro" && adapterState === "stopped" && !adapterResult.checkError) {
+                const handoff = await this.getHandoffProvider(run.handoffMode);
+                handoffSha = await handoff.checkResultHead({ attempt, repo: run.repo, strict: true });
+                if (isNewResult(handoffSha)) adapterState = "done";
+              }
               if (adapterResult.checkError) {
                 syncError = message = redactSecrets(adapterResult.checkError);
                 adapterState = "unknown";
-              } else if (adapterResult.message) {
+              } else if (adapterResult.message && !isNewResult(handoffSha)) {
                 message = redactSecrets(adapterResult.message);
               }
             } catch (err) {
@@ -2233,7 +2239,15 @@ export class FarcastService implements FarcastServiceApi {
     };
   }
 
-  async deleteRunHistory(id: string): Promise<void> {
+  async deleteRunHistory(id: string, options?: { clean: boolean }): Promise<void> {
+    if (options?.clean) {
+      const run = this.db.getRunWithAttempts(id);
+      if (!run || run.id !== id) throw new FarcastError("NOT_FOUND", "Run not found");
+      if (!isSettledRun(run)) throw new FarcastError("USAGE_ERROR", "Finish or stop the run first.");
+      const result = await this.clean({ runId: id });
+      const issues = result.cleanedAttempts.flatMap(a => [a.warning, a.handoffSkipped]).filter(Boolean);
+      if (issues.length) throw new FarcastError("USAGE_ERROR", issues.join(" "));
+    }
     this.db.deleteRunHistory(id);
   }
 

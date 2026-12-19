@@ -90,7 +90,7 @@ function kiroLaunchStream(sessionId: string): string {
   );
 }
 
-function kiroListSessions(sessionId: string, status = "idle"): string {
+function kiroListSessions(sessionId: string, status = "running"): string {
   return JSON.stringify([
     {
       cwd: "/home/me/other",
@@ -1039,9 +1039,9 @@ describe("KiroCloudAdapter specifics", () => {
     const attempt = makeAttempt("kiro", { sessionId: SESSION, logPath });
 
     const idle = await adapter.status(attempt);
-    expect(runner.calls[0]?.cmd).toEqual(["kiro-cli", "chat", "--list-sessions", "--format", "json"]);
-    expect(idle.state).toBe("running");
-    expect(idle.message).toBe("Kiro cloud session status: idle");
+    expect(runner.calls[0]?.cmd).toEqual(["kiro-cli", "chat", "--cloud", "--list-sessions", "--format", "json"]);
+    expect(idle.state).toBe("stopped");
+    expect(idle.message).toContain("idle without a new handoff commit");
     expect(idle.rawOutput).not.toContain("Private work");
 
     listStatus = "failed";

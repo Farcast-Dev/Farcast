@@ -19,6 +19,9 @@ describe("buildAgentPrompt", () => {
     expect(kiro.split("<TASK>")[0]).toContain("/projects");
     expect(kiro).toContain("rev-parse --show-toplevel");
     expect(kiro).toContain("no matching checkout");
+    expect(kiro.split("<TASK>")[0]).toContain("GIT_TERMINAL_PROMPT=0 git clone https://github.com/acme/service.git");
+    expect(kiro).toContain("Do not run git init");
+    expect(prompt("codex")).not.toContain("git clone");
     expect(prompt("codex")).not.toContain("/projects");
   });
 

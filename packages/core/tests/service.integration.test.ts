@@ -2093,6 +2093,17 @@ describe("FarcastService end-to-end integration", () => {
     expect((await h.service.sync(run.id)).runs[0]!.attempts[0]!.attempt.sync?.phase).toBe("ready");
   });
 
+  test.each([true, false])("Kiro idle ends wait and respects a concurrent push (%p)", async push => {
+    const h = await createIntegrationHarness();
+    const run = await h.service.start({ agent: "kiro", repo: h.originBareRepo, handoff: "artifacts", task: "review" });
+    h.adapters.kiro.status = async () => {
+      if (push) await h.pushAgentCommit(run.attempts[0]!, { "review.md": "ok" }, "Review");
+      return { state: "stopped", message: "Kiro is idle" };
+    };
+    const result = await h.service.wait({ runId: run.id, timeoutSeconds: 5 });
+    expect(result.runs[0]!.attempts[0]!.attempt.status).toBe(push ? "done" : "stopped");
+  });
+
   test("wait reads a watched run locally and takes over after the worker exits", async () => {
     let release: () => void;
     const h = await createIntegrationHarness({

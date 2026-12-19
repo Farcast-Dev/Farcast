@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createArtifactsClient } from "@cloudflare/artifacts";
-import { FarcastError, FarcastService, type ArtifactsBrowseAccess, type StatusOptions } from "@farcast/core";
+import { FarcastError, FarcastService, type HandoffProvider, type ArtifactsBrowseAccess, type StatusOptions } from "@farcast/core";
 import { startFarcastUiServer, type FarcastUiServerHandle } from "../src/server.ts";
 import type { MonitorSnapshot } from "../src/types.ts";
 
@@ -11,10 +11,11 @@ const tempDirs: string[] = [];
 const handles: FarcastUiServerHandle[] = [];
 const services: FarcastService[] = [];
 
-function createTestService(): FarcastService {
+function createTestService(github?: HandoffProvider): FarcastService {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "farcast-ui-test-"));
   tempDirs.push(dir);
   const service = new FarcastService({
+    handoffProviders: { github },
     config: {
       farcastHome: dir,
       dbPath: path.join(dir, "farcast.db"),
@@ -725,8 +726,18 @@ describe("host header allowlist", () => {
   });
 });
 
-test("history deletion requires authentication, exact confirmation and a settled, cleaned run", async () => {
-  const service = createTestService();
+test.each([false, true])("history deletion requires authentication, exact confirmation and settled attempts (clean=%s)", async clean => {
+  let checks = 0;
+  const service = createTestService({
+    mode: "github",
+    async prepare() { throw new Error("unexpected prepare"); },
+    async mintReadAccess() { throw new Error("unexpected read"); },
+    async cleanup() { throw new Error("unexpected branch deletion"); },
+    async checkResultHead() {
+      checks++;
+      return null;
+    },
+  });
   const time = new Date().toISOString();
   const run = service.db.createRun({
     id: "abcd1234", task: "test", repo: "test/repo", baseBranch: "main",
@@ -752,12 +763,18 @@ test("history deletion requires authentication, exact confirmation and a settled
   expect((await fetch(url, { method, headers: { ...headers, Origin: "https://example.org" } })).status).toBe(403);
   expect((await fetch(url, { method, headers: auth })).status).toBe(400);
   expect((await fetch(url, { method, headers })).status).toBe(409);
+  expect((await fetch(url + "&clean=1", { method, headers })).status).toBe(409);
   service.db.updateAttempt(a.id, { status: "stopped" });
   expect((await fetch(url, { method, headers })).status).toBe(409);
-  service.db.updateAttempt(a.id, { handoffCleanedAt: time });
-  expect((await service.getMonitorSnapshot()).runs[0]?.canDeleteHistory).toBe(true);
+  await expect(service.deleteRunHistory("abcd", { clean: true })).rejects.toThrow("Run not found");
+  expect(checks).toBe(0);
+  if (!clean) {
+    service.db.updateAttempt(a.id, { handoffCleanedAt: time });
+    expect((await service.getMonitorSnapshot()).runs[0]?.canDeleteHistory).toBe(true);
+  }
   await expect(service.deleteRunHistory("abcd")).rejects.toThrow("Run not found");
-  expect((await fetch(url, { method, headers })).status).toBe(200);
+  expect((await fetch(clean ? url + "&clean=1" : url, { method, headers })).status).toBe(200);
+  expect(checks).toBe(clean ? 1 : 0);
   expect(service.db.getRun(run.id)).toBeNull();
   expect(service.db.listEvents(a.id)).toHaveLength(0);
 });

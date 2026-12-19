@@ -325,10 +325,15 @@ function isDamagedDatabaseError(error: unknown): boolean {
   return typeof errno === "number" && DAMAGED_SQLITE_CODES.has(errno & 0xff);
 }
 
-export function canDeleteHistory(run: RunWithAttempts): boolean {
+export function isSettledRun(run: RunWithAttempts): boolean {
   return run.attempts.length > 0 && run.attempts.every(a =>
-    a.handoffCleanedAt && !a.worktreePath && !a.artifactsTokenId && !a.tmuxSession &&
-    (a.status === "done" || a.status === "failed" || a.status === "stopped")
+    a.status === "done" || a.status === "failed" || a.status === "stopped"
+  );
+}
+
+export function canDeleteHistory(run: RunWithAttempts): boolean {
+  return isSettledRun(run) && run.attempts.every(a =>
+    a.handoffCleanedAt && !a.worktreePath && !a.artifactsTokenId && !a.tmuxSession
   );
 }
 

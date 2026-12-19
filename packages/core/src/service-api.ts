@@ -64,7 +64,7 @@ export interface FarcastServiceApi {
   doctor(): Promise<DoctorResult>;
   gc(options?: GcOptions): Promise<GcResult>;
   recordInvocation?(input: RecordInvocationInput): void;
-  deleteRunHistory?(id: string): Promise<void>;
+  deleteRunHistory?(id: string, options?: { clean: boolean }): Promise<void>;
   getMonitorSnapshot?(runId?: string): Promise<MonitorSnapshot>;
   /** For the monitor's read-only Artifacts proxy; null when no Artifacts client (API token or `cf` login) is configured. */
   getArtifactsBrowseAccess?(): Promise<ArtifactsBrowseAccess | null>;

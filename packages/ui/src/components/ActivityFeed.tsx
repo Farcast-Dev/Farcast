@@ -51,6 +51,22 @@ function EventIcon({ event }: { event: MonitorEventItem }): React.ReactElement {
   );
 }
 
+function EventText({ text }: { text: string }) {
+  if (text.length <= 180) return text;
+  return (
+    <details className="group">
+      <summary className="cursor-pointer list-none rounded-sm focus-visible:ring-2 focus-visible:ring-ring">
+        <span className="line-clamp-2 group-open:hidden">{text.slice(0, 180)}…</span>
+        <span className="text-xs font-medium text-muted-foreground hover:text-foreground">
+          <span className="group-open:hidden">Show more</span>
+          <span className="hidden group-open:inline">Show less</span>
+        </span>
+      </summary>
+      <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap rounded-lg bg-background p-3 text-xs [overflow-wrap:anywhere]">{text}</pre>
+    </details>
+  );
+}
+
 function EventRow({ event }: { event: MonitorEventItem }): React.ReactElement {
   return (
     <li className="flex flex-wrap items-center gap-x-4 gap-y-1.5 px-4 py-3 text-[13px] sm:flex-nowrap">
@@ -61,12 +77,12 @@ function EventRow({ event }: { event: MonitorEventItem }): React.ReactElement {
         <span className="truncate font-medium text-foreground">{event.actor}</span>
       </div>
 
-      <p className="min-w-0 flex-1 break-words text-foreground/80 max-sm:basis-full">
+      <div className="min-w-0 flex-1 text-foreground/80 [overflow-wrap:anywhere] max-sm:basis-full">
         {event.kind && event.kind !== event.source && event.source === "agent" && (
           <span className="mr-1.5 font-medium font-mono text-foreground text-xs">{event.kind.replaceAll("_", " ")}</span>
         )}
-        {event.kind === "output" && event.text.trimStart().startsWith("{") ? "Session output recorded. See agent details." : event.text}
-      </p>
+        {event.kind === "output" && event.text.trimStart().startsWith("{") ? "Session output recorded. See agent details." : <EventText text={event.text} />}
+      </div>
 
       <div className="ml-auto flex shrink-0 items-center gap-2">
         {event.status && (
@@ -101,7 +117,7 @@ function EventList({ events, emptyLabel }: { events: MonitorEventItem[]; emptyLa
   return (
     <ul className="divide-y divide-background overflow-hidden rounded-2xl bg-card">
       {events.map((event) => (
-        <EventRow key={`${event.id}-${event.at}-${event.kind}-${event.text}`} event={event} />
+        <EventRow key={`${event.id}-${event.at}-${event.kind}-${event.text.slice(0, 80)}`} event={event} />
       ))}
     </ul>
   );

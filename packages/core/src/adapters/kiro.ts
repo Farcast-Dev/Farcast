@@ -156,11 +156,11 @@ function mapKiroSessionStatus(raw: unknown): AdapterStatusResult["state"] {
   if (normalized === "running" || normalized === "active" || normalized === "busy") return "running";
   if (normalized === "failed" || normalized === "error") return "failed";
   if (["completed", "done", "success"].includes(normalized)) return "done";
-  if (["stopped", "cancelled", "canceled"].includes(normalized)) return "stopped";
+  if (["idle", "stopped", "cancelled", "canceled"].includes(normalized)) return "stopped";
   return "unknown";
 }
 
-/** Finds one session in `kiro-cli chat --list-sessions --format json` output (groups of sessions per cwd). */
+/** Finds one session in `kiro-cli chat --cloud --list-sessions --format json` output (groups of sessions per cwd). */
 export function findKiroSession(raw: string, sessionId: string): Record<string, unknown> | null {
   let parsed: unknown;
   try {
@@ -342,7 +342,7 @@ export class KiroCloudAdapter implements AgentAdapter {
 
     if (attempt.sessionId) {
       const res = await this.runner.run(
-        [this.binary, "chat", "--list-sessions", "--format", "json"],
+        [this.binary, "chat", "--cloud", "--list-sessions", "--format", "json"],
         { timeoutMs: this.timeoutMs }
       );
       const session = res.exitCode === 0 ? findKiroSession(res.stdout, attempt.sessionId) : null;
@@ -353,7 +353,9 @@ export class KiroCloudAdapter implements AgentAdapter {
         const remoteState = mapKiroSessionStatus(session.status);
         if (remoteState !== "unknown") state = remoteState;
         const status = asNonEmptyString(session.status);
-        if (status && !logParsed.error) message = `Kiro cloud session status: ${status}`;
+        if (status?.toLowerCase() === "idle") {
+          message = "Kiro is idle without a new handoff commit. Check Session setup and the last reply in Kiro before resuming.";
+        } else if (status && !logParsed.error) message = `Kiro cloud session status: ${status}`;
         rawOutput = JSON.stringify(session);
       }
     }

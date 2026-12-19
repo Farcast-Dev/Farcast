@@ -37,7 +37,7 @@ npx skills add Farcast-Dev/Farcast --skill farcast
 
 **Antigravity is experimental.** It can be slow, and runs need `tmux` on your machine. `--agent all` now runs Claude and Codex only. To include Antigravity, use `--agent claude,codex,agy`.
 
-**Kiro is opt-in.** Use a GitHub repository connected to Kiro. If Farcast cannot identify it from your remote, pass `--repo owner/name`. Add Kiro by name, for example `--agent kiro` or `--agent codex,kiro`. It needs `kiro-cli` and a Kiro Pro plan or higher; see [Connect Kiro](setup.md#kiro).
+**Kiro is opt-in.** Use a GitHub repository connected to Kiro. If Farcast cannot identify it from your remote, pass `--repo owner/name`. If the cloud checkout is missing, Farcast instructs Kiro to try cloning with its existing GitHub access. If that fails, check the Kiro GitHub app’s repository permissions. Add Kiro by name, for example `--agent kiro` or `--agent codex,kiro`. It needs `kiro-cli` and a Kiro Pro plan or higher; see [Connect Kiro](setup.md#kiro).
 
 ## Run a task
 
@@ -261,7 +261,7 @@ Read `farcast notifications abc123 --subscriber t3-example --json` after a wakeu
 Open the URL printed by `farcast ui` (`http://127.0.0.1:4319/?token=…`) in **T3 Code's Preview Pane** while running `farcast ui` in a terminal or background task:
 
 - **Network Stage**: Farcast orchestrator hub connected by animated SVG routes to each cloud agent (`Claude`, `Codex`, `Antigravity`, `Kiro`), with outbound flow pulses while `running`, inbound returning pulses when `ready` (waiting to pull), 7-bar activity waveforms, live elapsed timers, and a compact list toggle. Use **Open remote session** on an agent card to open its original remote session directly on the vendor's website when the attempt has one (`claude.ai/code` for Claude cloud sessions, `chatgpt.com/local/<id>` for Codex, `app.kiro.dev/session/<uuid>` for Kiro. Antigravity uses a session ID when no explicit URL is supplied).
-- **Runs sidebar**: select a run to inspect it. The trash button lets you hide a run in this browser or delete its local history after cleanup. Restore hidden runs from the sidebar or open them from Activity → Runs.
+- **Runs sidebar**: select a run to inspect it. The trash button lets you hide a run in this browser or permanently delete a finished or stopped run. Confirming **Clean and delete** runs normal cleanup first, protecting local changes and unpulled commits. Log files and cloud sessions remain. Restore hidden runs from the sidebar or open them from Activity → Runs.
 - **Agent Inspector Dialog**: Click **Details** on any agent card to view session ID & link, Artifacts repo, result SHA, local worktree path, PR link, filtered session timeline, and redacted output log tail. For `--handoff artifacts` attempts with a result it also shows **Changes**: the commits and per-file diff against the base branch, read through the [Cloudflare Artifacts SDK](https://developers.cloudflare.com/artifacts/guides/artifacts-sdk/). It works with either Artifacts login (`CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN`, or `cf auth login`): the monitor mints a 15-minute read-only token for that one repo, reads through the repo's `/content` routes, keeps the token server-side, and revokes it when the monitor stops.
 - **Orchestrator Activity & MCP/CLI Feed**: Unified chronological stream plus a dedicated **MCP & CLI** table of recent `farcast-mcp` tool/resource calls and `farcast` workflow commands (channel, action, redacted args, status, exit code, duration, run ID).
 - **Standalone & Demo Replay**: `packages/ui/dist/index.html` is bundled as a single self-contained HTML file (embedded into the compiled `dist/farcast` binary!) and includes a 90-second interactive **Demo replay** mode plus Dark / Light `coss/ui` themes.
@@ -278,7 +278,7 @@ Endpoints served by `farcast ui`:
 | `GET /api/artifacts-config` | Whether Artifacts browsing is available, and the namespace |
 | `GET /api/artifacts/...` | Read-only [Artifacts SDK](https://developers.cloudflare.com/artifacts/guides/artifacts-sdk/) proxy: only repos that belong to a Farcast attempt, in the configured namespace. Each read goes to that repo's [`/content` routes](https://developers.cloudflare.com/artifacts/api/rest-api/#browser-and-cors-access) with a short-lived repo-scoped read token (re-minted when it expires or is refused). Listing, repo info, tokens and writes are refused, and no token reaches the browser |
 | `POST /api/refresh?run=<id>` | **Sync now** checks the run once, including provider status when needed. Needs the access token (cookie or `Authorization: Bearer`), rejects cross-origin requests, and is limited to once per 10s per run. |
-| `DELETE /api/history?run=<id>` | Permanently remove a finished, cleaned run and its linked local database records. Requires the exact ID in `X-Farcast-Delete` and the same authentication and origin checks as refresh. Leaves files and cloud sessions alone. |
+| `DELETE /api/history?run=<id>` | Permanently remove a finished, cleaned run and its linked local database records. Requires the exact ID in `X-Farcast-Delete` and the same authentication and origin checks as refresh. By default, leaves files and cloud sessions alone. Pass `&clean=1` to clean handoffs and worktrees first without force or discard. |
 
 ---
 

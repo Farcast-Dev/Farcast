@@ -214,6 +214,8 @@ function RunsNav({
 }: Pick<AppSidebarProps, "runs" | "mode" | "activeRunId" | "nowMs" | "onSelectRun">): React.ReactElement {
   const [query, setQuery] = React.useState("");
   const [target, setTarget] = React.useState<MonitorRunSummary | null>(null);
+  const [confirmDelete, setConfirmDelete] = React.useState(false);
+  const settled = target && target.agentCount > 0 && !target.counts.running && !target.counts.queued && !target.counts.stale;
   const [pending, setPending] = React.useState(false);
   const [error, setError] = React.useState("");
   const [hidden, setHidden] = React.useState<string[]>(() => {
@@ -231,7 +233,7 @@ function RunsNav({
     setPending(true);
     try {
       if (permanently) {
-        const res = await fetch(`/api/history?run=${encodeURIComponent(run.id)}`, {
+        const res = await fetch(`/api/history?run=${encodeURIComponent(run.id)}${run.canDeleteHistory ? "" : "&clean=1"}`, {
           method: "DELETE", headers: { "X-Farcast-Delete": run.id },
         });
         if (!res.ok) throw new Error((await res.json()).error || "Could not delete run history");
@@ -279,7 +281,7 @@ function RunsNav({
                 active={run.id === activeRunId}
                 nowMs={nowMs}
                 onSelect={() => onSelectRun(run.id)}
-                onRemove={mode === "live" ? () => { setError(""); setTarget(run); } : undefined}
+                onRemove={mode === "live" ? () => { setError(""); setConfirmDelete(false); setTarget(run); } : undefined}
               />
             ))}
           </SidebarMenu>
@@ -287,24 +289,38 @@ function RunsNav({
       </SidebarGroupContent>
       <Dialog open={!!target} onOpenChange={open => { if (!open && !pending) setTarget(null); }}>
         {target && (
-          <DialogPopup className="max-w-md">
-            <DialogHeader>
-              <DialogTitle>Remove run {target.id}?</DialogTitle>
-              <p className="line-clamp-2 text-sm font-medium break-words">{target.task}</p>
+          <DialogPopup bottomStickOnMobile={false} showCloseButton={!pending} className="max-w-md overflow-y-auto">
+            <DialogHeader className="items-center text-center">
+              <DialogTitle>{confirmDelete ? "Permanently delete" : "Remove"} run {target.id}?</DialogTitle>
+              <p className="line-clamp-2 max-w-full text-sm font-medium [overflow-wrap:anywhere]">{target.task}</p>
               <DialogDescription>
-                Hiding removes this run from this browser’s sidebar. You can restore it later. Cloud sessions and files stay untouched.
+                {confirmDelete
+                  ? "This erases the run, attempts, events and linked calls for all clients. Log files and cloud sessions remain. This cannot be undone."
+                  : "Hide this run in this browser only. You can restore it from the sidebar."}
               </DialogDescription>
-              {target.canDeleteHistory ? (
-                <p className="text-sm text-muted-foreground">Delete history permanently erases the local run, attempts, events and linked calls for all clients. Log files remain on disk.</p>
-              ) : (
-                <p className="text-sm text-muted-foreground">To permanently delete history, finish or stop the run and clean its handoffs first. Preview with <code className="break-all">farcast clean {target.id} --dry-run</code>.</p>
+              {confirmDelete && !target.canDeleteHistory && (
+                <p className="text-sm text-muted-foreground">
+                  Farcast will first remove clean worktrees and {target.handoffMode === "github" ? "GitHub handoff branches" : "Artifacts repositories and tokens"}. Local changes and unpulled results block cleanup.
+                </p>
               )}
-              {error && <p role="alert" className="text-sm text-destructive-foreground">{error}</p>}
+              {!settled && <p className="text-sm text-muted-foreground">Finish or stop this run to delete it permanently.</p>}
+              {error && <p role="alert" className="text-sm text-destructive-foreground [overflow-wrap:anywhere]">{error}</p>}
             </DialogHeader>
-            <DialogFooter>
-              <Button variant="ghost" disabled={pending} onClick={() => setTarget(null)}>Cancel</Button>
-              <Button variant="outline" disabled={pending} onClick={() => void remove(target, false)}>Hide from sidebar</Button>
-              {target.canDeleteHistory && <Button variant="destructive" loading={pending} onClick={() => void remove(target, true)}>Delete history</Button>}
+            <DialogFooter className="sm:justify-center">
+              {confirmDelete ? (
+                <>
+                  <Button variant="outline" disabled={pending} onClick={() => { setConfirmDelete(false); setError(""); }}>Back</Button>
+                  <Button variant="destructive" loading={pending} onClick={() => void remove(target, true)}>
+                    {target.canDeleteHistory ? "Delete history" : "Clean and delete"}
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <Button variant="ghost" onClick={() => setTarget(null)}>Cancel</Button>
+                  {settled && <Button variant="ghost" className="text-destructive-foreground" onClick={() => setConfirmDelete(true)}>Delete permanently…</Button>}
+                  <Button variant="outline" onClick={() => void remove(target, false)}>Hide from sidebar</Button>
+                </>
+              )}
             </DialogFooter>
           </DialogPopup>
         )}

@@ -424,7 +424,7 @@ export function startFarcastUiServer(
         if (!id || req.headers.get("x-farcast-delete") !== id) return jsonResponse({ error: "Confirm the exact run ID" }, 400);
         if (!service.deleteRunHistory) return jsonResponse({ error: "History deletion unavailable" }, 501);
         try {
-          await service.deleteRunHistory(id);
+          await service.deleteRunHistory(id, { clean: url.searchParams.get("clean") === "1" });
           return jsonResponse({ deleted: id });
         } catch (err) {
           const status = err instanceof FarcastError ? (err.code === "NOT_FOUND" ? 404 : 409) : 500;

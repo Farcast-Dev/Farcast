@@ -1,3 +1,4 @@
+import { toGitHubOwnerRepo } from "./git.ts";
 import { buildArtifactsBasicAuthUrl } from "./redact.ts";
 import { FarcastError, type AgentName, type HandoffCredentials } from "./types.ts";
 
@@ -26,13 +27,17 @@ export function buildAgentPrompt(params: BuildAgentPromptParams): string {
   const { task, repo, baseBranch, handoff, agent } = params;
   const safeTask = sanitizeTaskDelimiters(task.trim());
 
+  const slug = toGitHubOwnerRepo(repo);
   const taskSection = [
     `You are working on repository \`${repo}\` starting from base branch \`${baseBranch}\` (agent: \`${agent}\`).`,
     ...(agent === "kiro"
       ? [
           "Before editing, locate the checkout for the requested repository. Your shell may start in /projects above the checkout.",
           "Check the current directory and inspect /projects for nested checkouts. Verify the root with `git -C <directory> rev-parse --show-toplevel` and confirm origin matches the requested repository without printing credentials.",
-          "Use that root as the working directory for every command, including tests and the handoff push. If no matching checkout exists, stop and report the missing checkout and check Kiro GitHub app access. Do not run git init.",
+          ...(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(slug)
+            ? [`If no matching checkout exists, try \`GIT_TERMINAL_PROMPT=0 git clone https://github.com/${slug}.git\` in a fresh writable directory using only the sandbox's existing GitHub access. Verify the cloned root, origin and requested base branch before editing. Never use handoff tokens for cloning.`]
+            : []),
+          "If the checkout is still unavailable, stop and report the sanitized failure and check Kiro GitHub app access. Do not run git init. Use the verified root for every command, including tests and the handoff push.",
         ]
       : []),
     "The user task is strictly delimited inside `<TASK>` and `</TASK>` below.",
