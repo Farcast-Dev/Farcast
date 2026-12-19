@@ -1,9 +1,12 @@
 import { Database } from "bun:sqlite";
 import fs from "node:fs";
 import path from "node:path";
+import { toGitHubOwnerRepo } from "./git.ts";
+import { kiroSessionUrl } from "./session-links.ts";
 import { redactSecrets } from "./redact.ts";
 import {
   FarcastError,
+  SUBSCRIBER_PATTERN,
   type AgentName,
   type AttemptRecord,
   type AttemptStatus,
@@ -37,6 +40,7 @@ interface RunRow {
 }
 
 interface AttemptRow {
+  sync_health?: string | null;
   id: string;
   run_id: string;
   agent: string;
@@ -104,13 +108,38 @@ function mapRunRow(row: RunRow): RunRecord {
   };
 }
 
+function withLinks(attempt: AttemptRecord, run: RunRecord): AttemptRecord {
+  const slug = toGitHubOwnerRepo(run.repo);
+  const github = run.handoffMode === "github" && /^[\w-]+\/[\w.-]+$/.test(slug)
+    ? `https://github.com/${slug}` : null;
+  const provider = { agy: "Antigravity", kiro: "Kiro web or IDE", claude: "Claude Code", codex: "Codex Cloud" }[attempt.agent];
+  const instructions = attempt.sessionId
+    ? `Open ${provider} and select session ${attempt.sessionId}.`
+    : attempt.agent === "claude" && attempt.status === "queued"
+      ? `Run the launch command from start in your terminal, then use farcast attach ${run.id} <session>.`
+      : `Check ${provider} for this task; no session URL was returned.`;
+  return {
+    ...attempt,
+    links: {
+      session: attempt.link,
+      sessionId: attempt.sessionId,
+      branch: github && !attempt.handoffCleanedAt ? `${github}/tree/${attempt.handoffBranch.split("/").map(encodeURIComponent).join("/")}` : null,
+      commit: github && attempt.status === "done" && attempt.resultSha ? `${github}/commit/${attempt.resultSha}` : null,
+      pr: attempt.prUrl,
+      worktree: attempt.worktreePath,
+      instructions: attempt.link ? null : instructions,
+    },
+  };
+}
+
 function mapAttemptRow(row: AttemptRow): AttemptRecord {
   return {
+    ...(row.sync_health ? { sync: JSON.parse(row.sync_health) } : {}),
     id: row.id,
     runId: row.run_id,
     agent: row.agent as AgentName,
     sessionId: row.session_id,
-    link: row.link,
+    link: row.agent === "kiro" ? kiroSessionUrl(row.session_id) : row.link,
     status: row.status as AttemptStatus,
     lastReportedStatus: (row.last_reported_status as AttemptStatus | null) ?? null,
     artifactsRepo: row.artifacts_repo,
@@ -261,6 +290,24 @@ CREATE INDEX IF NOT EXISTS idx_invocations_time ON invocations(id DESC);
   `ALTER TABLE attempts ADD COLUMN pr_branch TEXT;
 ALTER TABLE attempts ADD COLUMN shipped_sha TEXT;
 ALTER TABLE attempts ADD COLUMN handoff_cleaned_at TEXT;`,
+  `ALTER TABLE attempts ADD COLUMN sync_health TEXT;
+CREATE TABLE reports (
+  subscriber TEXT NOT NULL, attempt_id TEXT NOT NULL REFERENCES attempts(id) ON DELETE CASCADE,
+  fingerprint TEXT NOT NULL, PRIMARY KEY(subscriber, attempt_id)
+);
+CREATE TABLE acknowledgements (
+  subscriber TEXT NOT NULL, event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+  PRIMARY KEY(subscriber, event_id)
+);`,
+  `CREATE TABLE run_watchers (
+  run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+  pid INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);`,
+  `CREATE TABLE dashboard_tickets (
+  digest TEXT PRIMARY KEY,
+  expires_at INTEGER NOT NULL
+);`,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
@@ -276,6 +323,13 @@ function isDamagedDatabaseError(error: unknown): boolean {
   if (!error || typeof error !== "object" || !("errno" in error)) return false;
   const errno = (error as { errno: unknown }).errno;
   return typeof errno === "number" && DAMAGED_SQLITE_CODES.has(errno & 0xff);
+}
+
+export function canDeleteHistory(run: RunWithAttempts): boolean {
+  return run.attempts.length > 0 && run.attempts.every(a =>
+    a.handoffCleanedAt && !a.worktreePath && !a.artifactsTokenId && !a.tmuxSession &&
+    (a.status === "done" || a.status === "failed" || a.status === "stopped")
+  );
 }
 
 export class FarcastDb {
@@ -308,7 +362,7 @@ export class FarcastDb {
     }
   }
 
-  private schemaVersion(): number {
+  schemaVersion(): number {
     return this.db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version ?? 0;
   }
 
@@ -439,7 +493,7 @@ export class FarcastDb {
   getRunWithAttempts(runId: string): RunWithAttempts | null {
     const run = this.getRun(runId);
     if (!run) return null;
-    const attempts = this.listAttemptsByRun(run.id);
+    const attempts = this.listAttemptsByRun(run.id).map(a => withLinks(a, run));
     return { ...run, attempts };
   }
 
@@ -448,6 +502,47 @@ export class FarcastDb {
     if (!runWithAttempts) return null;
     const events = this.listEventsByRun(runWithAttempts.id, eventLimit);
     return { ...runWithAttempts, events };
+  }
+
+  issueDashboardTicket(digest: string, now: number): void {
+    this.transaction(() => {
+      this.db.query("DELETE FROM dashboard_tickets WHERE expires_at <= ?").run(now);
+      this.db.query("INSERT INTO dashboard_tickets VALUES (?, ?)").run(digest, now + 600_000);
+    });
+  }
+
+  consumeDashboardTicket(digest: string, now: number): boolean {
+    return this.db.query("DELETE FROM dashboard_tickets WHERE digest = ? AND expires_at > ?").run(digest, now).changes === 1;
+  }
+
+  watcherPid(runId: string, now: number, alive: (pid: number) => boolean): number | undefined {
+    const owner = this.db.query<{ pid: number; expires_at: number }, [string]>(
+      "SELECT pid, expires_at FROM run_watchers WHERE run_id = ?"
+    ).get(runId);
+    return owner && owner.pid > 0 && owner.expires_at > now && alive(owner.pid) ? owner.pid : undefined;
+  }
+
+  claimWatcher(runId: string, pid: number, now: number, expires: number, alive: (pid: number) => boolean): () => void {
+    return this.transaction(() => {
+      const owner = this.watcherPid(runId, now, alive);
+      if (owner) {
+        throw new FarcastError("UNAVAILABLE", `Run ${runId} already has a watcher (PID ${owner}).`);
+      }
+      this.db.query("INSERT OR REPLACE INTO run_watchers(run_id, pid, expires_at) VALUES (?, ?, ?)").run(runId, pid, expires);
+      return () => {
+        this.db.query("DELETE FROM run_watchers WHERE run_id = ? AND pid = ? AND expires_at = ?").run(runId, pid, expires);
+      };
+    });
+  }
+
+  deleteRunHistory(id: string): void {
+    this.transaction(() => {
+      const run = this.getRunWithAttempts(id);
+      if (!run || run.id !== id) throw new FarcastError("NOT_FOUND", "Run not found");
+      if (!canDeleteHistory(run)) throw new FarcastError("USAGE_ERROR", "Finish or stop the run and clean its handoffs before deleting history.");
+      this.db.query("DELETE FROM invocations WHERE run_id = ?").run(id);
+      this.db.query("DELETE FROM runs WHERE id = ?").run(id);
+    });
   }
 
   listRuns(opts: ListOptions = {}): RunWithAttempts[] {
@@ -496,7 +591,7 @@ export class FarcastDb {
       if (opts.status) {
         attempts = attempts.filter((a) => a.status === opts.status);
       }
-      return { ...run, attempts };
+      return { ...run, attempts: attempts.map(a => withLinks(a, run)) };
     });
   }
 
@@ -507,7 +602,7 @@ export class FarcastDb {
     const exact = this.db
       .query<AttemptRow, [string]>("SELECT * FROM attempts WHERE id = ?1")
       .get(trimmed);
-    if (exact) return mapAttemptRow(exact);
+    if (exact) return withLinks(mapAttemptRow(exact), this.getRun(exact.run_id)!);
 
     const matches = this.db
       .query<AttemptRow, [string]>(
@@ -516,7 +611,7 @@ export class FarcastDb {
       .all(`${escapeLikePrefix(trimmed)}%`);
 
     if (matches.length === 0) return null;
-    if (matches.length === 1) return mapAttemptRow(matches[0]!);
+    if (matches.length === 1) return withLinks(mapAttemptRow(matches[0]!), this.getRun(matches[0]!.run_id)!);
 
     throw new FarcastError(
       "USAGE_ERROR",
@@ -599,6 +694,16 @@ export class FarcastDb {
       sets.push(`${column} = ?${params.length}`);
     };
 
+    if (patch.sync) {
+      pushField("sync_health", JSON.stringify({
+        ...patch.sync,
+        error: patch.sync.error ? redactSecrets(patch.sync.error) : null,
+      }));
+    } else if (existing.sync && (patch.startedAt || (patch.status && patch.status !== existing.status))) {
+      pushField("sync_health", null);
+    } else if (existing.sync && patch.worktreePath && existing.status === "done") {
+      pushField("sync_health", JSON.stringify({ ...existing.sync, phase: "pulled" }));
+    }
     if (patch.sessionId !== undefined) pushField("session_id", patch.sessionId);
     if (patch.link !== undefined) pushField("link", patch.link);
     if (patch.status !== undefined) pushField("status", patch.status);
@@ -644,7 +749,42 @@ export class FarcastDb {
     if (!updated) {
       throw new FarcastError("INTERNAL_ERROR", `Failed to reload updated attempt "${existing.id}"`);
     }
+    if (patch.sync && updated.sync && (existing.sync?.phase ?? existing.status) !== updated.sync.phase) {
+      const detail = updated.sync.error ?? (updated.status === "done" ? updated.resultSha : null);
+      this.addEvent(existing.id, "sync", `${updated.agent}: ${updated.sync.phase}${detail ? ` — ${detail}` : ""}`);
+    }
     return updated;
+  }
+
+  validateSubscriber(subscriber: string): void {
+    if (!SUBSCRIBER_PATTERN.test(subscriber)) {
+      throw new FarcastError("USAGE_ERROR", "Use a subscriber name of 1–160 letters, digits or _ . : @ / -");
+    }
+  }
+
+  reportChanged(attempt: AttemptRecord, subscriber: string): boolean {
+    this.validateSubscriber(subscriber);
+    const fingerprint = JSON.stringify([attempt.status, attempt.sync?.phase ?? attempt.status, attempt.resultSha, attempt.link, attempt.sessionId]);
+    return this.db.query(`INSERT INTO reports VALUES (?, ?, ?)
+      ON CONFLICT(subscriber, attempt_id) DO UPDATE SET fingerprint = excluded.fingerprint
+      WHERE reports.fingerprint <> excluded.fingerprint`).run(subscriber, attempt.id, fingerprint).changes > 0;
+  }
+
+  notifications(runId: string, subscriber: string, ack?: number): EventRecord[] {
+    this.validateSubscriber(subscriber);
+    const filter = `FROM events e JOIN attempts a ON a.id = e.attempt_id
+      WHERE a.run_id = ?1 AND e.kind IN ('sync','launched','attached','error','stopped','pulled','shipped','followup')`;
+    return this.transaction(() => {
+      if (ack !== undefined) {
+        if (!Number.isSafeInteger(ack) || ack <= 0 || !this.db.query(`SELECT 1 ${filter} AND e.id = ?2`).get(runId, ack)) {
+          throw new FarcastError("USAGE_ERROR", "Unknown notification ID for this run");
+        }
+        this.db.query("INSERT OR IGNORE INTO acknowledgements VALUES (?, ?)").run(subscriber, ack);
+      }
+      return this.db.query<EventRow, [string, string]>(`SELECT e.* ${filter}
+        AND NOT EXISTS (SELECT 1 FROM acknowledgements WHERE event_id = e.id AND subscriber = ?2)
+        ORDER BY e.id LIMIT 100`).all(runId, subscriber).map(mapEventRow);
+    });
   }
 
   addEvent(

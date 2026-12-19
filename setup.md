@@ -39,7 +39,7 @@ For best results, install the [Farcast skill](skills/farcast/SKILL.md) in your l
 npx skills add Farcast-Dev/Farcast --skill farcast
 ```
 
-Or copy `skills/farcast/` into your agent's skills folder (e.g. `~/.claude/skills/farcast/`).
+Or copy `skills/farcast/` into your agent's skills folder (e.g. `~/.agents/skills/farcast/`). If `farcast doctor` flags an older skill, merge the current instructions into your installed copy, preserving local edits. Version 5 includes `<!-- farcast-skill: 5 -->` below the front matter. For T3 Code, see [completion updates](#completion-updates-in-t3-code).
 
 ## 2. Connect Codex Cloud
 
@@ -124,10 +124,10 @@ farcast start --agent codex --repo owner/repo "Fix one typo in the README"
 
 To test Claude, use `--agent claude` instead. The attempt stays queued and Farcast prints a command to paste into your terminal. If you set up a routine, you get a running attempt with a session link instead.
 
-Use the run ID printed by `start` in place of `abc123`. When the agent pushes, `wait` reports completion and `pull` prints the local worktree path.
+Use the run ID printed by `start` in place of `abc123` and replace `codex` with `claude` if you chose Claude. When the agent pushes, `wait` reports completion and `pull` prints the local worktree path.
 
 ```sh
-farcast wait abc123
+farcast wait abc123 --agent codex --timeout 3600
 farcast pull abc123
 farcast compare abc123
 ```
@@ -179,19 +179,19 @@ Antigravity Remote Agents (`agy`) support is **experimental**. Runs can be slow.
 - Install `agy` and `tmux` 3.0+. Grant the remote project GitHub push access for the default handoff.
 - Sign in once with `agy` (a personal Google account on Google AI Pro or Ultra; Remote Agents is not offered on Workspace accounts). Remote conversations run in Google's cloud, not in your local folder: attach the repo to the remote project (`/projects` in `agy --remote-agent`, or on antigravity.google.com) and pick it with `--project` / `FARCAST_AGY_PROJECT`.
 - agy has no headless mode for remote agents, so Farcast runs its interactive CLI in a detached `tmux` session and never types into it. `farcast status` reports folder-trust prompts. To answer those or check for any other question, run `tmux attach -t farcast-agy-<attempt>`.
-- Limits: remote conversations have no web link of their own, so Farcast shows the conversation ID (resume it with `agy --remote-agent -r <id>`) instead of a link; `stop` ends only the local CLI, because agy has no command to cancel a remote conversation.
+- Limits: Farcast does not guess account or project IDs for Antigravity web links. When no URL is supplied it shows the conversation ID (resume it with `agy --remote-agent -r <id>`) instead of a link; `stop` ends only the local CLI, because agy has no command to cancel a remote conversation.
 - **Use the default GitHub handoff.** With `--handoff artifacts`, Farcast never puts the write token in the `agy` prompt and expects an `ARTIFACTS_TOKEN` network secret in your `agy` project instead. Artifacts tokens cover a single repo and Farcast creates a new repo for each attempt, so a secret saved in advance cannot authorize the push.
 
 ### Kiro
 
-Kiro cloud sessions (`kiro`) are opt-in: `--agent all` runs Claude, Codex and Antigravity only, so name Kiro yourself with `--agent kiro` or a list such as `--agent codex,kiro`.
+Kiro cloud sessions (`kiro`) are opt-in: `--agent all` runs Claude and Codex only, so name Kiro yourself with `--agent kiro` or a list such as `--agent codex,kiro`.
 
 - Install the Kiro CLI with `curl -fsSL https://cli.kiro.dev/install | bash` (Farcast is verified with `kiro-cli` 3.11.0), then sign in once with `kiro-cli login`. Cloud sessions need a Kiro Pro plan or higher.
 - Connect the GitHub repository to Kiro (install Kiro's GitHub app on it from Kiro web or the IDE) so the cloud session can clone it and push the `farcast/<attempt-id>` handoff branch.
 - Kiro works from the GitHub checkout. Local edits stay on your machine. If Farcast cannot identify the repository, pass `--repo owner/name`.
 - If Git reports `not a git repository` under `/projects`, the shell may be above the checkout. Farcast asks Kiro to locate the matching repository and verify its root before editing. If the checkout is missing, check the Kiro GitHub app’s access to that repository and start a new run.
 - Farcast starts the session headlessly with `kiro-cli chat --v3 --no-interactive --cloud --repo owner/name`, sends the prompt on stdin and detaches once the session ID appears. The session keeps running in Kiro's cloud and `wait` picks up the pushed branch. `farcast followup` resumes the same session.
-- Limits: Kiro sessions have no web link, so Farcast shows the session ID instead. `kiro-cli` cannot cancel a cloud session, so `stop` only marks the attempt stopped locally; stop or delete the session in Kiro web or the IDE.
+- Limits: Farcast links UUID sessions at `https://app.kiro.dev/session/<id>` and shows the ID for other formats. `kiro-cli` cannot cancel a cloud session, so `stop` only marks the attempt stopped locally; stop or delete the session in Kiro web or the IDE.
 - `--handoff artifacts` works as it does for Codex: the attempt's expiring write token goes in the prompt.
 
 ### Codex environment override
@@ -330,12 +330,27 @@ Add `farcast` to your T3 Code MCP servers configuration:
 }
 ```
 
-##### T3 Scheduled Task (Background Status Watcher)
+##### Completion updates in T3 Code
 
-Set up a recurring T3 scheduled task every **20 minutes** to monitor in-flight cloud agents and notify you only when attempts change state. The first `--changed` call also reports every attempt not reported before:
+The [Farcast skill](skills/farcast/SKILL.md) uses `farcast start --background` to start one bounded worker per run. To resume an existing run, use `farcast watch abc123 --background --timeout 7200`. Add `--notify desktop` for optional alerts via Linux `notify-send` or macOS `osascript`. T3 uses separate shells to receive updates from the worker through SQLite. No recurring task or persistent service is needed. Make sure `farcast` is on the shell's `PATH`. After launch, the agent shares the run ID and available session links, then runs each returned `attempts[].waitCommand` in a separate background shell. For example, for Codex and Claude in the same run:
 
-- **Schedule:** Every 20 minutes (`*/20 * * * *`)
-- **Prompt / Command:** Run `farcast status --changed` (or call `farcast_status` with `{ "changed": true }`) and summarize any attempts that transitioned to `done`, `failed`, or `stale`, including run IDs and next suggested actions (`farcast pull` / `farcast compare`).
+```sh
+farcast wait abc123 --agent codex --timeout 3600 --json
+farcast wait abc123 --agent claude --timeout 3600 --json
+```
+
+If the host lacks `t3_background_wait`, use an authorized T3 background delegate per attempt or keep the waits in the active turn. A plain shell ID alone cannot wake a closed turn. When supported, the agent registers each shell ID with `t3_background_wait` and verifies it appears in `matched` before promising updates. Each completion wakes the thread so the agent can report that result immediately. Once all attempts finish, it pulls and compares the successful results.
+
+If the thread is interrupted, a wait expires, or registration fails, ask T3 to resume the same run. Use the same subscriber name for that thread each time. For example:
+
+```sh
+farcast sync abc123 --json
+farcast status abc123 --json
+farcast links abc123 --json
+farcast notifications abc123 --subscriber t3-example --json
+```
+
+After reporting an event, acknowledge its ID individually, e.g. `farcast notifications abc123 --subscriber t3-example --ack 42 --json`. Restart only missing waits for unfinished attempts. `farcast sync` without a run ID checks unfinished attempts across runs once, including stale attempts. For a summary of changes use `farcast status --changed --subscriber t3-example --json`. To open an attempt, use `farcast open abc123 --agent codex`.
 
 #### Claude Code
 
@@ -379,7 +394,7 @@ Add to your Antigravity MCP server configuration:
 
 The Cloudflare Artifacts handoff is **experimental**. Use the default GitHub handoff unless you need the stricter isolation below. Artifacts' limits and error behavior are still changing, so expect rough edges, especially with private repos.
 
-Choose `--handoff artifacts` for a temporary repository per attempt. Farcast copies the base branch into Artifacts once per run, as a read-only baseline repo `base-<run>`, then forks it into one `run-<run>-<agent>` repo per agent, so `--agent all` imports the repo once, not three times. Allow `*.artifacts.cloudflare.net` in the cloud sandbox. For Claude, configure this domain in the routine’s cloud environment.
+Choose `--handoff artifacts` for a temporary repository per attempt. Farcast copies the base branch into Artifacts once per run, as a read-only baseline repo `base-<run>`, then forks it into one `run-<run>-<agent>` repo per agent, so `--agent all` imports the repo once. Allow `*.artifacts.cloudflare.net` in the cloud sandbox. For Claude, configure this domain in the routine’s cloud environment.
 
 | | `--handoff github` (default) | `--handoff artifacts` |
 | --- | --- | --- |

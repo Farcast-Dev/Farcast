@@ -138,7 +138,7 @@ export function CloudStats() {
             <PlusIcon aria-hidden className="size-5 shrink-0 text-muted-foreground group-open:rotate-45 group-open:text-primary motion-safe:transition-transform" />
           </summary>
           <div className="max-w-4xl space-y-3 pb-5 text-sm leading-relaxed text-muted-foreground">
-            <p>With <code>--agent all</code>, Farcast requests one task each from Claude, Codex and Antigravity. Kiro is opt-in: add it with <code>--agent codex,kiro</code>, for example. Each provider decides how many tasks start immediately.</p>
+            <p>With <code>--agent all</code>, Farcast requests one task each from Claude and Codex. Antigravity and Kiro are opt-in. Select agents by name with <code>--agent codex,kiro</code>, for example. Each provider decides how many tasks start immediately.</p>
             <p>Boris Cherny reported <a className="text-primary underline underline-offset-4" href="https://x.com/bcherny/status/2007179836704600237">5–10 Claude web sessions</a>. In 2025, Dominik Kundel reported <a className="text-primary underline underline-offset-4" href="https://x.com/dkundel/status/1930416889093861795">15 parallel Codex tasks</a>. These examples don’t establish plan limits. Kiro documents <a className="text-primary underline underline-offset-4" href="https://kiro.dev/docs/cloud-sessions/">up to 10 concurrent cloud sessions</a> on Pro plans and above. We haven’t verified a count for Antigravity Remote Agents.</p>
           </div>
         </details>

@@ -13,7 +13,7 @@ import { formatClock, formatDurationMs } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { MonitorEventItem } from "@/types";
 
-type ActivityFilter = "all" | "agent" | "mcp" | "cli";
+type ActivityFilter = "all" | "agent" | "sync" | "mcp" | "cli";
 
 export interface ActivityFeedProps {
   events: MonitorEventItem[];
@@ -62,10 +62,10 @@ function EventRow({ event }: { event: MonitorEventItem }): React.ReactElement {
       </div>
 
       <p className="min-w-0 flex-1 break-words text-foreground/80 max-sm:basis-full">
-        {(event.source === "mcp" || event.source === "cli") && event.kind && event.kind !== event.source && (
-          <span className="mr-1.5 font-medium font-mono text-foreground text-xs">{event.kind}</span>
+        {event.kind && event.kind !== event.source && event.source === "agent" && (
+          <span className="mr-1.5 font-medium font-mono text-foreground text-xs">{event.kind.replaceAll("_", " ")}</span>
         )}
-        {event.text}
+        {event.kind === "output" && event.text.trimStart().startsWith("{") ? "Session output recorded. See agent details." : event.text}
       </p>
 
       <div className="ml-auto flex shrink-0 items-center gap-2">
@@ -82,9 +82,11 @@ function EventRow({ event }: { event: MonitorEventItem }): React.ReactElement {
             {formatDurationMs(event.durationMs)}
           </span>
         )}
-        <code className="hidden rounded-sm bg-background px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground sm:inline-block">
-          {event.id}
-        </code>
+        {event.source === "agent" && (
+          <code className="hidden rounded-sm bg-background px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground sm:inline-block">
+            {event.id}
+          </code>
+        )}
       </div>
     </li>
   );
@@ -118,11 +120,12 @@ export function ActivityFeed({ events, preview = false }: ActivityFeedProps): Re
       else if (ev.source === "cli") cli += 1;
       else agent += 1;
     }
-    return { all: events.length, agent, mcp, cli };
+    return { all: events.length, agent, mcp, cli, sync: events.filter((ev) => ev.kind === "sync").length };
   }, [events]);
 
   const filtered = React.useMemo(() => {
     if (filter === "all") return events;
+    if (filter === "sync") return events.filter((ev) => ev.kind === "sync");
     if (filter === "agent") {
       return events.filter((ev) => ev.source === "agent" || ev.source === "t3");
     }
@@ -138,6 +141,7 @@ export function ActivityFeed({ events, preview = false }: ActivityFeedProps): Re
   const filterButtons: Array<{ key: ActivityFilter; label: string; count: number }> = [
     { key: "all", label: "All", count: counts.all },
     { key: "agent", label: "Agents", count: counts.agent },
+    { key: "sync", label: "Sync", count: counts.sync },
     { key: "mcp", label: "MCP", count: counts.mcp },
     { key: "cli", label: "CLI", count: counts.cli },
   ];

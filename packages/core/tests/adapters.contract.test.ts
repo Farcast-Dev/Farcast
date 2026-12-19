@@ -352,7 +352,8 @@ describe("Common AgentAdapter contract suite", () => {
       const link = adapter.link(attempt);
       if (agent === "claude") expect(link).toBe("https://claude.ai/code/session_abc123");
       if (agent === "codex") expect(link).toContain("https://chatgpt.com/local/");
-      if (agent === "agy" || agent === "kiro") expect(link).toBeNull();
+      if (agent === "agy") expect(link).toBeNull();
+      if (agent === "kiro") expect(link).toBe(`https://app.kiro.dev/session/${attempt.sessionId}`);
 
       // 3. status
       // Claude cloud completion is read from the handoff branch, not from a CLI.
@@ -565,7 +566,16 @@ describe("CodexCloudAdapter specifics", () => {
     expect(parsedFail.error).toBe("Sandbox OOM");
   });
 
-  it("forwards --env flag, masks secrets in JSONL log, and falls back to codex resume --cloud", async () => {
+  it("reports a failed cloud resume once without trying the interactive TUI", async () => {
+    const runner = new FakeCommandRunner(["codex"], () => fail(1, "cloud session unavailable"));
+    const adapter = new CodexCloudAdapter(runner);
+    const attempt = makeAttempt("codex", { sessionId: "task_123" });
+    await expect(adapter.followup(attempt, "retry")).rejects.toThrow("cloud session unavailable");
+    expect(runner.calls).toHaveLength(1);
+    expect(runner.calls[0]?.options?.stdin).toBe("retry");
+  });
+
+  it("forwards --env flag, masks secrets in JSONL log, and resumes non-interactively on stdin", async () => {
     const logPath = join(tempDir, "codex-env.jsonl");
     const runner = new FakeCommandRunner(["codex"], (cmd) => {
       if (cmd[1] === "exec" && cmd.includes("--cloud") && !cmd.includes("resume")) {
@@ -580,13 +590,10 @@ describe("CodexCloudAdapter specifics", () => {
         );
       }
       if (cmd[1] === "exec" && cmd.includes("resume")) {
-        return fail(2, "error: unexpected argument 'resume'");
-      }
-      if (cmd[1] === "resume" && cmd[2] === "--cloud") {
         return ok("Resumed task_env_7 with follow-up");
       }
       if (cmd[1] === "cloud" && cmd[2] === "status") {
-        return fail(1, "unknown subcommand cloud");
+        return fail(1, "error: unrecognized subcommand 'cloud'");
       }
       return ok();
     });
@@ -616,14 +623,16 @@ describe("CodexCloudAdapter specifics", () => {
     // status falls back cleanly to masked JSONL log when `codex cloud status` is unavailable
     const attempt = makeAttempt("codex", { sessionId: "task_env_7", logPath });
     const st = await adapter.status(attempt);
-    expect(st.state).toBe("running");
+    expect(st.state).toBe("unknown");
+    expect(st.checkError).toBeUndefined();
+    expect(st.message).toContain("handoff");
+    await adapter.status(attempt);
+    expect(runner.calls.filter(c => c.cmd[1] === "cloud")).toHaveLength(1);
 
-    // followup falls back from `codex exec --cloud --json resume` to `codex resume --cloud`
-    const fu = await adapter.followup(attempt, "Re-run tests");
+    const fu = await adapter.followup(attempt, "--Re-run tests");
     expect(fu.message).toContain("Resumed task_env_7");
-    expect(
-      runner.calls.some((c) => c.cmd.join(" ") === "codex resume --cloud task_env_7 Re-run tests")
-    ).toBe(true);
+    expect(runner.calls.at(-1)?.cmd).toEqual(["codex", "exec", "resume", "--cloud", "--json", "task_env_7", "-"]);
+    expect(runner.calls.at(-1)?.options?.stdin).toBe("--Re-run tests");
     expect(RECOMMENDED_CODEX_VERSION).toBe("0.177.4");
   });
 });
@@ -972,7 +981,8 @@ describe("KiroCloudAdapter specifics", () => {
     const launched = await adapter.launch(ctx);
 
     expect(launched.sessionId).toBe(SESSION);
-    expect(launched.link).toBeNull();
+    expect(launched.link).toBe(`https://app.kiro.dev/session/${SESSION}`);
+    expect(adapter.link(makeAttempt("kiro", { sessionId: SESSION + "/../bad" }))).toBeNull();
     const call = runner.calls[0];
     expect(call?.cmd).toEqual([
       "kiro-cli", "chat", "--v3", "--no-interactive", "--cloud", "--output-format", "stream-json", "--repo", "acme/widget",
@@ -1036,9 +1046,12 @@ describe("KiroCloudAdapter specifics", () => {
 
     listStatus = "failed";
     expect((await adapter.status(attempt)).state).toBe("failed");
+    listStatus = "completed";
+    expect((await adapter.status(attempt)).state).toBe("done");
 
     const missing = await adapter.status(makeAttempt("kiro", { sessionId: "gone", logPath: null }));
     expect(missing.state).toBe("unknown");
+    expect(missing.checkError).toContain("did not list");
     expect(findKiroSession("not json", SESSION)).toBeNull();
   });
 

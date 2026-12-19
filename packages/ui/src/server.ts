@@ -217,6 +217,8 @@ async function loadSnapshot(
       const attemptEvents = details.events.filter((e) => e.attemptId === attempt.id);
       const lastEvent = attemptEvents[attemptEvents.length - 1];
       agents.push({
+        sync: attempt.sync,
+        links: attempt.links,
         id: attempt.id,
         runId: details.id,
         agent: toDisplayAgent(attempt.agent),
@@ -254,7 +256,7 @@ async function loadSnapshot(
         runId: details.id,
         at: parseMs(ev.time, nowMs),
         source: "agent",
-        actor: attempt ? toDisplayAgent(attempt.agent) : "T3",
+        actor: attempt ? toDisplayAgent(attempt.agent) : "Farcast",
         kind: ev.kind,
         text: ev.message,
       });
@@ -336,27 +338,28 @@ export function startFarcastUiServer(
       const url = new URL(req.url);
       const pathname = url.pathname;
 
-      // `POST /api/refresh` is the only endpoint that changes state.
+      const deleting = pathname === "/api/history";
       const isRefresh = pathname === "/api/refresh";
-      if (isRefresh ? req.method !== "POST" : req.method !== "GET" && req.method !== "HEAD") {
+      if (deleting ? req.method !== "DELETE" : isRefresh ? req.method !== "POST" : req.method !== "GET" && req.method !== "HEAD") {
         return jsonResponse({ error: "Method not allowed" }, 405);
       }
-      if (isRefresh) {
+      if (isRefresh || deleting) {
         if (accessToken === null) {
-          return jsonResponse({ error: "Refresh requires the monitor's access token" }, 403);
+          return jsonResponse({ error: "This action requires the monitor's access token" }, 403);
         }
         const origin = req.headers.get("origin");
         if (origin !== null && origin !== `http://${req.headers.get("host")}`) {
-          return jsonResponse({ error: "Cross-origin refresh rejected" }, 403);
+          return jsonResponse({ error: "Cross-origin request rejected" }, 403);
         }
       }
 
       // Loopback is reachable by every local user, so data requires the per-session token.
       if (accessToken !== null && pathname !== "/favicon.ico" && pathname !== "/api/health") {
         // A state-changing request must not authenticate with a URL token.
-        const queryToken = isRefresh ? null : url.searchParams.get("token");
+        const queryToken = isRefresh || deleting ? null : url.searchParams.get("token");
         const isPage = pathname === "/" || pathname === "/index.html";
-        if (isPage && queryToken !== null && tokensEqual(queryToken, accessToken)) {
+        if (isPage && queryToken !== null && (tokensEqual(queryToken, accessToken) ||
+          (req.method === "GET" && host === "127.0.0.1" && service.consumeDashboardTicket?.(queryToken)))) {
           url.searchParams.delete("token");
           return new Response(null, {
             status: 303,
@@ -416,6 +419,19 @@ export function startFarcastUiServer(
         }
       }
 
+      if (deleting) {
+        const id = url.searchParams.get("run");
+        if (!id || req.headers.get("x-farcast-delete") !== id) return jsonResponse({ error: "Confirm the exact run ID" }, 400);
+        if (!service.deleteRunHistory) return jsonResponse({ error: "History deletion unavailable" }, 501);
+        try {
+          await service.deleteRunHistory(id);
+          return jsonResponse({ deleted: id });
+        } catch (err) {
+          const status = err instanceof FarcastError ? (err.code === "NOT_FOUND" ? 404 : 409) : 500;
+          return jsonResponse({ error: errorMessage(err) }, status);
+        }
+      }
+
       if (isRefresh) {
         const requestedRunId = url.searchParams.get("run")?.trim();
         if (!requestedRunId) {
@@ -450,8 +466,9 @@ export function startFarcastUiServer(
         }
         lastRefreshAt.set(runId, nowMs);
         try {
-          // resultOnly: one cheap handoff-branch check per attempt; agent CLIs are not asked.
-          const result = await service.status({ runId, resultOnly: true });
+          const result = service.sync
+            ? await service.sync(runId)
+            : await service.status({ runId, resultOnly: true });
           const run = result.runs[0];
           return jsonResponse({
             runId: run?.run.id ?? runId,

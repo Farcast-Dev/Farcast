@@ -1,5 +1,7 @@
-import { Activity, FolderGit2, LayoutDashboard, Moon, Play, Radio, Search, Sun } from "lucide-react";
+import { Activity, FolderGit2, LayoutDashboard, Moon, Play, Radio, Search, Sun, Trash2, Undo2 } from "lucide-react";
 import * as React from "react";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogPopup, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { AgentLogo, FarcastMark } from "@/components/AgentIcons";
 import {
   Sidebar,
@@ -10,6 +12,7 @@ import {
   SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
+  SidebarMenuAction,
   SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
@@ -142,11 +145,13 @@ function RunItem({
   active,
   nowMs,
   onSelect,
+  onRemove,
 }: {
   run: MonitorRunSummary;
   active: boolean;
   nowMs: number;
   onSelect: () => void;
+  onRemove?: () => void;
 }): React.ReactElement {
   const lead = leadStatus(run);
   const statusLabel = runStatusLabel(run);
@@ -186,30 +191,78 @@ function RunItem({
           <span className="sr-only">{statusLabel}</span>
         </span>
       </SidebarMenuButton>
+      {onRemove && (
+        <SidebarMenuAction
+          aria-label={`Remove or delete run ${run.id}`}
+          title="Remove or delete run"
+          className="right-1.5 size-6 cursor-pointer text-sidebar-foreground/55 hover:bg-destructive/10 hover:text-destructive-foreground"
+          onClick={onRemove}
+        >
+          <Trash2 />
+        </SidebarMenuAction>
+      )}
     </SidebarMenuItem>
   );
 }
 
 function RunsNav({
   runs,
+  mode,
   activeRunId,
   nowMs,
   onSelectRun,
-}: Pick<AppSidebarProps, "runs" | "activeRunId" | "nowMs" | "onSelectRun">): React.ReactElement {
+}: Pick<AppSidebarProps, "runs" | "mode" | "activeRunId" | "nowMs" | "onSelectRun">): React.ReactElement {
   const [query, setQuery] = React.useState("");
+  const [target, setTarget] = React.useState<MonitorRunSummary | null>(null);
+  const [pending, setPending] = React.useState(false);
+  const [error, setError] = React.useState("");
+  const [hidden, setHidden] = React.useState<string[]>(() => {
+    try {
+      const ids: unknown = JSON.parse(localStorage.getItem("farcast.hiddenRuns") ?? "[]");
+      return Array.isArray(ids) ? ids.filter(id => typeof id === "string") : [];
+    } catch { return []; }
+  });
+  const saveHidden = (ids: string[]) => {
+    setHidden(ids);
+    try { localStorage.setItem("farcast.hiddenRuns", JSON.stringify(ids)); } catch { /* Session only */ }
+  };
+  const shown = mode === "live" ? runs.filter(run => !hidden.includes(run.id)) : runs;
+  const remove = async (run: MonitorRunSummary, permanently: boolean) => {
+    setPending(true);
+    try {
+      if (permanently) {
+        const res = await fetch(`/api/history?run=${encodeURIComponent(run.id)}`, {
+          method: "DELETE", headers: { "X-Farcast-Delete": run.id },
+        });
+        if (!res.ok) throw new Error((await res.json()).error || "Could not delete run history");
+      } else {
+        saveHidden([...hidden, run.id]);
+      }
+      setTarget(null);
+      const next = shown.find(r => r.id !== run.id);
+      if (activeRunId === run.id && next) onSelectRun(next.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not delete run history");
+    } finally { setPending(false); }
+  };
   const needle = query.trim().toLowerCase();
   const visible = needle
-    ? runs.filter((run) => run.id.toLowerCase().includes(needle) || run.task.toLowerCase().includes(needle))
-    : runs;
+    ? shown.filter((run) => run.id.toLowerCase().includes(needle) || run.task.toLowerCase().includes(needle))
+    : shown;
   return (
     <SidebarGroup>
       <SidebarGroupLabel>
         Runs
-        <span className="ml-auto font-mono tabular-nums">{runs.length}</span>
+        <span className="ml-auto font-mono tabular-nums">{shown.length}</span>
       </SidebarGroupLabel>
       <SidebarGroupContent>
-        {runs.length >= FILTER_MIN_RUNS && <RunFilter value={query} onChange={setQuery} />}
-        {runs.length === 0 ? (
+        {shown.length >= FILTER_MIN_RUNS && <RunFilter value={query} onChange={setQuery} />}
+        {shown.length < runs.length && (
+          <Button variant="ghost" size="xs" className="w-full group-data-[collapsible=icon]:hidden" onClick={() => saveHidden([])}>
+            <Undo2 /> Restore hidden runs ({runs.length - shown.length})
+          </Button>
+        )}
+        {shown.length === 0 && runs.length > 0 ? null : runs.length === 0 ? (
           <p className="px-2 py-1.5 text-sidebar-foreground/70 text-xs leading-relaxed group-data-[collapsible=icon]:hidden">
             No runs yet. Runs started from the CLI or MCP show up here.
           </p>
@@ -226,11 +279,36 @@ function RunsNav({
                 active={run.id === activeRunId}
                 nowMs={nowMs}
                 onSelect={() => onSelectRun(run.id)}
+                onRemove={mode === "live" ? () => { setError(""); setTarget(run); } : undefined}
               />
             ))}
           </SidebarMenu>
         )}
       </SidebarGroupContent>
+      <Dialog open={!!target} onOpenChange={open => { if (!open && !pending) setTarget(null); }}>
+        {target && (
+          <DialogPopup className="max-w-md">
+            <DialogHeader>
+              <DialogTitle>Remove run {target.id}?</DialogTitle>
+              <p className="line-clamp-2 text-sm font-medium break-words">{target.task}</p>
+              <DialogDescription>
+                Hiding removes this run from this browser’s sidebar. You can restore it later. Cloud sessions and files stay untouched.
+              </DialogDescription>
+              {target.canDeleteHistory ? (
+                <p className="text-sm text-muted-foreground">Delete history permanently erases the local run, attempts, events and linked calls for all clients. Log files remain on disk.</p>
+              ) : (
+                <p className="text-sm text-muted-foreground">To permanently delete history, finish or stop the run and clean its handoffs first. Preview with <code className="break-all">farcast clean {target.id} --dry-run</code>.</p>
+              )}
+              {error && <p role="alert" className="text-sm text-destructive-foreground">{error}</p>}
+            </DialogHeader>
+            <DialogFooter>
+              <Button variant="ghost" disabled={pending} onClick={() => setTarget(null)}>Cancel</Button>
+              <Button variant="outline" disabled={pending} onClick={() => void remove(target, false)}>Hide from sidebar</Button>
+              {target.canDeleteHistory && <Button variant="destructive" loading={pending} onClick={() => void remove(target, true)}>Delete history</Button>}
+            </DialogFooter>
+          </DialogPopup>
+        )}
+      </Dialog>
     </SidebarGroup>
   );
 }
@@ -315,6 +393,7 @@ export function AppSidebar({
           }}
         />
         <RunsNav
+          mode={mode}
           runs={runs}
           activeRunId={activeRunId}
           nowMs={nowMs}

@@ -35,9 +35,9 @@ npm install -g farcast
 npx skills add Farcast-Dev/Farcast --skill farcast
 ```
 
-**Antigravity is experimental.** It can be slow, and runs need `tmux` on your machine. To compare Codex and Claude without it, use `--agent claude,codex`. `--agent all` includes Antigravity.
+**Antigravity is experimental.** It can be slow, and runs need `tmux` on your machine. `--agent all` now runs Claude and Codex only. To include Antigravity, use `--agent claude,codex,agy`.
 
-**Kiro is opt-in.** Use a GitHub repository connected to Kiro. If Farcast cannot identify it from your remote, pass `--repo owner/name`. `--agent all` runs Claude, Codex and Antigravity only. Add Kiro by name, for example `--agent kiro` or `--agent codex,kiro`. It needs `kiro-cli` and a Kiro Pro plan or higher; see [Connect Kiro](setup.md#kiro).
+**Kiro is opt-in.** Use a GitHub repository connected to Kiro. If Farcast cannot identify it from your remote, pass `--repo owner/name`. Add Kiro by name, for example `--agent kiro` or `--agent codex,kiro`. It needs `kiro-cli` and a Kiro Pro plan or higher; see [Connect Kiro](setup.md#kiro).
 
 ## Run a task
 
@@ -59,6 +59,8 @@ Review the changes in the worktree printed by `pull`. Run `farcast ship abc123 -
 ## Remote builds with Modal
 
 [Set up Modal and review what gets uploaded](setup.md#modal) before running checks on private code.
+
+The snapshot excludes sensitive filenames by default. For a reviewed, tracked JS or TS fixture such as `packages/fakes/seed/secrets.ts`, add `--include-source packages/fakes/seed/secrets.ts` to both the preview and execution. Inspect the working file first. This exception only accepts exact tracked source paths named `secret` or `secrets` outside sensitive directories. Never include credentials.
 
 **Can remote Claude use Modal?** You can check Claude’s commits on Modal from your machine. Claude runs in Anthropic’s cloud, and Farcast does not give it access to your local `farcast exec` or Modal login. Checks are manual. A local Claude Code session with shell access can run the CLI for you.
 
@@ -91,10 +93,15 @@ Execution stops at the first failure unless you pass `--keep-going`. Logs stream
 
 | Command | Usage & Key Options | Description |
 | --- | --- | --- |
-| `start` | `farcast start --agent <claude\|codex\|agy\|kiro\|all\|codex,kiro> [--repo <repo>] [--base <branch>] [--handoff <github\|artifacts>] [--env <codex-env>] [--project <agy-project>] [--agy-model <model>] ("<task>" \| --task "<task>" \| --task - \| --task-file <path>)` | Stage handoff repo(s) and launch one, several (comma-separated) or all agents (`all` is claude, codex and agy; kiro is opt-in). `--repo` defaults to the current clone's `origin`; `--task -` reads the task from stdin. With the GitHub handoff, `start` fails before launching if the repo or base branch can't be reached. Returns after launch (Codex can take up to 60 seconds); use `wait` for results. For Claude, Farcast prints a `claude --cloud` command for you to run, or starts it automatically if you connected your own routine |
+| `watch` | `farcast watch <run> [--background] [--timeout <seconds>] [--notify desktop]` | Monitor an existing run without launching new agents |
+| `start` | `farcast start [--background [--notify desktop]] --agent <claude\|codex\|agy\|kiro\|all\|codex,kiro> [--repo <repo>] [--base <branch>] [--handoff <github\|artifacts>] [--env <codex-env>] [--project <agy-project>] [--agy-model <model>] ("<task>" \| --task "<task>" \| --task - \| --task-file <path>)` | Stage handoff repo(s) and launch one or more agents (comma-separated). `all` runs Claude and Codex. `start --json` includes `attempts[].waitCommand` for active attempts. `--repo` defaults to the current clone's `origin`; `--task -` reads the task from stdin. With the GitHub handoff, `start` fails before launching if the repo or base branch can't be reached. Returns after launch (Codex can take up to 60 seconds); use `wait` for results. For Claude, Farcast prints a `claude --cloud` command for you to run, or starts it automatically if you connected your own routine |
 | `attach` | `farcast attach <run> <session-id-or-url>` | Optional: link a Claude cloud session you started yourself (`session_…`/`cse_…` ID or `https://claude.ai/code/…` URL) to its attempt, for its link and follow-ups. Works on a `queued` attempt, or on a `done`/`stale` one that has no session yet (a `done` result is kept) |
 | `list` | `farcast list [--agent <claude\|codex\|agy\|kiro>] [--status <queued\|running\|done\|failed\|stale\|stopped>] [--limit <n>]` | List tracked runs and their attempts |
-| `status` | `farcast status [<run>] [--changed] [--stale-timeout <sec>]` | Check one run or all tracked runs. The handoff branch is checked first; a pushed result marks the attempt `done` without asking the agent CLI (`--changed` filters to state transitions). Without `<run>`, attempts stale for longer than the stale timeout are listed but not re-checked |
+| `status` | `farcast status [<run>] [--changed [--subscriber NAME]] [--stale-timeout <sec>]` | Check the handoff first. Named subscribers track changes independently, including new links and phase changes. The unnamed cursor preserves legacy status-only behavior. The all-runs view skips long-stale attempts. |
+| `sync` | `farcast sync [<run>]` | Check unfinished attempts once, including long-stale attempts. Skip cleaned handoffs. |
+| `notifications` | `farcast notifications <run> --subscriber NAME [--ack ID]` | Read up to 100 pending lifecycle events, optionally acknowledging one event first. |
+| `links` | `farcast links <run>` | Show full session, GitHub handoff, commit, PR and worktree details from the latest check. |
+| `open` | `farcast open <run> --agent NAME` | Open a trusted provider session URL or print fallback instructions. |
 | `followup` | `farcast followup <run> "<message>" [--agent <claude\|codex\|agy\|kiro>]` | Send a follow-up prompt to an attempt, finished or not (or all attempts in a run). Messages may not start with `-`. The attempt is done again only when the agent pushes a newer commit. |
 | `stop` | `farcast stop <run> [--agent <claude\|codex\|agy\|kiro>]` | Mark attempts stopped locally and end the local `agy` CLI. Remote sessions keep running; cancel them in the vendor’s app (for Kiro, stop or delete the session in Kiro web or the IDE). Finished attempts, and follow-ups to them, keep their previous result |
 | `exec` | `farcast exec [--repo DIR \| --run <run> [--agent <agent>]] [--env KEY=VALUE]... [--dry-run] -- "command" ...` | Run [build checks on Modal](#remote-builds-with-modal) on a local checkout or on a run's pulled worktrees, recording a verdict per attempt (CLI only) |
@@ -102,9 +109,9 @@ Execution stops at the first failure unless you pass `--keep-going`. Logs stream
 | `wait` | `farcast wait <run> [--timeout <sec>] [--interval <sec>] [--agent <claude\|codex\|agy\|kiro>]` | Block until the run's attempt(s) reach a terminal state. Watches for the pushed result, every 15s backing off to every 2 min (`--interval` fixes the rate); asks agent CLIs at most every 10 min, and never once the result is pushed |
 | `compare` | `farcast compare <run> [--file <path>]` | Show a side-by-side diff summary across attempts against the merge-base with the base: commits, files changed, insertions, deletions, files changed by every attempt or only one, and the latest `exec --run` verdict. `--file` adds each attempt's patch for one file (capped at 64 KiB per attempt) |
 | `ship` | `farcast ship <run> [--agent <claude\|codex\|agy\|kiro>] [--title <t>] [--body <b>] [--branch <name>] [--draft \| --no-draft]` | Push the selected attempt's checkout `HEAD` to a new GitHub branch (`farcast-pr/<run>-<agent>` unless `--branch`) and open a PR (draft by default). Refuses while the checkout has uncommitted changes |
-| `clean` | `farcast clean <run> [--agent <claude\|codex\|agy\|kiro>] [--rotate-agy-secret] [--dry-run] [--force]` | Delete GitHub handoff branches or Artifacts repos (and the run's `base-<run>` Artifacts baseline once every attempt is cleaned), revoke scoped tokens, and remove local worktrees. `--dry-run` lists what would be deleted. Refuses checkouts with local work (a HEAD that is the pulled result or the last shipped commit is not local work), and keeps a handoff branch that a shipped PR uses, unless `--force`. `--rotate-agy-secret` only records a reminder: rotate the agy `ARTIFACTS_TOKEN` network secret yourself |
+| `clean` | `farcast clean <run> [--agent <claude\|codex\|agy\|kiro>] [--rotate-agy-secret] [--dry-run] [--force] [--discard]` | Delete GitHub handoff branches or Artifacts repos (and the run's `base-<run>` Artifacts baseline once every attempt is cleaned), revoke scoped tokens, and remove local worktrees. `--dry-run` lists what would be deleted. Pull each new result first or explicitly use `--discard` to give it up. Refuses checkouts with local work (a HEAD that is the pulled result or the last shipped commit is not local work), and keeps a handoff branch that a shipped PR uses, unless `--force`. `--rotate-agy-secret` only records a reminder: rotate the agy `ARTIFACTS_TOKEN` network secret yourself |
 | `logs` | `farcast logs <run> [--agent <claude\|codex\|agy\|kiro>] [--limit <n>]` | Display recorded lifecycle events and redacted recent agent output |
-| `doctor` | `farcast doctor` | Verify local tools, keyring, Cloudflare Artifacts connectivity, and agent CLIs |
+| `doctor` | `farcast doctor` | Check database schema compatibility, skill version, inherited or malformed Codex environment IDs, local tools, keyring, Cloudflare Artifacts connectivity, and agent CLIs |
 | `gc` | `farcast gc [--max-age-days <n>] [--dry-run]` | Garbage-collect stale Artifacts repos (`run-*` attempt forks and `base-*` run baselines), GitHub handoff branches of unshipped tracked attempts past the cutoff (attempts with a PR from that branch keep theirs, and a branch holding a commit Farcast never pulled is kept and reported), orphaned pending Claude prompt files, orphaned worktrees, and stale attempts |
 | `ui` | `farcast ui [--port <port>] [--host <host>] [--open]` | Start the live local monitor GUI (`coss/ui`) for T3 Code preview pane (default `http://127.0.0.1:4319`) |
 
@@ -121,8 +128,8 @@ farcast attach a1b2c3d4 https://claude.ai/code/session_01AbCdEf
 
 farcast wait a1b2c3d4
 
-# Show only attempts whose status changed since the last --changed report
-farcast status --changed
+# Give each consumer a separate cursor
+farcast status --changed --subscriber terminal
 
 # Send a follow-up to a specific agent in a multi-agent run
 farcast followup a1b2c3d4 "Also add unit tests for burst limit recovery" --agent codex
@@ -145,12 +152,14 @@ farcast gc --max-age-days 7 --dry-run
 
 ## Multi-Cloud Workflow (`--agent all`)
 
-Fan out a single task to Claude, Codex, and Antigravity simultaneously, evaluate all three implementations locally, ship the best one, and clean up. `all` leaves out Kiro; to include it, list the agents: `--agent claude,codex,agy,kiro`.
+Run Claude and Codex in parallel, evaluate both implementations locally, ship the best one, and clean up. To include all four agents, use `--agent claude,codex,agy,kiro`.
 
-If Antigravity holds up `wait`, run `farcast stop <run-id> --agent agy` to continue locally. Stop the remote conversation separately in Antigravity.
+Launch output includes `monitorUrl` ([View remote agents](http://127.0.0.1:4319/)) for the default local monitor. Run `farcast ui --open` to start it and authenticate the browser. Starting agents does not start a server.
+
+For individual completion updates, run each returned `waitCommand` in a separate background shell. A single `wait` without `--agent` waits for the entire run.
 
 ```bash
-# 1. Launch all three cloud agents in parallel
+# 1. Launch both cloud agents in parallel
 farcast start --agent all --repo acme/webapp --base main \
   "Migrate session cookies to SameSite=Lax with full test coverage"
 
@@ -180,23 +189,27 @@ farcast clean <run-id>
 
 [Connect your MCP client](setup.md#mcp-clients) to `farcast-mcp` over stdio.
 
-### Exposed MCP Tools (13)
+### Exposed MCP Tools (17)
 
-`farcast-mcp` exposes **13** tools corresponding to the CLI workflow. `farcast gc` is intentionally **excluded** from MCP so bulk garbage collection remains a deliberate local CLI action.
+`farcast-mcp` exposes **17** tools corresponding to the CLI workflow. `farcast gc` is intentionally **excluded** from MCP so bulk garbage collection remains a deliberate local CLI action.
 
 | MCP Tool | CLI Equivalent | Purpose |
 | --- | --- | --- |
-| `farcast_start` | `farcast start` | Launch one, several (`agent` array) or all agents (non-blocking) |
+| `farcast_watch` | `farcast watch --background` | Resume monitoring with `runId`, optional `timeoutSeconds` and `notify` |
+| `farcast_start` | `farcast start` | Set `background: true` for monitoring and optionally `notify: "desktop"`. Launch one agent, a list, or Claude and Codex (`all`). Each active attempt includes a `waitCommand` |
 | `farcast_attach` | `farcast attach` | Optional: link a Claude cloud session the user started to its attempt (queued, or done/stale without a session), for its link and follow-ups |
 | `farcast_list` | `farcast list` | List tracked runs filtered by agent, status, or limit |
-| `farcast_status` | `farcast status` | Check one or all tracked runs, handoff branch first (`changed`, `staleTimeoutSeconds`) |
+| `farcast_status` | `farcast status` | Check one or all tracked runs, handoff branch first (`changed`, `subscriber`, `staleTimeoutSeconds`) |
+| `farcast_sync` | `farcast sync` | Reconcile one run or all runs once, including stale attempts |
+| `farcast_notifications` | `farcast notifications` | Read pending events for `runId` and `subscriber`; `ack` acknowledges one delivered event ID |
+| `farcast_links` | `farcast links` | Read recorded links and fallback instructions for `runId` |
 | `farcast_followup` | `farcast followup` | Send a follow-up prompt to a run or attempt |
 | `farcast_stop` | `farcast stop` | Mark attempt(s) stopped locally (does not cancel remote sessions) |
 | `farcast_pull` | `farcast pull` | Fetch completed results into local detached worktrees (`force` replaces a checkout with local work) |
 | `farcast_wait` | `farcast wait` | Block until attempt(s) reach a terminal state, checking for the pushed result every 15s backing off to 2 min |
 | `farcast_compare` | `farcast compare` | Compare diff stats, commit counts, shared/unique files and exec verdicts across attempts; optional `file` returns each attempt's patch for that file |
 | `farcast_ship` | `farcast ship` | Push winning branch and open a GitHub PR |
-| `farcast_clean` | `farcast clean` | Delete handoff branches or Artifacts repos, revoke tokens, and remove local worktrees (`dryRun` previews, `force` overrides the local-work and PR-branch guards) |
+| `farcast_clean` | `farcast clean` | Delete handoff branches or Artifacts repos, revoke tokens, and remove local worktrees (`dryRun` previews, `discard` allows losing unpulled results, `force` overrides the local-work and PR-branch guards) |
 | `farcast_logs` | `farcast logs` | Retrieve lifecycle events and redacted recent log output |
 | `farcast_doctor` | `farcast doctor` | Check environment, Cloudflare Artifacts, and agent readiness |
 
@@ -227,13 +240,29 @@ farcast ui --port 4319 --open
 
 The monitor only answers requests whose `Host` header is `localhost`, an IP address, or the `--host` value. Any other name gets `421`, which blocks DNS-rebinding and Host-header cache-poisoning attacks. All monitor responses except the favicon are sent with `Cache-Control: no-store`, so proxies and caches never store them.
 
+### Dashboard sign-in
+
+`farcast start` and `farcast links` (including their MCP equivalents) return `monitorUrl` and a private `monitorSignInUrl` for the default local monitor. The sign-in link works once for 10 minutes. Opening it sets an HTTP-only cookie and redirects to the clean dashboard address. Keep it private. Run `farcast ui --link` to issue another link. This command does not start the server. Start it separately with `farcast ui` if needed.
+
+### Background checks in T3 Code
+
+Run `farcast start --agent codex,kiro --background --repo acme/api "Add tests"` to start one detached Effect v4 worker. Each agent has its own polling schedule. SQLite stores progress and pending notifications for the dashboard and subscribers. The worker survives the launching client, then exits when attempts settle, need operator intervention (Antigravity), or reach the default two-hour deadline. Plain `start` launches without monitoring.
+
+Check `worker.pid` in the launch response. If `workerError` appears, follow its `resumeCommand` without launching the agents again. Resume after an interruption with `farcast watch abc123 --background --timeout 7200`. Only one worker can own a run at a time. Add `--notify desktop` to request alerts via Linux `notify-send` or macOS `osascript`. Delivery is at least once. A crash between sending and acknowledging an alert can repeat it.
+
+The [Farcast skill](skills/farcast/SKILL.md) uses a bounded wait per agent, for example `farcast wait abc123 --agent codex --timeout 3600 --json`. Waits read SQLite while the worker is active and resume remote checks if it exits. Automatic chat updates require the host to register those waits. A worker PID only confirms Farcast monitoring.
+
+`attempt.sync` records the latest check, progress, provider state, failures and suggested next check. `needs_input` calls for operator action, `awaiting_handoff` means the provider finished without a verified push, and `sync_error` means a check failed. A printed completion marker alone cannot mark an attempt `done`. A `stale` attempt stays eligible for a late commit during a bounded wait. `ready` means the handoff arrived; `pulled` means the checkout is available.
+
+Read `farcast notifications abc123 --subscriber t3-example --json` after a wakeup. After reporting an event, pass its ID with `--ack 42` using the same run and subscriber. Reads replay unacknowledged events; use the event ID to deduplicate retries. `status --changed` has a separate cursor. Upgrade CLI, MCP and monitor together before opening the upgraded database with another client. `farcast doctor` checks the installed skill version.
+
 ### Opening in T3 Code
 
 Open the URL printed by `farcast ui` (`http://127.0.0.1:4319/?token=…`) in **T3 Code's Preview Pane** while running `farcast ui` in a terminal or background task:
 
-- **Network Stage**: T3 orchestrator hub connected by animated SVG routes to each cloud agent (`Claude`, `Codex`, `Antigravity`, `Kiro`), with outbound flow pulses while `running`, inbound returning pulses when `ready` (waiting to pull), 7-bar activity waveforms, live elapsed timers, and a compact list toggle. Clicking any agent card opens its original remote session directly on the vendor's website when the attempt has one (`claude.ai/code` for Claude cloud sessions, `chatgpt.com/local/<id>` for Codex; Antigravity remote conversations and Kiro cloud sessions have no per-session page).
-- **Run selector**: when several runs exist, a `coss/ui` Select in the header switches the active run.
-- **Agent Inspector Dialog**: Click the inspect (`Eye`) button on any agent card to view session ID & link, Artifacts repo, result SHA, local worktree path, PR link, filtered session timeline, and redacted output log tail. For `--handoff artifacts` attempts with a result it also shows **Changes**: the commits and per-file diff against the base branch, read through the [Cloudflare Artifacts SDK](https://developers.cloudflare.com/artifacts/guides/artifacts-sdk/). It works with either Artifacts login (`CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN`, or `cf auth login`): the monitor mints a 15-minute read-only token for that one repo, reads through the repo's `/content` routes, keeps the token server-side, and revokes it when the monitor stops.
+- **Network Stage**: Farcast orchestrator hub connected by animated SVG routes to each cloud agent (`Claude`, `Codex`, `Antigravity`, `Kiro`), with outbound flow pulses while `running`, inbound returning pulses when `ready` (waiting to pull), 7-bar activity waveforms, live elapsed timers, and a compact list toggle. Use **Open remote session** on an agent card to open its original remote session directly on the vendor's website when the attempt has one (`claude.ai/code` for Claude cloud sessions, `chatgpt.com/local/<id>` for Codex, `app.kiro.dev/session/<uuid>` for Kiro. Antigravity uses a session ID when no explicit URL is supplied).
+- **Runs sidebar**: select a run to inspect it. The trash button lets you hide a run in this browser or delete its local history after cleanup. Restore hidden runs from the sidebar or open them from Activity → Runs.
+- **Agent Inspector Dialog**: Click **Details** on any agent card to view session ID & link, Artifacts repo, result SHA, local worktree path, PR link, filtered session timeline, and redacted output log tail. For `--handoff artifacts` attempts with a result it also shows **Changes**: the commits and per-file diff against the base branch, read through the [Cloudflare Artifacts SDK](https://developers.cloudflare.com/artifacts/guides/artifacts-sdk/). It works with either Artifacts login (`CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN`, or `cf auth login`): the monitor mints a 15-minute read-only token for that one repo, reads through the repo's `/content` routes, keeps the token server-side, and revokes it when the monitor stops.
 - **Orchestrator Activity & MCP/CLI Feed**: Unified chronological stream plus a dedicated **MCP & CLI** table of recent `farcast-mcp` tool/resource calls and `farcast` workflow commands (channel, action, redacted args, status, exit code, duration, run ID).
 - **Standalone & Demo Replay**: `packages/ui/dist/index.html` is bundled as a single self-contained HTML file (embedded into the compiled `dist/farcast` binary!) and includes a 90-second interactive **Demo replay** mode plus Dark / Light `coss/ui` themes.
 
@@ -248,7 +277,8 @@ Endpoints served by `farcast ui`:
 | `GET /api/health` | Health check (`{ ok, updatedAt }`) |
 | `GET /api/artifacts-config` | Whether Artifacts browsing is available, and the namespace |
 | `GET /api/artifacts/...` | Read-only [Artifacts SDK](https://developers.cloudflare.com/artifacts/guides/artifacts-sdk/) proxy: only repos that belong to a Farcast attempt, in the configured namespace. Each read goes to that repo's [`/content` routes](https://developers.cloudflare.com/artifacts/api/rest-api/#browser-and-cors-access) with a short-lived repo-scoped read token (re-minted when it expires or is refused). Listing, repo info, tokens and writes are refused, and no token reaches the browser |
-| `POST /api/refresh?run=<id>` | The run view's Refresh button: one handoff-branch check of the run (agent CLIs are not asked). Needs the access token (cookie or `Authorization: Bearer`), rejects cross-origin requests, and is limited to once per 10s per run. The only non-GET endpoint |
+| `POST /api/refresh?run=<id>` | **Sync now** checks the run once, including provider status when needed. Needs the access token (cookie or `Authorization: Bearer`), rejects cross-origin requests, and is limited to once per 10s per run. |
+| `DELETE /api/history?run=<id>` | Permanently remove a finished, cleaned run and its linked local database records. Requires the exact ID in `X-Farcast-Delete` and the same authentication and origin checks as refresh. Leaves files and cloud sessions alone. |
 
 ---
 
@@ -263,9 +293,10 @@ Your agent logins stay with their official CLIs. GitHub handoffs use each provid
 ```text
 packages/
 ├── core/   # @farcast/core — config, SQLite DB (+ telemetry), keyring, Artifacts clients (HTTP API + `cf` CLI), git worktrees, adapters, service
-├── cli/    # @farcast/cli  — arg parser, formatters, 16 CLI commands (including `farcast ui`)
+├── cli/    # @farcast/cli  — arg parser, formatters and CLI commands (including `farcast ui`)
 ├── modal/  # @farcast/modal — Modal sandbox provider for `farcast exec`
-├── mcp/    # @farcast/mcp  — stdio MCP server (13 tools + 2 resources + invocation telemetry)
+├── runtime/ # @farcast/runtime — Effect v4 run workers and desktop delivery
+├── mcp/    # @farcast/mcp  — stdio MCP server (17 tools + 2 resources + invocation telemetry)
 └── ui/     # @farcast/ui   — coss/ui + React 19 live monitor dashboard and Bun HTTP/SSE server
 ```
 
@@ -295,3 +326,8 @@ This repository includes curated agent skills under `.agents/skills/` for contri
 - `security-review` — Secret handling, token scoping, and prompt/worktree isolation checks
 - `tmux` — Headless `tmux` session automation patterns for the `agy` driver
 - `using-git-worktrees` — Safe bare-cache and detached worktree management
+
+
+### Codex compatibility
+
+On Codex versions without `cloud status`, Farcast reports the provider state as unknown and continues checking the Git handoff. Follow-ups use noninteractive `codex exec resume --cloud --json` with the message on stdin. An inherited `FARCAST_CODEX_ENV` can override the saved environment. If it is obsolete, unset it in the parent session and restart the client.

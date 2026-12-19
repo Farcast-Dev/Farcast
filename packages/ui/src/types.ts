@@ -33,7 +33,30 @@ export type MonitorAgentStatus =
   | "stale"
   | "stopped";
 
+export interface SyncHealth {
+  phase: string;
+  lastCheckedAt: string;
+  lastProgressAt: string;
+  nextCheckAt: string | null;
+  consecutiveFailures: number;
+  error: string | null;
+  providerState: string;
+  lastProviderCheckAt: string | null;
+}
+
+export interface AttemptLinks {
+  session: string | null;
+  branch: string | null;
+  commit: string | null;
+  pr: string | null;
+  worktree: string | null;
+  sessionId: string | null;
+  instructions: string | null;
+}
+
 export interface MonitorAgentItem {
+  sync?: SyncHealth;
+  links?: AttemptLinks;
   id: string;
   runId: string;
   agent: "Claude" | "Codex" | "Antigravity" | "Kiro";
@@ -73,6 +96,7 @@ export interface MonitorEventItem {
 }
 
 export interface MonitorRunSummary {
+  canDeleteHistory?: boolean;
   id: string;
   task: string;
   repo: string;
@@ -105,6 +129,8 @@ export interface RunDetailsApiResponse {
     createdAt: string;
     updatedAt: string;
     attempts: Array<{
+      sync?: SyncHealth;
+      links?: AttemptLinks;
       id: string;
       agent: string;
       status: string;

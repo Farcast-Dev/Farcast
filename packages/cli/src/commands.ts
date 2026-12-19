@@ -1,7 +1,10 @@
+import { startBackground, watchRun } from "@farcast/runtime";
+import { kiroSessionUrl } from "../../core/src/session-links.ts";
 import fs from "node:fs";
 import {
   EXIT_CODE,
   FarcastError,
+  type AgentName,
   type ExitCode,
   type RecordInvocationInput,
 } from "../../core/src/types.ts";
@@ -18,6 +21,7 @@ import {
   type TaskSource,
 } from "./args.ts";
 import {
+  attemptLinks,
   formatAttachResult,
   formatCleanResult,
   formatCompareResult,
@@ -28,8 +32,10 @@ import {
   formatFollowupResult,
   formatGcResult,
   formatJson,
+  formatLinks,
   formatListResult,
   formatLogsResult,
+  formatNotifications,
   formatPullResult,
   formatShipResult,
   formatStartResult,
@@ -61,6 +67,8 @@ export interface CliDeps {
   stderr?: (s: string) => void;
   now?: () => number;
   startUiServer?: StartUiServerFn;
+  startBackground?: typeof startBackground;
+  watchRun?: typeof watchRun;
   openUrl?: (url: string) => void;
   copyToClipboard?: (text: string) => Promise<boolean>;
   /** Reads all of stdin for `start --task -`. */
@@ -92,24 +100,26 @@ function safeRecordInvocation(
   }
 }
 
-function openBrowserBestEffort(url: string): void {
-  try {
-    let cmd: string[];
-    if (process.platform === "darwin") {
-      cmd = ["open", url];
-    } else if (process.platform === "win32") {
-      cmd = ["cmd", "/c", "start", "", url];
-    } else {
-      cmd = ["xdg-open", url];
-    }
-    const proc = Bun.spawn(cmd, {
-      stdout: "ignore",
-      stderr: "ignore",
-      stdin: "ignore",
-    });
-    proc.unref?.();
-  } catch {
-    // Best-effort only; never fail `farcast ui` if browser opener is unavailable.
+function launchBrowser(url: string) {
+  const cmd = process.platform === "darwin" ? ["open", url]
+    : process.platform === "win32" ? ["rundll32.exe", "url.dll,FileProtocolHandler", url]
+    : ["xdg-open", url];
+  return Bun.spawn(cmd, { stdout: "ignore", stderr: "ignore", stdin: "ignore" });
+}
+
+function trustedSession(agent: AgentName, value: string | null): string | null {
+  if (!value || !/^https:\/\//i.test(value) || /[\s\\\x00-\x1f\x7f]/.test(value)) return null;
+  const url = URL.parse(value);
+  if (!url || url.username || url.password || url.port) return null;
+  switch (agent) {
+    case "claude":
+      return url.hostname === "claude.ai" && /^\/code\/[^/]+/.test(url.pathname) ? url.href : null;
+    case "codex":
+      return url.hostname === "chatgpt.com" && /^\/(?:codex\/tasks|local)\/[^/]+/.test(url.pathname) ? url.href : null;
+    case "agy":
+      return /^(?:[a-z0-9-]+\.)*antigravity\.google(?:\.com)?$/.test(url.hostname) ? url.href : null;
+    case "kiro":
+      return value === kiroSessionUrl(url.pathname.slice("/session/".length)) ? value : null;
   }
 }
 
@@ -191,6 +201,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<ExitCode> {
   };
 
   let parsedCommand: ParsedCommand | null = null;
+  let service: FarcastServiceApi | undefined;
   let commandStartedAtMs = nowMs;
 
   try {
@@ -198,7 +209,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<ExitCode> {
     jsonMode = parsed.json;
 
     if (parsed.kind === "help") {
-      writeOut(HELP_TEXT);
+      const section = parsed.command && HELP_TEXT.split(/\n\n|Commands:\n/).find(block =>
+        block.trimStart().startsWith(parsed.command + " "));
+      writeOut(section ? section.trimStart() + "\n\nUse --json for machine-readable output." : HELP_TEXT);
       return EXIT_CODE.OK;
     }
 
@@ -211,18 +224,25 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<ExitCode> {
       return EXIT_CODE.OK;
     }
 
+    service = deps.service;
     if (parsed.command === "ui") {
+      if (parsed.options.link) {
+        const links = service.dashboardLinks?.();
+        if (!links?.monitorSignInUrl) throw new FarcastError("UNAVAILABLE", "Unable to issue a dashboard sign-in link");
+        writeOut(parsed.json ? formatJson(links) : `Dashboard sign-in (single use, 10 min): ${links.monitorSignInUrl}`);
+        return 0;
+      }
       const { host, port, open } = parsed.options;
       let handle: UiServerHandle | void;
       if (deps.startUiServer) {
         handle = await deps.startUiServer({
-          service: deps.service,
+          service,
           port,
           host,
         });
       } else {
         handle = await startFarcastUiServer({
-          service: deps.service,
+          service,
           port,
           host,
         });
@@ -240,7 +260,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<ExitCode> {
 
       if (open) {
         try {
-          (deps.openUrl ?? openBrowserBestEffort)(resolvedUrl);
+          if (deps.openUrl) await deps.openUrl(resolvedUrl);
+          else launchBrowser(resolvedUrl).unref();
         } catch {
           // Best-effort browser open should never fail the UI server.
         }
@@ -275,63 +296,152 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<ExitCode> {
         // repoLocalPath lets a Claude pending command `cd` back here (the service keeps it
         // only if cwd's origin is --repo, or infers --repo from it when omitted); it stays out
         // of parsed.options so the reproducer is plain.
-        const result = await deps.service.start({ ...parsed.options, repoLocalPath: process.cwd() });
+        const { background, notify, ...startOptions } = parsed.options;
+        const result = await service.start({ ...startOptions, repoLocalPath: process.cwd() });
         runId = result.id;
         summaryMessage = `Started run ${result.id} (${result.attempts.length} attempt(s))`;
+        let worker;
+        let workerError;
+        if (background) {
+          const options = { runId, ...(notify ? { notify } : {}) };
+          try {
+            worker = await (deps.startBackground ?? startBackground)(service, options);
+            summaryMessage += `; monitoring with PID ${worker.pid}`;
+          } catch (err) {
+            workerError = {
+              message: redactSecrets(err instanceof Error ? err.message : String(err)),
+              resumeCommand: buildCliReproducer("watch", { ...options, background: true }),
+            };
+            summaryMessage += "; background monitoring unavailable";
+          }
+        }
         if (parsed.json) {
-          writeOut(formatJson(result));
+          writeOut(formatJson({ ...result, worker, workerError }));
         } else {
           const pending = result.attempts.find((a) => a.pendingCommand)?.pendingCommand;
           const copied = pending ? await (deps.copyToClipboard ?? copyToClipboardBestEffort)(pending) : false;
-          writeOut(formatStartResult(result, { copied }));
+          writeOut(formatStartResult(result, { copied, worker, workerError }));
         }
         break;
       }
 
       case "list": {
-        const result = await deps.service.list(parsed.options);
+        const result = await service.list(parsed.options);
         summaryMessage = `Listed ${result.length} run(s)`;
         writeOut(parsed.json ? formatJson(result) : formatListResult(result, nowMs));
         break;
       }
 
       case "status": {
-        const result = await deps.service.status(parsed.options);
+        const result = await service.status(parsed.options);
         summaryMessage = `Checked ${result.runs.length} run(s)`;
         writeOut(parsed.json ? formatJson(result) : formatStatusResult(result, nowMs));
         break;
       }
 
+      case "sync": {
+        if (!service.sync) throw new FarcastError("UNAVAILABLE", "Sync unavailable");
+        const result = await service.sync(parsed.options.runId);
+        summaryMessage = `Synced ${result.runs.length} run(s)`;
+        writeOut(parsed.json ? formatJson(result) : formatStatusResult(result, nowMs));
+        break;
+      }
+
+      case "notifications": {
+        if (!service.notifications) throw new FarcastError("UNAVAILABLE", "Notifications unavailable");
+        const events = await service.notifications(parsed.options);
+        summaryMessage = `${events.length} pending notification(s)`;
+        writeOut(parsed.json ? formatJson(events) : formatNotifications(events));
+        break;
+      }
+
+      case "links":
+      case "open": {
+        const run = await service.getRunDetails(parsed.options.runId);
+        runId = run.id;
+        if (parsed.command === "links") {
+          const attempts = run.attempts.map(a => ({ agent: a.agent, attemptId: a.id, links: attemptLinks(a) }));
+          summaryMessage = `Listed links for ${attempts.length} attempt(s)`;
+          const dashboard = service.dashboardLinks?.();
+          writeOut(parsed.json ? formatJson({ runId, ...dashboard, attempts }) : [
+            `Run ${runId}`,
+            ...(dashboard?.monitorSignInUrl ? [`Dashboard sign-in (single use, 10 min): ${dashboard.monitorSignInUrl}`] : []),
+            ...run.attempts.map(formatLinks),
+          ].join("\n"));
+          break;
+        }
+        const { agent } = parsed.options;
+        const attempt = run.attempts.find(a => a.agent === agent);
+        if (!attempt) throw new FarcastError("NOT_FOUND", `No ${agent} attempt for run ${runId}`);
+        const links = attemptLinks(attempt);
+        const url = trustedSession(agent, links.session);
+        let opened = false;
+        if (url) {
+          try {
+            if (deps.openUrl) {
+              await deps.openUrl(url);
+              opened = true;
+            } else {
+              opened = (await launchBrowser(url).exited) === 0;
+            }
+          } catch {
+            // Keep the session URL available on headless machines.
+          }
+        }
+        summaryMessage = opened ? `Opening ${agent} session` : url ? "Open the session manually" : `No trusted ${agent} session URL`;
+        const result = { runId, agent, attemptId: attempt.id, opened, links: { ...links, session: url } };
+        writeOut(parsed.json ? formatJson(result) : `${summaryMessage}\n${formatLinks({ ...attempt, links: result.links })}`);
+        break;
+      }
+
       case "followup": {
-        const result = await deps.service.followup(parsed.options);
+        const result = await service.followup(parsed.options);
         summaryMessage = `Sent follow-up to ${result.attempts.length} attempt(s)`;
         writeOut(parsed.json ? formatJson(result) : formatFollowupResult(result));
         break;
       }
 
       case "attach": {
-        const result = await deps.service.attach(parsed.options);
+        const result = await service.attach(parsed.options);
         summaryMessage = `Attached session to run ${result.id}`;
         writeOut(parsed.json ? formatJson(result) : formatAttachResult(result));
         break;
       }
 
       case "stop": {
-        const result = await deps.service.stop(parsed.options);
+        const result = await service.stop(parsed.options);
         summaryMessage = `Stopped ${result.attempts.length} attempt(s)`;
         writeOut(parsed.json ? formatJson(result) : formatStopResult(result));
         break;
       }
 
       case "pull": {
-        const result = await deps.service.pull(parsed.options);
+        const result = await service.pull(parsed.options);
         summaryMessage = `Pulled ${result.pulled.length} attempt(s)`;
         writeOut(parsed.json ? formatJson(result) : formatPullResult(result));
         break;
       }
 
+      case "watch": {
+        const { background, ...options } = parsed.options;
+        if (background) {
+          const worker = await (deps.startBackground ?? startBackground)(service, options);
+          runId = worker.runId;
+          summaryMessage = `Watching run ${runId} in the background (PID ${worker.pid})`;
+          writeOut(parsed.json ? formatJson(worker) : summaryMessage);
+        } else {
+          const result = await (deps.watchRun ?? watchRun)(service, options);
+          runId = result.runId;
+          summaryMessage = `Finished watching run ${runId}`;
+          writeOut(parsed.json ? formatJson(result) : [
+            summaryMessage, ...result.outcomes.map(a => `  ${a.agent}: ${a.status}`),
+          ].join("\n"));
+        }
+        break;
+      }
+
       case "wait": {
-        const result = await deps.service.wait(parsed.options);
+        const result = await service.wait(parsed.options);
         summaryMessage = `Completed wait for ${result.runs.length} run(s)`;
         writeOut(parsed.json ? formatJson(result) : formatWaitResult(result, nowMs));
         break;
@@ -339,21 +449,21 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<ExitCode> {
 
       case "compare": {
         const { runId: compareRunId, ...compareOptions } = parsed.options;
-        const result = await deps.service.compare(compareRunId, compareOptions);
+        const result = await service.compare(compareRunId, compareOptions);
         summaryMessage = `Compared ${result.entries.length} attempt(s)`;
         writeOut(parsed.json ? formatJson(result) : formatCompareResult(result));
         break;
       }
 
       case "ship": {
-        const result = await deps.service.ship(parsed.options);
+        const result = await service.ship(parsed.options);
         summaryMessage = `Shipped PR ${result.prUrl}`;
         writeOut(parsed.json ? formatJson(result) : formatShipResult(result));
         break;
       }
 
       case "clean": {
-        const result = await deps.service.clean(parsed.options);
+        const result = await service.clean(parsed.options);
         summaryMessage = result.dryRun
           ? `Dry-run clean of ${result.cleanedAttempts.length} attempt(s)`
           : `Cleaned ${result.cleanedAttempts.length} attempt(s)`;
@@ -362,15 +472,15 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<ExitCode> {
       }
 
       case "logs": {
-        const result = await deps.service.logs(parsed.options);
+        const result = await service.logs(parsed.options);
         summaryMessage = `Fetched logs for ${result.attempts.length} attempt(s)`;
         writeOut(parsed.json ? formatJson(result) : formatLogsResult(result));
         break;
       }
 
       case "exec": {
-        if (!deps.service.exec) throw new FarcastError("UNAVAILABLE", "Remote execution unavailable");
-        const result = await deps.service.exec(parsed.options, writeErr);
+        if (!service.exec) throw new FarcastError("UNAVAILABLE", "Remote execution unavailable");
+        const result = await service.exec(parsed.options, writeErr);
         if ("attempts" in result) {
           runId = result.runId;
           const count = (outcome: string) => result.attempts.filter(a => a.outcome === outcome).length;
@@ -388,21 +498,21 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<ExitCode> {
         break;
       }
       case "doctor": {
-        const result = await deps.service.doctor();
+        const result = await service.doctor();
         summaryMessage = result.ok ? "Doctor checks passed" : "Doctor found issues";
         writeOut(parsed.json ? formatJson(result) : formatDoctorResult(result));
         break;
       }
 
       case "gc": {
-        const result = await deps.service.gc(parsed.options);
+        const result = await service.gc(parsed.options);
         summaryMessage = result.dryRun ? "GC dry-run complete" : "GC complete";
         writeOut(parsed.json ? formatJson(result) : formatGcResult(result));
         break;
       }
     }
 
-    safeRecordInvocation(deps.service, {
+    safeRecordInvocation(service, {
       source: "cli",
       action: parsed.command,
       runId,
@@ -419,9 +529,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<ExitCode> {
     return exitCode;
   } catch (err: unknown) {
     const formatted = formatError(err, jsonMode);
-    if (parsedCommand) {
+    if (parsedCommand && service) {
       const rawMessage = err instanceof Error ? err.message : String(err);
-      safeRecordInvocation(deps.service, {
+      safeRecordInvocation(service, {
         source: "cli",
         action: parsedCommand.command,
         runId: extractInitialRunId(parsedCommand),

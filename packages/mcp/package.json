@@ -8,6 +8,7 @@
   "dependencies": {
     "@farcast/core": "workspace:*",
     "@modelcontextprotocol/sdk": "^1.26.0",
-    "zod": "^3.25.0"
+    "zod": "^3.25.0",
+    "@farcast/runtime": "workspace:*"
   }
 }

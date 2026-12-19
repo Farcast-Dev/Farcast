@@ -2,7 +2,7 @@
 
 Farcast is a local CLI (`farcast`), stdio MCP server (`farcast-mcp`), and live monitor GUI (`farcast ui`) for orchestrating coding agents — **Claude Code** (`claude`, as a cloud session the user starts), **OpenAI Codex Cloud** (`codex`), **Antigravity Remote Agents** (`agy`), and opt-in **Kiro cloud sessions** (`kiro`) — through an isolated **Cloudflare Artifacts** Git handoff layer.
 
-Launch a task on one cloud agent or fan out in parallel (`--agent all` = claude, codex, agy; add `kiro` explicitly, e.g. `--agent codex,kiro`), pull completed commits into isolated detached local worktrees, compare diffs side by side, ship the winner as a GitHub pull request, and revoke/delete every ephemeral Artifacts repo and token when done.
+Launch a task on one cloud agent or fan out in parallel (`--agent all` = claude and codex, add `agy` and `kiro` explicitly, e.g. `--agent codex,kiro`), pull completed commits into isolated detached local worktrees, compare diffs side by side, ship the winner as a GitHub pull request, and revoke/delete every ephemeral Artifacts repo and token when done.
 
 ## What makes Farcast special?
 
@@ -31,7 +31,7 @@ Treat this document as strong defaults, not rigid dogma; the developer's explici
 ## Terminology
 
 - **you** = the agent reading this file. **user / operator** = the person driving Farcast from a terminal, MCP host, or browser. **cloud agent** = a remote coding agent (`claude`, `codex`, `agy`, `kiro`) launched by Farcast.
-- **Run**: A task dispatched to one agent, a subset, or all (`--agent all`, which leaves out opt-in `kiro`), identified by a short hex ID (run-scoped commands accept unique prefixes).
+- **Run**: A task dispatched to one agent, a subset, or the default pair (`--agent all`, which leaves out opt-in `agy` and `kiro`), identified by a short hex ID (run-scoped commands accept unique prefixes).
 - **Attempt**: One agent's execution inside a run (`queued` | `running` | `done` | `failed` | `stale` | `stopped`). Owns its ephemeral Artifacts repo, scoped token, remote session ID, redacted log file, and optional local worktree.
 - **Handoff**: How commits return from a cloud agent — `github` (default, pushing to `farcast/<attempt-id>`, or `claude/farcast-<attempt-id>` for Claude since its cloud git proxy only accepts `claude/*`) or `artifacts` (`--handoff artifacts`, stricter isolation: ephemeral Cloudflare Artifacts repo pushing to `result`).
 - **Monitor status**: UI-derived display state where `done` splits into `ready` (finished remotely, waiting to pull) and `pulled` (checked out to a local worktree).
@@ -86,8 +86,9 @@ The most common defect in this repo is a change that works on one surface and dr
 
 - `packages/core/` (`@farcast/core`) — zero-dependency core: `config.ts`, `db.ts` (`bun:sqlite` + invocation telemetry), `keyring.ts`, `redact.ts`, `prompt.ts`, `exec.ts`, `git.ts` (bare cache + detached worktrees + `gh` ship), `artifacts.ts` (HTTP API + GitHub handoff), `artifacts-cf-cli.ts` (`cf` CLI fallback), `adapters/{claude,codex,agy,kiro}.ts`, `service.ts`, `service-api.ts`, `types.ts`.
 - `packages/modal/` (`@farcast/modal`) implements the optional `ComputeProvider` for CLI-only `farcast exec`. Keep SDK authentication local, snapshot filtering in `packages/core/src/compute.ts`, and command bodies out of telemetry. Never run a remote command locally on failure.
-- `packages/cli/` (`@farcast/cli`) — `args.ts`, `commands.ts`, `format.ts`, `index.ts` (16 CLI commands + `--json` + exit codes).
-- `packages/mcp/` (`@farcast/mcp`) — `server.ts`, `index.ts` (stdio JSON-RPC server exposing 13 tools + 2 resources + exact CLI reproducers).
+- `packages/runtime/` (`@farcast/runtime`) — Effect v4 scheduling, detached worker startup and desktop delivery shared by CLI and MCP. Keep Effect out of core.
+- `packages/cli/` (`@farcast/cli`) — `args.ts`, `commands.ts`, `format.ts`, `index.ts` (21 CLI commands + `--json` + exit codes).
+- `packages/mcp/` (`@farcast/mcp`) — `server.ts`, `index.ts` (stdio JSON-RPC server exposing 17 tools + 2 resources + exact CLI reproducers).
 - `packages/ui/` (`@farcast/ui`) — `server.ts` (Bun HTTP + SSE `/api/stream`), `types.ts`, `demo.ts`, React 19 + Base UI + Tailwind v4 + `coss/ui` components under `src/components/`.
 - `npm/` — `build.ts` generates the npm packages from release binaries (`farcast` plus one `@farcast/<os>-<arch>` per platform), and `launcher.cjs` is the dependency-free Node shim that runs the matching binary.
 - `.github/workflows/` — `ci.yml` (typecheck, test, build, binary smoke test) and `release.yml` (tag check, cross-compile, GitHub Release).
@@ -106,3 +107,7 @@ The most common defect in this repo is a change that works on one surface and dr
 - The handoff branch is the source of truth for completion: `status`/`wait` check it first (a cheap `git ls-remote`) and never ask an agent CLI once a result is pushed. Keep agent-CLI polling rare (`wait` backs off 15s → 2 min and asks CLIs at most every 10 min).
 - Default to no comments. Add one only for a security invariant, external CLI quirk, or non-obvious constraint the code cannot show.
 - If a rule here fights the task in front of you, say so loudly and get a human sign-off before breaking it.
+
+## Learning more about Effect
+
+This repository uses the Effect TypeScript library in `packages/runtime` for run-scoped workers. Keep `@farcast/core` dependency-free. Before writing any Effect code, first read `node_modules/effect/AGENTS.md` completely and follow the links in the file when required. For APIs or concepts the guide does not cover, search the installed source in `node_modules/effect/src`.

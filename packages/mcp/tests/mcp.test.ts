@@ -25,11 +25,15 @@ const EXPECTED_TOOLS = [
   "farcast_start",
   "farcast_list",
   "farcast_status",
+  "farcast_sync",
+  "farcast_links",
+  "farcast_notifications",
   "farcast_followup",
   "farcast_attach",
   "farcast_stop",
   "farcast_pull",
   "farcast_wait",
+  "farcast_watch",
   "farcast_compare",
   "farcast_ship",
   "farcast_clean",
@@ -60,6 +64,16 @@ function makeSampleAttempt(
     agent,
     sessionId: `sess-${agent}-123`,
     link: `https://example.test/sessions/${agent}/123`,
+    links: {
+      session: `https://example.test/sessions/${agent}/123`,
+      sessionId: `sess-${agent}-123`,
+      branch: null, commit: null, pr: null, worktree: null, instructions: null,
+    },
+    sync: {
+      phase: "running", providerState: "running", consecutiveFailures: 0, error: null,
+      lastCheckedAt: "2026-12-12T00:05:00.000Z", lastProgressAt: "2026-12-12T00:05:00.000Z",
+      nextCheckAt: null, lastProviderCheckAt: null,
+    },
     status: "running",
     lastReportedStatus: "queued",
     artifactsRepo: `farcast-${runId}-${agent}`,
@@ -375,10 +389,13 @@ describe("farcast-mcp server", () => {
   let closeAll: () => Promise<void>;
   let calls: RecordedCalls;
 
-  async function setup(overrides: Partial<FarcastServiceApi> = {}) {
+  async function setup(
+    overrides: Partial<FarcastServiceApi> = {},
+    options?: Parameters<typeof createFarcastMcpServer>[1],
+  ) {
     const mock = createMockService(overrides);
     calls = mock.calls;
-    const server = createFarcastMcpServer(mock.service);
+    const server = createFarcastMcpServer(mock.service, options);
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     client = new Client({ name: "farcast-mcp-test-client", version: "0.1.0" });
 
@@ -401,11 +418,11 @@ describe("farcast-mcp server", () => {
     await closeAll();
   });
 
-  test("listTools() returns exactly the 13 planned tools and excludes farcast_gc", async () => {
+  test("listTools() returns exactly the planned tools and excludes farcast_gc", async () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name);
 
-    expect(names).toHaveLength(13);
+    expect(names).toHaveLength(EXPECTED_TOOLS.length);
     for (const expected of EXPECTED_TOOLS) {
       expect(names).toContain(expected);
     }
@@ -454,6 +471,72 @@ describe("farcast-mcp server", () => {
     expect(parsed.baseBranch).toBe("main");
     expect(parsed.attempts).toHaveLength(1);
     expect(res.structuredContent).toEqual(parsed);
+  });
+
+  test("background launch and watch register independent workers without re-launching agents", async () => {
+    await closeAll();
+    const invocations: RecordInvocationInput[] = [];
+    const workers: unknown[] = [];
+    await setup({ recordInvocation: input => { invocations.push(input); } }, {
+      async startBackground(_, options) {
+        workers.push(options);
+        return { runId: "run-001", pid: 100 + workers.length };
+      },
+    });
+    const args = { agent: "codex", repo: "a/b", task: "test", background: true, notify: "desktop" };
+    const started = await client.callTool({ name: "farcast_start", arguments: args });
+    expect(started.structuredContent).toMatchObject({ id: "run-001", worker: { pid: 101, runId: "run-001" } });
+    expect(JSON.parse(getTextContent(started as never))).toEqual(started.structuredContent);
+    const resumed = await client.callTool({
+      name: "farcast_watch", arguments: { runId: "run-0", notify: "desktop", timeoutSeconds: 60 },
+    });
+    expect(resumed.structuredContent).toEqual({ pid: 102, runId: "run-001" });
+    expect(calls.start).toEqual([{ agent: "codex", repo: "a/b", task: "test", base: "main" }]);
+    expect(workers).toEqual([
+      { runId: "run-001", notify: "desktop" },
+      { runId: "run-0", notify: "desktop", timeoutSeconds: 60 },
+    ]);
+    expect(invocations[0]?.argsSummary).toEndWith("--background --notify desktop");
+    expect(invocations[1]).toMatchObject({
+      action: "farcast_watch", runId: "run-001", status: "ok",
+      argsSummary: "farcast watch run-0 --background --notify desktop --timeout 60",
+    });
+  });
+
+  test("watcher failure preserves the started run and a safe resume command", async () => {
+    await closeAll();
+    const invocations: RecordInvocationInput[] = [];
+    await setup({ recordInvocation: input => { invocations.push(input); } }, {
+      async startBackground() { throw new Error("worker failed art_v1_private"); },
+    });
+    const res = await client.callTool({
+      name: "farcast_start", arguments: { agent: "codex", repo: "a/b", task: "hi", background: true, notify: "desktop" },
+    });
+    expect(res.isError).toBeFalsy();
+    expect(res.structuredContent).toMatchObject({
+      id: "run-001", workerError: { resumeCommand: "farcast watch run-001 --background --notify desktop" },
+    });
+    const failed = await client.callTool({ name: "farcast_watch", arguments: { runId: "run-001" } });
+    expect(failed.isError).toBe(true);
+    expect(invocations[0]?.message).toContain("monitoring failed");
+    expect(invocations[1]?.status).toBe("error");
+    expect(JSON.stringify([res, failed, invocations])).not.toContain("art_v1_private");
+    expect(calls.start).toHaveLength(1);
+  });
+
+  test("rejects missing background support and invalid watch requests before launch", async () => {
+    for (const background of [true, false]) {
+      const res = await client.callTool({
+        name: "farcast_start", arguments: { agent: "codex", repo: "a/b", task: "hi", background, notify: "desktop" },
+      });
+      expect(res.isError).toBe(true);
+      expect(JSON.parse(getTextContent(res as never)).error.code).toBe(background ? "UNAVAILABLE" : "USAGE_ERROR");
+    }
+    expect(calls.start).toHaveLength(0);
+    for (const args of [{ timeoutSeconds: 0 }, { notify: "email" }, { runId: "  " }]) {
+      const res = await client.callTool({ name: "farcast_watch", arguments: { runId: "run-001", ...args } });
+      expect(res.isError).toBe(true);
+    }
   });
 
   test("farcast_start accepts an array of agents and rejects an empty or unknown one", async () => {
@@ -584,14 +667,77 @@ describe("farcast-mcp server", () => {
     expect(res.structuredContent).toEqual(parsed);
   });
 
+  test("one-shot sync and links use the scoped services and record CLI reproducers", async () => {
+    const invocations: RecordInvocationInput[] = [];
+    const syncs: Array<string | undefined> = [];
+    await closeAll();
+    await setup({
+      recordInvocation: input => { invocations.push(input); },
+      async sync(id) {
+        syncs.push(id);
+        return { runs: [] };
+      },
+    });
+    for (const runId of [undefined, "run-001"]) {
+      const result = await client.callTool({ name: "farcast_sync", arguments: { runId } });
+      expect(result.structuredContent).toEqual({ runs: [] });
+    }
+    expect(syncs).toEqual([undefined, "run-001"]);
+    const links = await client.callTool({ name: "farcast_links", arguments: { runId: "run-001" } });
+    const attempt = makeSampleAttempt();
+    expect(links.structuredContent).toEqual({
+      runId: "run-001",
+      attempts: [{ attemptId: attempt.id, agent: attempt.agent, links: attempt.links }],
+    });
+    expect(calls.getRunDetails).toEqual(["run-001"]);
+    expect(invocations.map(i => i.argsSummary)).toEqual([
+      "farcast sync", "farcast sync run-001", "farcast links run-001",
+    ]);
+  });
+
+  test("notifications require a subscriber and acknowledge only one positive integer ID", async () => {
+    const args = { runId: "run-001", subscriber: "thread:1" };
+    const received: unknown[] = [];
+    const invocations: RecordInvocationInput[] = [];
+    await closeAll();
+    await setup({
+      recordInvocation: input => { invocations.push(input); },
+      async notifications(options) {
+        received.push(options);
+        return options.ack ? [] : [makeSampleEvent()];
+      },
+    });
+    const notify = (input: Record<string, unknown>) =>
+      client.callTool({ name: "farcast_notifications", arguments: input });
+    expect((await notify(args)).structuredContent).toEqual({ events: [makeSampleEvent()] });
+    expect((await notify({ ...args, ack: 1 })).structuredContent).toEqual({ events: [] });
+    for (const ack of [0, -1, 1.5, [1, 2], "1", Number.MAX_SAFE_INTEGER + 1]) {
+      expect((await notify({ ...args, ack })).isError).toBe(true);
+    }
+    expect((await notify({ runId: args.runId })).isError).toBe(true);
+    expect((await notify({ ...args, subscriber: "thread 1" })).isError).toBe(true);
+    expect(received).toEqual([args, { ...args, ack: 1 }]);
+    expect(invocations.map(i => i.argsSummary)).toEqual([
+      "farcast notifications run-001 --subscriber thread:1",
+      "farcast notifications run-001 --subscriber thread:1 --ack 1",
+    ]);
+  });
+
+  test("status rejects a subscriber without changed", async () => {
+    const result = await client.callTool({ name: "farcast_status", arguments: { subscriber: "thread" } });
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(getTextContent(result as never)).error.cliCommand).toBe("farcast status --subscriber thread");
+    expect(calls.status).toEqual([]);
+  });
+
   test("farcast_status, farcast_followup, farcast_stop, farcast_pull, farcast_wait forward arguments", async () => {
     const statusRes = await client.callTool({
       name: "farcast_status",
-      arguments: { runId: "run-001", changed: true, staleTimeoutSeconds: 1800 },
+      arguments: { runId: "run-001", changed: true, subscriber: "thread", staleTimeoutSeconds: 1800 },
     });
     expect(statusRes.isError).toBeFalsy();
     expect(calls.status).toEqual([
-      { runId: "run-001", changed: true, staleTimeoutSeconds: 1800 },
+      { runId: "run-001", changed: true, subscriber: "thread", staleTimeoutSeconds: 1800 },
     ]);
     expect(JSON.parse(getTextContent(statusRes as never)).runs).toHaveLength(1);
 
@@ -697,11 +843,12 @@ describe("farcast-mcp server", () => {
         rotateAgySecret: true,
         dryRun: true,
         force: true,
+        discard: true,
       },
     });
     expect(cleanRes.isError).toBeFalsy();
     expect(calls.clean).toEqual([
-      { runId: "run-001", agent: "agy", rotateAgySecret: true, dryRun: true, force: true },
+      { runId: "run-001", agent: "agy", rotateAgySecret: true, dryRun: true, force: true, discard: true },
     ]);
 
     const logsRes = await client.callTool({
@@ -806,6 +953,8 @@ describe("farcast-mcp server", () => {
     const parsedAllRuns = JSON.parse(allRunsContent.text);
     expect(Array.isArray(parsedAllRuns)).toBe(true);
     expect(parsedAllRuns[0].id).toBe("run-001");
+    expect(parsedAllRuns[0].attempts[0].links).toEqual(makeSampleAttempt().links);
+    expect(parsedAllRuns[0].attempts[0].sync).toEqual(makeSampleAttempt().sync);
 
     const oneRunRes = await client.readResource({
       uri: "farcast://runs/run-001",
@@ -821,11 +970,13 @@ describe("farcast-mcp server", () => {
     const parsedOneRun = JSON.parse(oneRunContent.text);
     expect(parsedOneRun.id).toBe("run-001");
     expect(parsedOneRun.attempts).toHaveLength(1);
+    expect(parsedOneRun.attempts[0].links).toEqual(makeSampleAttempt().links);
+    expect(parsedOneRun.attempts[0].sync).toEqual(makeSampleAttempt().sync);
     expect(parsedOneRun.events).toHaveLength(1);
     expect(calls.getRunDetails).toEqual(["run-001"]);
   });
 
-  test("buildCliCommandForTool formats all 13 tools cleanly", () => {
+  test("buildCliCommandForTool formats CLI commands cleanly", () => {
     expect(
       buildCliCommandForTool("farcast_start", {
         agent: "claude",
@@ -901,8 +1052,9 @@ describe("farcast-mcp server", () => {
         runId: "run-1",
         dryRun: true,
         force: true,
+        discard: true,
       }),
-    ).toBe("farcast clean run-1 --dry-run --force");
+    ).toBe("farcast clean run-1 --dry-run --force --discard");
 
     expect(
       buildCliCommandForTool("farcast_pull", { runId: "run-1", force: true }),

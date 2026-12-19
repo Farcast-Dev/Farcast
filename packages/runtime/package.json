@@ -1,0 +1,10 @@
+{
+  "name": "@farcast/runtime",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@farcast/core": "workspace:*",
+    "effect": "4.2.1"
+  }
+}

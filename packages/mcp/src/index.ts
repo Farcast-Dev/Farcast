@@ -1,11 +1,12 @@
 #!/usr/bin/env bun
+import { isWorker, workerMain, startBackground } from "@farcast/runtime";
 import { createFarcastService } from "@farcast/core";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { createFarcastMcpServer } from "./server.ts";
 
 export async function runStdioServer(): Promise<void> {
   const service = createFarcastService();
-  const server = createFarcastMcpServer(service);
+  const server = createFarcastMcpServer(service, { startBackground });
   const transport = new StdioServerTransport();
 
   let closed = false;
@@ -49,7 +50,9 @@ export async function runStdioServer(): Promise<void> {
   };
 }
 
-if (import.meta.main) {
+if (import.meta.main && isWorker()) {
+  process.exit(await workerMain().catch(() => 1));
+} else if (import.meta.main) {
   runStdioServer().catch((error: unknown) => {
     const message =
       error instanceof Error ? error.stack ?? error.message : String(error);
