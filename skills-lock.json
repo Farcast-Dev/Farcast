@@ -14,13 +14,6 @@
       "source": "openai/skills",
       "sourceType": "github"
     },
-    "design-taste-frontend": {
-      "commit": "952435f63acece7d2fcb4b4d3c1786c1c43603e0",
-      "computedHash": "b10eab0a9684cd09cf34c31ef04a3bf530a5f4404422f9c520d42372d670c7fc",
-      "skillPath": "skills/taste-skill/SKILL.md",
-      "source": "Leonxlnx/taste-skill",
-      "sourceType": "github"
-    },
     "effect-ts": {
       "commit": "155c50c911f9c99c294ef8a4461981c5bbe6453e",
       "computedHash": "0e5d926566561f7fe206f5f60c1c53e21d1519fd6de8408a7e3c9934d55ad04f",
