@@ -109,6 +109,9 @@ Execution stops at the first failure unless you pass `--keep-going`. Logs stream
 | Command | Usage & Key Options | Description |
 | --- | --- | --- |
 | `campaign` | `farcast campaign <action>` | [Create, add, list, inspect status, pause, resume, tick, seal, wait, ack, resolve, request a packet or ship a draft](docs/campaigns.md) |
+| `campaign intake` | `farcast campaign intake ID --author LOGIN --agent AGENT [--apply]` | Preview open GitHub issues labeled `farcast` by a trusted author. `--apply` queues them |
+| `campaign trial` | `farcast campaign trial ID` | Preview next steps, delivery blockers and remaining limits from local state |
+| `campaign takeover` | `farcast campaign takeover ID --key KEY` | Pause dispatch and pull a completed result with its review and verification evidence |
 | `verify` | `farcast verify <run> --agent <agent> [--profile NAME] (--dry-run \| --approval DIGEST) [--benchmark \| --integrate RUN,RUN]` | Preview and authorize a verification, benchmark or integration check |
 | `review` | `farcast review <campaign> --key KEY --reviewer NAME --head-sha SHA --base-sha SHA --win LEVEL --risk LEVEL --recommendation ACTION --findings TEXT [--complete]` | Record an assessment of that revision |
 | `sweep` | `farcast sweep <campaign>` | Rank recommendations and flag duplicate or overlapping changes |
@@ -218,6 +221,7 @@ farcast clean <run-id>
 | `farcast_campaign_add` | `farcast campaign add` | Add one task with a stable key and one agent |
 | `farcast_campaign_list` | `farcast campaign list` | List campaign summaries |
 | `farcast_campaign_status` | `farcast campaign status` | Inspect tasks, reviews and evidence |
+| `farcast_campaign_trial` | `farcast campaign trial` | Preview decisions and capacity without launching work |
 | `farcast_campaign_cancel` | `farcast campaign cancel` | Permanently halt intake and request cancellation per session |
 | `farcast_campaign_pause` | `farcast campaign pause` | Suspend new dispatch |
 | `farcast_campaign_resume` | `farcast campaign resume` | Resume scheduling, optionally with `background: true` |
@@ -334,7 +338,7 @@ packages/
 ├── cli/    # @farcast/cli  — arg parser, formatters and CLI commands (including `farcast ui`)
 ├── modal/  # @farcast/modal — Modal sandbox provider for `farcast exec` and verification
 ├── runtime/ # @farcast/runtime — Effect v4 run workers and desktop delivery
-├── mcp/    # @farcast/mcp  — stdio MCP server (32 tools + 4 resources + invocation telemetry)
+├── mcp/    # @farcast/mcp  — stdio MCP server (33 tools + 4 resources + invocation telemetry)
 └── ui/     # @farcast/ui   — coss/ui + React 19 live monitor dashboard and Bun HTTP/SSE server
 ```
 

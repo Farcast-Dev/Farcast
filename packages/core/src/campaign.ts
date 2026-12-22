@@ -6,6 +6,7 @@ import {
   FarcastError,
   SUBSCRIBER_PATTERN,
   type StartOptions,
+  type FollowupOptions,
   type HandoffMode,
   type RunWithAttempts,
 } from "./types.ts";
@@ -17,8 +18,9 @@ import type {
   CampaignSummary,
   CampaignTask,
 } from "./campaign-types.ts";
-import { evidence, verify } from "./verification.ts";
+import { evidence, profileDigest, verify } from "./verification.ts";
 import { patch, sweep } from "./sweep.ts";
+import { trialReport } from "./trial.ts";
 
 export interface Reservation {
   id: string;
@@ -28,6 +30,7 @@ export interface Reservation {
 }
 export interface Controller extends CampaignContext {
   launch(options: StartOptions, reservation: Reservation): Promise<RunWithAttempts>;
+  repair(options: FollowupOptions, reserve: (head: string | null) => void): Promise<unknown>;
   sleep(ms: number): Promise<void>;
 }
 interface Campaign extends Omit<CampaignSummary, "paused" | "sealed" | "cancelled"> {
@@ -114,10 +117,19 @@ function summary(c: Campaign): CampaignSummary {
   };
 }
 export function listCampaigns({ db }: Pick<CampaignContext, "db">) {
-  return db
+  const campaigns = db
     .query<Campaign, []>(totals + " GROUP BY c.id ORDER BY c.updatedAt DESC")
     .all()
     .map(summary);
+  const byId = new Map(campaigns.map(c => [c.id, c]));
+  const monitors = db.query<{ campaign: string; action: string; state: string }, []>(
+    "SELECT campaign,action,state FROM campaign_actions WHERE action GLOB 'monitor/*' ORDER BY rowid",
+  ).all();
+  for (const { campaign, action, state } of monitors) {
+    const item = byId.get(campaign);
+    if (item) (item.actions ??= []).push({ action, state });
+  }
+  return campaigns;
 }
 function get(ctx: CampaignContext, id: string) {
   const c = ctx.db.query<Campaign, [string]>(totals + " WHERE c.id=? GROUP BY c.id").get(id);
@@ -219,6 +231,7 @@ async function details(ctx: CampaignContext, c: Campaign, row: Row): Promise<Cam
     ...(status === "manual" ? { instructions: run?.events.find((e) => e.kind === "launched")?.message } : {}),
     ...(a?.prUrl ? { prUrl: a.prUrl } : {}),
     history,
+    repairs: row.repairs,
     key: row.key,
     task: row.task,
     agent: row.agent,
@@ -292,63 +305,100 @@ async function dispatch(ctx: Controller, c: Campaign, row: Row, owner: string) {
   }
 }
 
-async function automaticCheck(ctx: Controller, c: Campaign, row: Row, owner: string) {
+function needsCheck(row: Row) {
+  return row.phase === "done" && !row.checked;
+}
+
+async function automaticCheck(
+  ctx: Controller,
+  c: Campaign,
+  row: Row,
+  owner: string,
+  baseChanged: () => Promise<boolean>,
+) {
   const { id, baseSha, profile } = c;
   const { key, runId } = row;
   if (!runId || !profile) return;
   const a = (await ctx.service.getRunDetails(runId)).attempts[0];
-  if (!a?.resultSha || a.baseSha !== baseSha || a.resultSha === row.checked || a.status !== "done") return;
+  if (!a?.resultSha || a.baseSha !== baseSha || a.status !== "done")
+    usage("Cannot verify campaign result. Inspect the attempt and its base.");
   const reservation = { id, key, baseSha, owner };
-  enabled(ctx, reservation);
-  ctx.db.query("UPDATE campaign_tasks SET checked=?,error=NULL WHERE runId=?").run(a.resultSha, runId);
+  let head = a.resultSha;
+  // Leave checked unset until a terminal decision or the atomic repair reservation.
+  const finish = (error: string | null = null) => {
+    ctx.db.transaction(() => {
+      if (get(ctx, id).owner !== owner) return;
+      const changed = ctx.db.query(`UPDATE campaign_tasks SET checked=?,error=?
+        WHERE runId=? AND phase='done' AND checked IS NULL AND EXISTS
+        (SELECT 1 FROM attempts WHERE id=? AND status='done' AND result_sha=? AND base_sha=?)`)
+        .run(head, error, runId, a.id, head, baseSha).changes;
+      if (changed && error) emit(ctx, id, "verification.escalated", `${key} ${head}: ${error}`);
+    }).immediate();
+  };
   try {
-    const { pulled } = await ctx.service.pull({ runId });
     enabled(ctx, reservation);
-    const head = pulled[0]?.resultSha;
-    if (head && head !== a.resultSha)
-      ctx.db.query("UPDATE campaign_tasks SET checked=? WHERE runId=?").run(head, runId);
-    const result = await verify(
-      {
-        ...ctx,
-        automatic: true,
-        beforeUpload: () => {
-          enabled(ctx, reservation);
-          spend(ctx, id);
+    let result = evidence(ctx, a.id, profile);
+    if (!result?.current) {
+      const { pulled } = await ctx.service.pull({ runId });
+      enabled(ctx, reservation);
+      head = pulled[0]?.resultSha ?? head;
+      await verify(
+        {
+          ...ctx,
+          automatic: true,
+          beforeUpload: () => {
+            enabled(ctx, reservation);
+            spend(ctx, id);
+          },
         },
-      },
-      { action: "verify", runId, profile },
-    );
-    if (result.status !== "failed" || row.repairs >= c.maxRepairs) return;
-    const current = enabled(ctx, reservation);
+        { action: "verify", runId, profile },
+      );
+      result = evidence(ctx, a.id, profile);
+    }
+    if (!result?.current || result.headSha !== head || result.baseSha !== baseSha) return;
+    if (result.eligible) return finish();
+    const settings = ctx.config.verification?.profiles?.[profile];
     if (
-      current.active >= current.maxActive ||
-      (await ctx.service.getRunDetails(runId)).attempts[0]?.resultSha !== result.headSha
+      !result.automatic || settings?.auto !== true || settings.repo !== c.repo ||
+      profileDigest(ctx, settings) !== result.profileDigest
     )
-      return;
+      return finish("Inspect verification manually: missing or changed automatic approval");
+    if (result.status !== "failed" || !result.finished)
+      return finish("Verification interrupted or incomplete. Inspect the job before retrying.");
+    if (row.repairs >= c.maxRepairs)
+      return finish(c.maxRepairs
+        ? `Repair limit reached (${row.repairs}/${c.maxRepairs}). Review the failure.`
+        : "Verification failed. Automatic repairs disabled.");
     const step = result.steps.findIndex((s) => s.exitCode !== 0);
-    if (step < 0) return;
-    ctx.db
-      .transaction(() => {
-        enabled(ctx, reservation);
-        spend(ctx, id);
-        if (atLocalLimit(ctx)) usage("Local campaign capacity exhausted");
-        ctx.db
-          .query("UPDATE campaign_tasks SET repairs=repairs+1,phase='repairing' WHERE runId=?")
-          .run(runId);
-        emit(ctx, id, "repairing", key);
-      })
-      .immediate();
-    await ctx.service.followup({
+    if (step < 0) return finish("Missing failed verification step");
+    const current = enabled(ctx, reservation);
+    if (current.active >= current.maxActive || atLocalLimit(ctx) || (await baseChanged())) return;
+    await ctx.repair({
       runId,
-      message: `Verification of ${result.headSha} failed at step ${step + 1} (exit ${result.steps[step]!.exitCode}). Reproduce and fix the problem without weakening checks. Push a new result to the same handoff branch.`,
+      agent: row.agent,
+      message: `Verification of ${head} failed at step ${step + 1} (exit ${result.steps[step]!.exitCode}). Reproduce and fix the problem without weakening checks. Push a new result to the same handoff branch.`,
+    }, (remote) => {
+      ctx.db.transaction(() => {
+        const live = enabled(ctx, reservation);
+        const latest = evidence(ctx, a.id, profile);
+        if (remote !== head || !latest?.current || latest.id !== result.id)
+          usage("Verification or handoff changed before repair. Inspect the latest result.");
+        if (live.active >= live.maxActive || atLocalLimit(ctx)) usage("Campaign capacity exhausted");
+        if (!ctx.db.query(`UPDATE campaign_tasks SET repairs=repairs+1,phase='repairing',checked=?,error=NULL
+          WHERE runId=? AND phase='done' AND checked IS NULL AND repairs<?`).run(head, runId, live.maxRepairs).changes)
+          usage("Lost repair reservation");
+        spend(ctx, id);
+        emit(ctx, id, "repairing", `${key} ${head} (${row.repairs + 1}/${live.maxRepairs})`);
+      }).immediate();
     });
     if (get(ctx, id).cancelled) await stopTask(ctx, id, row);
   } catch (e) {
     const state = rows(ctx, id).find((t) => t.key === key);
     if (state?.phase !== "repairing" && e instanceof FarcastError && e.message.includes("budget exhausted"))
       throw e;
-    if (state && get(ctx, id).owner === owner)
-      setPhase(ctx, id, key, state.phase === "repairing" ? "uncertain" : state.phase, message(e));
+    if (state?.phase === "repairing" && get(ctx, id).owner === owner)
+      setPhase(ctx, id, key, "uncertain", `Repair submission uncertain. Check the remote session. ${message(e)}`);
+    else if (!get(ctx, id).paused) finish(message(e));
   }
 }
 
@@ -433,14 +483,14 @@ async function tick(ctx: Controller, c: Campaign): Promise<CampaignResult> {
     if (
       !c.paused &&
       ((c.queued && c.active < c.maxActive) ||
-        (c.profile && ready.some((r) => r.phase === "done" && !r.checked)))
+        (c.profile && ready.some(needsCheck)))
     ) {
       if (!(await baseChanged())) {
         for (const row of ready.sort((a, b) => Number(a.phase === "queued") - Number(b.phase === "queued"))) {
-          if (row.phase !== "queued" && !(c.profile && row.phase === "done" && !row.checked)) continue;
+          if (row.phase !== "queued" && !(c.profile && needsCheck(row))) continue;
           const current = get(ctx, id);
           if (current.owner !== owner || current.paused) break;
-          if (row.phase === "done" && c.profile) await automaticCheck(ctx, current, row, owner);
+          if (row.phase === "done" && c.profile) await automaticCheck(ctx, current, row, owner, baseChanged);
           if (row.phase === "queued" && current.active < current.maxActive && !atLocalLimit(ctx))
             await dispatch(ctx, current, row, owner);
         }
@@ -457,7 +507,8 @@ async function tick(ctx: Controller, c: Campaign): Promise<CampaignResult> {
     const current = get(ctx, id);
     const pending =
       !current.cancelled &&
-      rows(ctx, id).some((r) => ["manual", "needs_input", "running", "stale", "uncertain"].includes(r.phase));
+      rows(ctx, id).some((r) => ["manual", "needs_input", "running", "stale", "uncertain"].includes(r.phase) ||
+        (!current.paused && current.profile && needsCheck(r)));
     return {
       campaign: summary(current),
       idle: !pending && (!!current.paused || !current.queued || current.active >= current.maxActive),
@@ -536,7 +587,8 @@ async function notifications(ctx: Controller, c: Campaign, i: CampaignInput) {
       )
       .all(c.id, subscriber);
     const current = get(ctx, c.id);
-    const drained = !!current.sealed && !current.active && !current.queued;
+    const drained = !!current.sealed && !current.active && !current.queued &&
+      (!!current.cancelled || !current.profile || !rows(ctx, c.id).some(needsCheck));
     if (events.length || remaining <= 0 || drained) return { events, drained, campaign: summary(current) };
     await ctx.sleep(500);
     remaining -= 500;
@@ -635,18 +687,20 @@ export async function campaign(ctx: Controller, i: CampaignInput): Promise<Campa
       return tick(ctx, c);
   }
   const info = summary(c);
+  let automation;
 
   if (c.automation && !c.cancelled) {
     try {
-      info.requiredReviewers = Object.keys(policy(ctx, c)?.p.reviewers ?? {});
+      automation = policy(ctx, c)?.p;
+      info.requiredReviewers = Object.keys(automation?.reviewers ?? {});
     } catch (error) {
-      if (i.action !== "status") throw error;
+      if (i.action !== "status" && i.action !== "trial") throw error;
       info.policyError = message(error);
     }
   }
-  if (c.cancelled && !["status", "sweep", "packet"].includes(i.action)) usage("Campaign was cancelled");
+  if (c.cancelled && !["status", "trial", "sweep", "packet"].includes(i.action)) usage("Campaign was cancelled");
   const tasks = await Promise.all(rows(ctx, id).map((r) => details(ctx, c, r)));
-  if (i.action === "status" || i.action === "sweep") {
+  if (i.action === "status" || i.action === "trial" || i.action === "sweep") {
     if (i.action === "sweep" && !c.drift && (await remoteHead(ctx, c.repo, c.base)) !== c.baseSha) {
       info.baseChanged = true;
       for (const task of tasks) if (task.evidence) task.evidence.eligible = false;
@@ -656,7 +710,8 @@ export async function campaign(ctx: Controller, i: CampaignInput): Promise<Campa
         "SELECT action,state FROM campaign_actions WHERE campaign=? ORDER BY rowid",
       )
       .all(id);
-    return { campaign: info, actions, tasks: await sweep(ctx, info, tasks) };
+    const status = { campaign: info, actions, tasks: await sweep(ctx, info, tasks) };
+    return i.action === "trial" ? { trial: trialReport(status, automation) } : status;
   }
   const t = tasks.find((t) => (i.key ? t.key === i.key : t.runId === i.runId));
   if (!t?.runId || (i.runId && i.runId !== t.runId)) usage("Select a launched campaign task");

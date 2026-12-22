@@ -429,6 +429,7 @@ export class FarcastService implements FarcastServiceApi {
     return campaign({
       ...this.campaignContext(),
       launch: (options, reservation) => this.launchRun(options, reservation),
+      repair: (options, reserve) => this.sendFollowup(options, reserve),
     }, input);
   }
 
@@ -752,11 +753,13 @@ export class FarcastService implements FarcastServiceApi {
         if (longStale) {
           message = `Stale; not re-checked in the all-runs view (run \`farcast status ${run.id}\` to check it)`;
         }
+        const uncertainRepair = attempt.status === "done" && options.resultOnly &&
+          this.db.db.query("SELECT 1 FROM campaign_tasks WHERE runId=? AND phase='uncertain' AND repairs>0").get(run.id);
         const shouldPoll =
           !snapshotOnly && !longStale && !attempt.handoffCleanedAt &&
           (attempt.status === "queued" ||
             attempt.status === "running" ||
-            attempt.status === "stale");
+            attempt.status === "stale" || uncertainRepair);
 
         if (shouldPoll) {
           let handoffSha: string | null = null;
@@ -832,7 +835,7 @@ export class FarcastService implements FarcastServiceApi {
           } else if (!syncError && adapterResult.state === "stopped") {
             nextStatus = "stopped";
             finishedAt = finishedAt ?? now.toISOString();
-          } else if (!awaitingAttach) {
+          } else if (!awaitingAttach && !uncertainRepair) {
             const refTime = Date.parse(attempt.startedAt ?? attempt.createdAt);
             const elapsedSeconds = Number.isFinite(refTime)
               ? (now.getTime() - refTime) / 1000
@@ -939,6 +942,10 @@ export class FarcastService implements FarcastServiceApi {
     runId: string;
     attempts: Array<{ attemptId: string; agent: string; message: string; link: string | null }>;
   }> {
+    return this.sendFollowup(options);
+  }
+
+  private async sendFollowup(options: FollowupOptions, reserve?: (head: string | null) => void) {
     const message = options.message?.trim();
     if (!message) {
       throw new FarcastError("USAGE_ERROR", "Follow-up message is required");
@@ -959,6 +966,7 @@ export class FarcastService implements FarcastServiceApi {
       // The follow-up's result must be newer than whatever the branch holds now, seen by status or not.
       const currentHead = attempt.handoffCleanedAt ? null
         : await handoff.checkResultHead({ attempt, repo: run.repo, strict: true });
+      reserve?.(currentHead);
       const res = await adapter.followup(attempt, message);
       const foundSessionId = attempt.sessionId ? null : res.sessionId?.trim() || null;
       const nextLink =

@@ -15,6 +15,13 @@ import type { AgentAdapter } from "../src/types.ts";
 test.each([
   "review",
   "repair",
+  "repair recovery",
+  "repair interrupted",
+  "repair uncertain",
+  "repair delayed",
+  "repair approval changed",
+  "repair verification interrupted",
+  "repair drift",
   "interrupted",
   "base drift",
   "manual",
@@ -26,12 +33,20 @@ test.each([
   "bad panel",
   "bad runner",
   "bad stage",
+  "delivery interrupted",
+  "delivery paused",
+  "delivery monitor",
 ])("campaign integration • %s", async (scenario) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "farcast-campaign-"));
-  const automated = ["automated", "budget", "verification budget", "discovery drift", "bad panel", "bad runner", "bad stage"].includes(scenario);
+  const automated = scenario.startsWith("delivery ") || ["automated", "budget", "verification budget", "discovery drift", "bad panel", "bad runner", "bad stage"].includes(scenario);
   const origin = path.join(root, "origin.git");
   const repo = automated ? "test/demo" : origin;
   let merged = false;
+  let merges = 0;
+  let health = "PENDING";
+  let afterCanary: (() => void) | undefined;
+  const mergeSha = "c".repeat(40);
+  let tip = mergeSha;
   let baseSha = "";
   let headSha = "";
   const stages: string[] = [];
@@ -48,11 +63,22 @@ test.each([
   let launches = 0;
   let checks = 0;
   let repairs = 0;
+  const repairing = scenario.startsWith("repair");
+  let changedProfile = false;
+  let campaignId = "";
+  let handoffBranch = "";
   const drafts: string[][] = [];
   const runner: CommandRunner = {
     which: (binary) =>
       binary === "gh" ? "/mock/gh" : ["git", "tar"].includes(binary) ? real.which(binary) : null,
     async run(argv, options) {
+      if (argv[0] === "gh" && argv[2] === "graphql") {
+        expect(argv).toContain(`oid=${mergeSha}`);
+        const oid = health === "WRONG" ? headSha : mergeSha;
+        const state = health === "WRONG" ? "FAILURE" : health;
+        return reply({ data: { repository: { object: { oid, statusCheckRollup: { state } } } } });
+      }
+      if (argv[0] === "gh" && argv[2]?.endsWith("/commits/main")) return reply({ sha: tip });
       if (argv[0] === "gh" && argv[1] === "api") return reply({ parents: [{ sha: baseSha }] });
       if (argv[0] === "gh" && argv[2] === "view")
         return reply({
@@ -64,12 +90,14 @@ test.each([
           isCrossRepository: false,
           reviewDecision: "APPROVED",
           mergeStateStatus: "CLEAN",
-          mergeCommit: { oid: "c".repeat(40) },
+          mergeCommit: { oid: mergeSha },
         });
       if (argv[0] === "gh" && argv[2] === "checks") return reply([{ bucket: "pass" }]);
       if (argv[0] === "gh" && argv[2] === "merge") {
         expect(argv.at(-1)).toBe(headSha);
         merged = true;
+        merges++;
+        if (scenario === "delivery interrupted") return { ...reply({}), timedOut: true };
         return reply({});
       }
       if (argv[0] === "/fixture") {
@@ -102,6 +130,7 @@ test.each([
         }
         if (data.action === "release") {
           stages.push(data.stage);
+          if (data.stage === "canary") afterCanary?.();
           return reply({ healthy: scenario !== "bad stage", mergeSha: data.mergeSha, stage: data.stage });
         }
         throw new Error("Unexpected automation");
@@ -157,6 +186,7 @@ test.each([
     name: "codex",
     async launch({ attempt }) {
       launches++;
+      handoffBranch = attempt.handoffBranch;
       if (scenario === "manual")
         return { pendingCommand: "claude --cloud fixture", sessionId: null, link: null };
       await git("checkout", "--detach", "main");
@@ -173,7 +203,9 @@ test.each([
     async followup(attempt) {
       repairs++;
       await git("commit", "--allow-empty", "-m", "Repair");
+      if (scenario === "repair delayed") throw new Error("Lost follow-up response");
       await git("push", origin, `HEAD:refs/heads/${attempt.handoffBranch}`);
+      if (scenario === "repair uncertain") throw new Error("Lost follow-up response");
       return { message: "sent" };
     },
     doctor: unexpected,
@@ -192,6 +224,7 @@ test.each([
             discovery: { agent: "codex", command: ["/fixture"], rounds: 1 },
             reviewers: { first: ["/fixture", "a"], second: ["/fixture", "b"] },
             delivery: {
+              monitor: scenario === "delivery monitor",
               stages: [
                 { name: "canary", command: ["/fixture"] },
                 { name: "stable", command: ["/fixture"] },
@@ -205,7 +238,7 @@ test.each([
             default: {
               repo,
               image: "node:22-slim",
-              commands: ["npm test"],
+              commands: [changedProfile ? "npm run changed" : "npm test"],
               auto: true,
               ...(automated
                 ? {
@@ -231,7 +264,13 @@ test.each([
           expect(plan.files).toContain("result.txt");
           expect(fs.existsSync(archive)).toBe(true);
           checks++;
-          return [{ exitCode: scenario === "repair" ? 1 : 0, durationMs: 3 }];
+          if (checks === 1 && ["repair recovery", "repair approval changed", "repair verification interrupted"].includes(scenario))
+            await service.campaign({ action: "pause", campaignId });
+          if (scenario === "repair drift") {
+            await git("commit", "--allow-empty", "-m", "Branch changed");
+            await git("push", origin, `HEAD:refs/heads/${handoffBranch}`);
+          }
+          return [{ exitCode: repairing && (checks === 1 || scenario === "repair") ? 1 : 0, durationMs: 3 }];
         },
       },
       now: () => new Date(clock),
@@ -273,10 +312,16 @@ test.each([
       ...(automated
         ? ["--automation", "full", "--profile", "default", "--max-calls", scenario === "budget" ? "1" : scenario === "verification budget" ? "2" : "12"]
         : []),
-      ...(scenario === "repair" ? ["--profile", "default", "--max-repairs", "1"] : []),
+      ...(repairing ? ["--profile", "default", "--max-repairs", "1"] : []),
       "Improve a fixture",
     );
     const id = created.campaign!.id;
+    campaignId = id;
+    const trial = await cli("campaign", "trial", id);
+    expect(trial.trial?.campaignId).toBe(id);
+    expect(trial.trial?.capacity.activeSlots).toBe(created.campaign!.maxActive);
+    expect(trial.trial?.delivery.blockers).toContain("Campaign paused");
+    expect(launches).toBe(0);
     const add = [
       "campaign",
       "add",
@@ -333,12 +378,53 @@ test.each([
       expect(merged).toBe(false);
       if (scenario === "bad stage") {
         await expect(cli(...deliver)).rejects.toThrow("Stage health");
+        await cli("campaign", "resume", id);
+        await expect(cli(...deliver)).rejects.toThrow("already submitted");
         expect(stages).toEqual(["canary"]);
         return;
+      }
+      if (scenario === "delivery paused" || scenario === "delivery interrupted") {
+        const paused = scenario === "delivery paused";
+        if (paused) afterCanary = () => {
+          service.db.db.query("UPDATE campaigns SET paused=1 WHERE id=?").run(id);
+        };
+        await expect(cli(...deliver)).rejects.toThrow(paused ? "Campaign changed" : "GitHub operation failed");
+        expect(stages).toEqual(paused ? ["canary"] : []);
+        service.close();
+        service = open();
+        await cli("campaign", "resume", id);
+        if (!paused) {
+          merged = false;
+          await expect(cli(...deliver, "--dry-run")).rejects.toThrow("Merge unconfirmed");
+          merged = true;
+          tip = headSha;
+          await expect(cli(...deliver, "--dry-run")).rejects.toThrow("Base moved");
+          tip = mergeSha;
+        }
+        expect((await cli(...deliver, "--dry-run")).stages).toEqual(paused ? ["stable"] : ["canary", "stable"]);
       }
       await cli(...deliver);
       expect(merged).toBe(true);
       expect(stages).toEqual(["canary", "stable"]);
+      expect(merges).toBe(1);
+      expect((await cli("campaign", "status", id)).campaign?.calls).toBe(12);
+      if (scenario === "delivery monitor") {
+        health = "WRONG";
+        expect((await cli(...deliver)).health).toBe("unknown");
+        health = "SUCCESS";
+        expect((await cli(...deliver)).health).toBe("healthy");
+        health = "FAILURE";
+        await expect(cli(...deliver)).rejects.toThrow("human approval");
+        const status = await cli("campaign", "status", id);
+        expect(status.campaign?.paused).toBe(true);
+        expect(status.actions).toContainEqual(expect.objectContaining({ state: "regression" }));
+        health = "SUCCESS";
+        expect((await cli(...deliver)).health).toBe("healthy");
+        expect((await cli("campaign", "status", id)).campaign?.paused).toBe(true);
+        expect(merges).toBe(1);
+        expect(stages).toEqual(["canary", "stable"]);
+        return;
+      }
       await expect(cli(...deliver)).rejects.toThrow();
       return;
     }
@@ -390,7 +476,45 @@ test.each([
       expect(launches).toBe(1);
       return;
     }
-    if (scenario === "repair") {
+    if (repairing) {
+      const tick = () => cli("campaign", "tick", id);
+      if (scenario === "repair drift") {
+        expect(task.error).toContain("handoff changed");
+        expect(repairs).toBe(0);
+        return;
+      }
+      if (scenario === "repair uncertain") expect(task.status).toBe("uncertain");
+      if (scenario === "repair interrupted") {
+        service.db.db.query("UPDATE attempts SET status='done' WHERE run_id=?").run(task.runId);
+        service.db.db.query("UPDATE campaign_tasks SET phase='repairing' WHERE runId=?").run(task.runId);
+      }
+      if (scenario === "repair verification interrupted")
+        service.db.db.exec(`UPDATE verification_jobs SET status='running',steps=NULL;
+          UPDATE verification_jobs SET finished=NULL`);
+      changedProfile = scenario === "repair approval changed";
+      service.close();
+      service = open();
+      if (scenario === "repair delayed") {
+        clock += 150_000;
+        expect((await tick()).campaign).toMatchObject({ active: 1, blocked: 1 });
+        expect((await cli("campaign", "status", id)).tasks![0]!.status).toBe("uncertain");
+        await git("push", origin, `HEAD:refs/heads/${handoffBranch}`);
+      }
+      if (completed.campaign?.paused) {
+        expect(repairs).toBe(0);
+        await cli("campaign", "seal", id);
+        const wait = await service.campaign({ action: "wait", campaignId, subscriber: "repair", timeoutSeconds: 0 });
+        expect(wait.drained).toBe(false);
+        await cli("campaign", "resume", id);
+        await tick();
+        if (changedProfile || scenario === "repair verification interrupted") {
+          expect((await tick()).idle).toBe(true);
+          expect((await cli("campaign", "status", id)).tasks![0]!.error).toContain(changedProfile ? "approval" : "interrupted");
+          expect(repairs).toBe(0);
+          expect(checks).toBe(1);
+          return;
+        }
+      }
       expect(repairs).toBe(1);
       expect(checks).toBe(1);
       clock += 150_000;
@@ -398,7 +522,18 @@ test.each([
       await cli("campaign", "tick", id);
       expect(checks).toBe(2);
       expect(repairs).toBe(1);
-      expect((await cli("sweep", id)).tasks?.[0]?.decision).toBe("fix");
+      const final = await cli("sweep", id);
+      expect(final.campaign?.calls).toBe(4);
+      if (scenario === "repair") {
+        expect(final.tasks?.[0]?.decision).toBe("fix");
+        expect(final.tasks?.[0]?.error).toContain("Repair limit reached");
+        expect(final.campaign?.blocked).toBe(1);
+        const events = await service.campaign({ action: "wait", campaignId: id, subscriber: "repair", timeoutSeconds: 0 });
+        expect(events.events?.filter((e) => e.kind === "verification.escalated")).toHaveLength(1);
+      } else {
+        expect(final.tasks?.[0]?.evidence?.eligible).toBe(true);
+        expect(final.campaign?.blocked).toBe(0);
+      }
       return;
     }
     expect(task.status).toBe("done");

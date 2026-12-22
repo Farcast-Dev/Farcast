@@ -25,6 +25,24 @@ Creation starts paused. The defaults allow two active tasks, five tasks total an
 
 Resume with `--background` to run a detached worker. To drive scheduling yourself, resume without that flag and call `farcast campaign tick "$campaign"` for one pass at a time. A pass may spend provider quota. You can add independent tasks while the campaign is open. Workers exit when idle. Resume in the background again after adding work to an idle queue. If the base moves and dispatch pauses, start a fresh campaign against the new base. Use `farcast campaign seal "$campaign"` when discovery ends to close intake and allow queued work to drain. Completion of a cloud task only confirms receipt of a result.
 
+## Import GitHub issues
+
+Use the CLI from a machine where `gh` can read the campaign repository. Choose a trusted GitHub login and keep the campaign paused while you inspect the queue.
+
+```bash
+farcast campaign intake "$campaign" --author alice --agent codex
+farcast campaign intake "$campaign" --author alice --agent codex --apply
+farcast campaign trial "$campaign" --json
+```
+
+Each invocation reads one page of up to 50 results. Farcast selects open issues labeled `farcast` by that author, skips pull requests and existing `issue-N` keys, and stops at the campaign's task limit. `--apply` reads GitHub again and queues the current titles and bodies. Issue text can change between calls. Review it before resuming. An active worker can pick up tasks immediately. If the import stops partway through, previously added tasks stay queued.
+
+## Preview decisions and take over
+
+`campaign trial` uses local campaign state and the configured policy. It shows next steps, blockers, remaining submission and repair limits, and time recorded for up to 20 recent verification jobs per task. It does not refresh GitHub, consume submissions or authorize delivery. The MCP equivalent is `farcast_campaign_trial`.
+
+Open the monitor's Inbox to see pending decisions and the timeline. For a completed result, run `farcast campaign takeover "$campaign" --key queries`. This pauses the entire campaign, pulls the selected commit without forcing a checkout, and reports the worktree, evidence, review findings and uncertain actions. A failed pull leaves dispatch paused. Remote sessions and in-flight operations can continue. Check campaign status before resuming.
+
 ## Wait and recover
 
 ```bash
@@ -59,6 +77,8 @@ Two additional modes each require their own preview and approval using identical
 - `--integrate RUN2,RUN3` checks the primary result with the listed commits merged in that order in a temporary checkout. Pull each result first. Use distinct completed single-attempt runs from the same repository and base. A conflict blocks verification.
 
 These modes supplement the ordinary verification check. Neither publishes a branch or replaces the required profile pass.
+
+With an approved automatic profile and `--max-repairs` above zero, the worker can send a failed verification step and exit code back to the same agent. It checks the new commit again. An interrupted submission requires reconciliation. Inspect `campaign status` for errors, repair counts and the current evidence when the limit is reached.
 
 ## Review and sweep
 
@@ -156,3 +176,7 @@ farcast campaign deliver "$campaign" --key queries --head-sha "$head"
 ```
 
 The command repeats preflight, matches the exact PR head and confirms the squash parent before running stages. A changed base can stop a rollout after GitHub has merged the PR. Each stage receives action, repo, stage, mergeSha, headSha and pr. It must deploy only that mergeSha, perform its health checks, and return matching stage and mergeSha plus `"healthy":true`. A failed or unconfirmed stage blocks subsequent stages. Rollback and provider-specific deployment logic belong to the stage programs. There is no automatic rollback or blind retry.
+
+Farcast records the merge and each stage separately. After an interruption, inspect GitHub and the campaign's `actions`, then repeat the delivery preview. A confirmed merge and completed stages can be skipped. Reconcile a stage with an uncertain outcome manually before continuing.
+
+Set `"monitor": true` inside the policy's `delivery` object before creating a campaign to check GitHub's combined check status on the squash commit after delivery. Repeat the same `deliver` command after successful delivery to refresh the check. There is no continuous polling. A regression pauses dispatch and records a proposal for human review. Pending and unknown results need another check.

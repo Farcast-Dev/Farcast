@@ -1645,6 +1645,19 @@ describe("run-scoped monitoring", () => {
 });
 
 describe("campaign commands", () => {
+  test("intake defaults to preview and requires a single agent and author", () => {
+    const args = ["campaign", "intake", "123", "--agent", "codex", "--author", "alice"];
+    expect(parseCliArgs(args)).toMatchObject({ options: { action: "intake", campaignId: "123",
+      author: "alice", agent: "codex", apply: false } });
+    expect(parseCliArgs([...args, "--apply"])).toMatchObject({ options: { apply: true } });
+    expect(() => parseCliArgs(args.slice(0, -2))).toThrow();
+    expect(() => parseCliArgs(args.map(x => x === "codex" ? "all" : x))).toThrow();
+    expect(() => parseCliArgs(["campaign", "takeover", "123"])).toThrow();
+    expect(() => parseCliArgs(["campaign", "trial", "123", "--apply"])).toThrow();
+    expect(parseCliArgs(["campaign", "takeover", "123", "--key", "api"])).toMatchObject({
+      options: { action: "takeover", campaignId: "123", key: "api" },
+    });
+  });
   test("queue, resume, verify and sweep use the same service contract and reproduce commands", async () => {
     const inputs: unknown[] = [];
     const commands: string[] = [];
@@ -1657,6 +1670,7 @@ describe("campaign commands", () => {
       ["campaign", "add", "123", "--key", "x", "--agent", "codex", "Fix typo"],
       ["campaign", "wait", "123", "--subscriber", "thread", "--timeout", "1"],
       ["sweep", "123"],
+      ["campaign", "trial", "123"],
     ]) expect((await execCli(argv, service)).exitCode).toBe(0);
     const verified = await execCli(["verify", "abc", "--approval", "digest", "--integrate", "xyz,def", "--json"], service);
     expect(verified.exitCode).toBe(1);
@@ -1666,6 +1680,7 @@ describe("campaign commands", () => {
       { action: "add", campaignId: "123", key: "x", agent: "codex", task: "Fix typo" },
       { action: "wait", campaignId: "123", subscriber: "thread", timeoutSeconds: 1 },
       { action: "sweep", campaignId: "123" },
+      { action: "trial", campaignId: "123" },
       { action: "verify", runId: "abc", approval: "digest", integrate: ["xyz", "def"] },
     ]);
     expect(commands[2]).toBe("farcast campaign wait 123 --subscriber thread --timeout 1");

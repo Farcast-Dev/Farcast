@@ -37,6 +37,7 @@ function digest(value: unknown) {
 }
 
 interface Job {
+  automatic: number;
   id: number;
   headSha: string;
   baseSha: string;
@@ -51,7 +52,7 @@ interface Job {
   benchmark: string | null;
 }
 
-function profileDigest(ctx: CampaignContext, profile?: VerificationProfile) {
+export function profileDigest(ctx: CampaignContext, profile?: VerificationProfile) {
   return digest([profile, ctx.config.compute]);
 }
 
@@ -59,7 +60,7 @@ export function evidence(ctx: CampaignContext, attemptId: string, requiredProfil
   const job = ctx.db
     .query<Job & { current: number }, [string, string]>(
       `
-    SELECT j.id, j.head_sha AS headSha, j.base_sha AS baseSha, j.profile,
+    SELECT j.id, j.automatic, j.head_sha AS headSha, j.base_sha AS baseSha, j.profile,
       j.profile_digest AS profileDigest, j.approval, j.status, j.mode, j.started, j.finished, j.steps, j.benchmark,
       (a.status='done' AND a.result_sha=j.head_sha AND a.base_sha=j.base_sha) AS current
     FROM verification_jobs j JOIN attempts a ON a.id=j.attempt_id
@@ -280,8 +281,8 @@ export async function verify(ctx: CampaignContext, input: CampaignInput) {
         return ctx.db
           .query(
             `INSERT INTO verification_jobs
-      (attempt_id,head_sha,base_sha,profile,profile_digest,approval,mode,status,started,members)
-      VALUES (?,?,?,?,?,?,?,'running',?,?)`,
+      (attempt_id,head_sha,base_sha,profile,profile_digest,approval,mode,status,started,members,automatic)
+      VALUES (?,?,?,?,?,?,?,'running',?,?,?)`,
           )
           .run(
             attemptId,
@@ -293,6 +294,7 @@ export async function verify(ctx: CampaignContext, input: CampaignInput) {
             mode,
             ctx.now(),
             JSON.stringify(members),
+            Number(Boolean(ctx.automatic)),
           ).lastInsertRowid;
       })
       .immediate();

@@ -20,6 +20,7 @@ export const campaignActions = [
   "add",
   "list",
   "status",
+  "trial",
   "pause",
   "resume",
   "seal",
@@ -70,6 +71,7 @@ export interface CampaignInput {
   complete?: boolean;
 }
 export interface CampaignSummary {
+  actions?: { action: string; state: string }[];
   automation?: string | null;
   maxCalls?: number | null;
   calls?: number;
@@ -107,6 +109,7 @@ export interface CampaignReview {
   complete: boolean;
 }
 export interface CampaignTask {
+  repairs?: number;
   instructions?: string;
   prUrl?: string;
   history?: {
@@ -138,6 +141,7 @@ export interface CampaignTask {
   overlaps: string[];
 }
 export interface CampaignResult {
+  trial?: ReturnType<typeof import("./trial.ts").trialReport>;
   campaign?: CampaignSummary;
   campaigns?: CampaignSummary[];
   tasks?: CampaignTask[];

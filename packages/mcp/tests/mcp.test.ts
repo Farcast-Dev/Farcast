@@ -22,7 +22,7 @@ import {
 import { buildCliCommandForTool, createFarcastMcpServer } from "../src/server.ts";
 
 const EXPECTED_TOOLS = [
-  "farcast_campaign_create", "farcast_campaign_add", "farcast_campaign_list", "farcast_campaign_status",
+  "farcast_campaign_create", "farcast_campaign_add", "farcast_campaign_list", "farcast_campaign_status", "farcast_campaign_trial",
   "farcast_campaign_cancel","farcast_campaign_pause", "farcast_campaign_resume", "farcast_campaign_tick", "farcast_campaign_seal",
   "farcast_campaign_wait", "farcast_campaign_ack", "farcast_campaign_resolve", "farcast_campaign_packet",
   "farcast_review", "farcast_sweep",
@@ -435,6 +435,8 @@ describe("farcast-mcp server", () => {
     } });
     expect(wait.structuredContent).toEqual({ events: [] });
     expect(recorded[0]).toBe("farcast campaign wait 123 --subscriber host --timeout 10");
+    await client.callTool({ name: "farcast_campaign_trial", arguments: { campaignId: "123" } });
+    expect(recorded.at(-1)).toBe("farcast campaign trial 123");
     const resume = await client.callTool({ name: "farcast_campaign_resume", arguments: { campaignId: "123", background: true } });
     expect(resume.structuredContent).toMatchObject({ worker: { campaignId: "123", pid: 73 } });
     await client.readResource({ uri: "farcast://campaigns" });
@@ -445,6 +447,7 @@ describe("farcast-mcp server", () => {
     expect(unsafe.isError).toBe(true);
     expect(inputs).toEqual([
       { action: "wait", campaignId: "123", subscriber: "host", timeoutSeconds: 10 },
+      { action: "trial", campaignId: "123" },
       { action: "resume", campaignId: "123" },
       { action: "list" }, { action: "status", campaignId: "123" },
     ]);

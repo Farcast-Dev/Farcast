@@ -562,6 +562,7 @@ export function createFarcastMcpServer(service: FarcastServiceApi, { startBackgr
   });
   campaignTool("list", "List local campaign summaries.", {});
   campaignTool("status", "Inspect campaign tasks, evidence and blockers.", id);
+  campaignTool("trial", "Preview campaign decisions and remaining limits without dispatching or publishing.", id);
   campaignTool("cancel","Permanently halt intake and request cancellation. Check each remote outcome.",id);
   campaignTool("pause", "Pause dispatch. Existing remote sessions continue.", id);
   campaignTool("resume", "Enable dispatch. Set background to start a detached campaign worker.", {

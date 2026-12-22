@@ -314,6 +314,7 @@ CREATE TABLE acknowledgements (
   verificationSchema,
   campaignSchema,
   automationSchema,
+  "ALTER TABLE verification_jobs ADD COLUMN automatic INTEGER NOT NULL DEFAULT 0;",
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

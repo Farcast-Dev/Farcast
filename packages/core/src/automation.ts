@@ -10,7 +10,7 @@ export interface Automation {
   base: string;
   discovery?: { command: string[]; agent: AgentName; rounds: number };
   reviewers?: Record<string, string[]>;
-  delivery?: { stages: { name: string; command: string[] }[] };
+  delivery?: { stages: { name: string; command: string[] }[]; monitor?: boolean };
 }
 export const automationSchema = `
 ALTER TABLE campaigns ADD COLUMN automation TEXT;
@@ -58,6 +58,7 @@ export function policy(
     panel.some(([n, v]) => !validName(n) || !commandOK(v)) ||
     (p.delivery &&
       (panel.length < 2 ||
+        (p.delivery.monitor !== undefined && typeof p.delivery.monitor !== "boolean") ||
         !Array.isArray(p.delivery.stages) ||
         p.delivery.stages.some((s) => !s || !validName(s.name) || !commandOK(s.command)) ||
         new Set(p.delivery.stages.map((s) => s.name)).size !== p.delivery.stages.length))
@@ -251,22 +252,16 @@ export async function deliver(
     !c.sealed ||
     c.active ||
     c.queued ||
-    c.paused ||
+    c.cancelled ||
     !t.prUrl ||
     !t.runId ||
     !t.headSha ||
     !/^[\w.-]+\/[\w.-]+$/.test(c.repo) ||
     !t.prUrl.startsWith("https://github.com/" + c.repo + "/pull/") ||
-    !/^\d+$/.test(t.prUrl.split("/").at(-1)!) ||
+    !/^[1-9]\d*$/.test(t.prUrl.slice(("https://github.com/" + c.repo + "/pull/").length)) ||
     state(ctx, c.id, "panel/" + t.runId + "/" + t.headSha) !== "complete"
   )
     reject("Delivery requires a sealed, drained, enabled campaign with a reviewed GitHub PR");
-  const ranked = await sweep(
-    ctx,
-    c,
-    tasks.map((x) => ({ ...x, prUrl: undefined })),
-  );
-  if (ranked.find((x) => x.key === t.key)?.decision !== "ship") reject("Delivery blocked by the sweep");
   const prefix = "deliver/" + t.runId + "/" + t.headSha;
   const gh = async (...args: string[]) => {
     const out = await ctx.runner.run(["gh", ...args], { timeoutMs: 60000, cwd: ctx.config.farcastHome });
@@ -283,46 +278,123 @@ export async function deliver(
         "state,headRefOid,baseRefName,baseRefOid,isDraft,reviewDecision,mergeStateStatus,mergeCommit,isCrossRepository",
       ),
     ) as Record<string, unknown>;
+  const { db } = ctx;
+  const { id } = c;
+  const { stages, monitor } = p.delivery;
+  const { prUrl, headSha } = t;
+  const mergeKey = `${prefix}/pr/${prUrl.split("/").at(-1)}`;
+  const previous = state(ctx, id, prefix);
+  const checkpoint = state(ctx, id, mergeKey);
+  const save = (key: string, value: string) =>
+    db
+      .query("INSERT OR REPLACE INTO campaign_actions(campaign,action,state) VALUES(?,?,?)")
+      .run(id, key, value);
+  let revision = c.revision;
+  const current = () =>
+    db
+      .query<{ revision: number }, [string]>(
+        "SELECT revision FROM campaigns WHERE id=? AND paused=0 AND cancelled=0",
+      )
+      .get(id)?.revision;
+  const advance = (write: () => void) =>
+    db
+      .transaction(() => {
+        if (revision == null || current() !== revision)
+          reject("Campaign changed during delivery. Repeat preflight.");
+        write();
+        revision = current();
+      })
+      .immediate();
+
+  if (previous === "complete") {
+    if (!monitor || !checkpoint || !/^[a-f0-9]{40}$/.test(checkpoint)) reject("Delivery already completed");
+    if (dryRun) return { dryRun, merged: checkpoint, stages: [], monitor };
+    return { merged: checkpoint, stages: [], health: await monitorMerge(ctx, c, t, checkpoint) };
+  }
+  if (c.paused) reject("Campaign paused. Resume before delivery.");
+  const ranked = await sweep(
+    ctx,
+    c,
+    tasks.map((x) => ({ ...x, prUrl: undefined })),
+  );
+  if (ranked.find((x) => x.key === t.key)?.decision !== "ship") reject("Delivery blocked by the sweep");
+  // Legacy attempts have no per-stage receipts. Replaying one could deploy twice.
+  if (previous && !checkpoint) reject("Delivery lacks checkpoints. Reconcile manually.");
+  for (const stage of stages) {
+    const receipt = state(ctx, id, `${prefix}/stage/${stage.name}`);
+    if (receipt && receipt !== "complete")
+      reject(`Stage ${stage.name} was already submitted. Reconcile manually before continuing.`);
+  }
   const pr = await read();
-  if (
-    pr.headRefOid !== t.headSha ||
-    pr.baseRefOid !== c.baseSha ||
-    pr.baseRefName !== c.base ||
-    pr.state !== "OPEN" ||
-    pr.isDraft !== false ||
-    pr.isCrossRepository !== false ||
-    pr.reviewDecision !== "APPROVED" ||
-    pr.mergeStateStatus !== "CLEAN"
-  )
-    reject("Expected an approved, clean, non-draft PR at the exact reviewed revisions");
-  const checks: unknown = JSON.parse(await gh("pr", "checks", t.prUrl, "--required", "--json", "bucket"));
-  if (!Array.isArray(checks) || !checks.length || checks.some((x) => x?.bucket !== "pass"))
-    reject("Required checks must pass");
-  const stages = p.delivery.stages;
-  if (c.maxCalls == null || (c.calls ?? 0) + 1 + stages.length > c.maxCalls)
-    reject("Insufficient submission budget for delivery");
-  if (dryRun) return { dryRun, stages: stages.map((s) => s.name), headSha: t.headSha };
-  if (state(ctx, c.id, prefix)) reject("Delivery already attempted. Reconcile with GitHub.");
-  const current = ctx.db
-    .query<{ revision: number }, [string]>("SELECT revision FROM campaigns WHERE id=?")
-    .get(c.id);
-  if (current?.revision !== c.revision) reject("Campaign changed during preflight");
-  let merged = "";
-  await once(ctx, c.id, prefix, 1 + stages.length, async () => {
-    await gh("pr", "merge", t.prUrl!, "--squash", "--match-head-commit", t.headSha!);
-    const result = await read();
+  if (!previous) {
+    if (
+      pr.headRefOid !== headSha ||
+      pr.baseRefOid !== c.baseSha ||
+      pr.baseRefName !== c.base ||
+      pr.state !== "OPEN" ||
+      pr.isDraft !== false ||
+      pr.isCrossRepository !== false ||
+      pr.reviewDecision !== "APPROVED" ||
+      pr.mergeStateStatus !== "CLEAN"
+    )
+      reject("Expected an approved, clean, non-draft PR at the exact reviewed revisions");
+    const checks: unknown = JSON.parse(await gh("pr", "checks", prUrl, "--required", "--json", "bucket"));
+    if (!Array.isArray(checks) || !checks.length || checks.some((x) => x?.bucket !== "pass"))
+      reject("Required checks must pass");
+    if (c.maxCalls == null || (c.calls ?? 0) + 1 + stages.length > c.maxCalls)
+      reject("Insufficient submission budget for delivery");
+    if (dryRun) return { dryRun, stages: stages.map((s) => s.name), headSha, monitor };
+    advance(() => {
+      spend(ctx, id, 1 + stages.length);
+      save(prefix, "pending");
+      save(mergeKey, "pending");
+      event(ctx, id, "automation.pending", prefix);
+    });
+  }
+  let merged: string;
+  const remaining: string[] = [];
+  let activeStage: string | undefined;
+  try {
+    if (!previous) await gh("pr", "merge", prUrl, "--squash", "--match-head-commit", headSha);
+    const result = previous ? pr : await read();
     const oid = (result.mergeCommit as { oid?: string } | null)?.oid;
-    if (result.state !== "MERGED" || result.headRefOid !== t.headSha || !oid || !/^[a-f0-9]{40}$/.test(oid))
-      reject("Merge unconfirmed. No stages started.");
-    const commit = JSON.parse(await gh("api", "repos/" + c.repo + "/commits/" + oid)) as {
-      parents?: { sha: string }[];
-    };
-    if (commit.parents?.length !== 1 || commit.parents[0]?.sha !== c.baseSha)
+    if (
+      result.state !== "MERGED" ||
+      result.headRefOid !== headSha ||
+      result.baseRefName !== c.base ||
+      result.isCrossRepository !== false ||
+      typeof oid !== "string" ||
+      !/^[a-f0-9]{40}$/.test(oid) ||
+      (checkpoint && checkpoint !== "pending" && checkpoint !== oid)
+    )
+      reject("Merge unconfirmed. Inspect GitHub; the merge will not be retried.");
+    const endpoint = `repos/${c.repo}/commits/`;
+    const commit = JSON.parse(await gh("api", endpoint + oid));
+    if (
+      !Array.isArray(commit?.parents) ||
+      commit.parents.length !== 1 ||
+      commit.parents[0]?.sha !== c.baseSha
+    )
       reject("Merge parent changed. No stages started.");
     merged = oid;
+    if (previous && JSON.parse(await gh("api", endpoint + encodeURIComponent(c.base)))?.sha !== oid)
+      reject("Base moved since merge. Reconcile release manually.");
+    if (!dryRun)
+      advance(() => {
+        save(mergeKey, oid);
+        save(prefix, "pending");
+        event(ctx, id, previous ? "delivery.resumed" : "delivery.merged", `${prUrl} ${oid}`);
+      });
     for (const stage of stages) {
-      if (!ctx.db.query("SELECT 1 FROM campaigns WHERE id=? AND paused=0 AND cancelled=0").get(c.id))
-        reject("Release paused");
+      const key = `${prefix}/stage/${stage.name}`;
+      if (state(ctx, id, key) === "complete") continue;
+      remaining.push(stage.name);
+      if (dryRun) continue;
+      advance(() => {
+        save(key, "pending");
+        event(ctx, id, "stage.pending", `${stage.name} ${oid}`);
+      });
+      activeStage = key;
       const response = await invoke(
         ctx,
         stage.command,
@@ -338,8 +410,91 @@ export async function deliver(
       );
       if (response.healthy !== true || response.mergeSha !== oid || response.stage !== stage.name)
         reject("Stage health not confirmed. Release stopped.");
-      event(ctx, c.id, "stage.healthy", stage.name + " " + oid);
+      db.transaction(() => {
+        const unchanged = current() === revision;
+        save(key, "complete");
+        event(ctx, id, "stage.healthy", stage.name + " " + oid);
+        if (unchanged) revision = current();
+      }).immediate();
+      activeStage = undefined;
     }
-  });
-  return { merged, stages: stages.map((s) => s.name) };
+    if (dryRun) return { dryRun, stages: remaining, headSha, merged, monitor };
+    advance(() => {
+      save(prefix, "complete");
+      if (monitor) save(`monitor/${t.runId}/${headSha}/${merged}`, "pending");
+      event(ctx, id, "automation.complete", prefix);
+    });
+  } catch (error) {
+    if (!dryRun)
+      db.transaction(() => {
+        if (!activeStage && current() !== revision) return;
+        if (activeStage) save(activeStage, "blocked");
+        save(prefix, "blocked");
+        db.query("UPDATE campaigns SET paused=1 WHERE id=?").run(id);
+        event(ctx, id, "automation.blocked", activeStage ?? prefix);
+      }).immediate();
+    throw error;
+  }
+  return { merged, stages: remaining, health: monitor ? await monitorMerge(ctx, c, t, merged) : undefined };
+}
+
+async function monitorMerge(ctx: CampaignContext, c: CampaignSummary, t: CampaignTask, oid: string) {
+  const key = `monitor/${t.runId}/${t.headSha}/${oid}`;
+  const before = state(ctx, c.id, key);
+  const [owner, name] = c.repo.split("/");
+  let health = "unknown";
+  try {
+    const out = await ctx.runner.run(
+      [
+        "gh",
+        "api",
+        "graphql",
+        "-f",
+        "query=query($owner:String!,$name:String!,$oid:GitObjectID!){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{oid statusCheckRollup{state}}}}}",
+        "-f",
+        `owner=${owner}`,
+        "-f",
+        `name=${name}`,
+        "-f",
+        `oid=${oid}`,
+      ],
+      { timeoutMs: 60000, cwd: ctx.config.farcastHome },
+    );
+    const response = JSON.parse(out.stdout);
+    const commit = response?.data?.repository?.object;
+    if (!out.exitCode && !out.timedOut && !response.errors && commit?.oid === oid) {
+      switch (commit.statusCheckRollup?.state) {
+        case "SUCCESS":
+          health = "healthy";
+          break;
+        case "EXPECTED":
+        case "PENDING":
+          health = "pending";
+          break;
+        case "FAILURE":
+        case "ERROR":
+          health = "regression";
+          break;
+      }
+    }
+  } catch {
+    // A failed observation is not evidence of a failed build.
+  }
+  const proposal = `${t.prUrl} ${oid}: inspect failing checks and seek human approval for a repair or revert.`;
+  ctx.db
+    .transaction(() => {
+      const prior = state(ctx, c.id, key);
+      if (prior === "regression" && (before !== prior || health !== "healthy")) health = "regression";
+      if (health === "regression") ctx.db.query("UPDATE campaigns SET paused=1 WHERE id=?").run(c.id);
+      if (prior === health) return;
+      ctx.db
+        .query("INSERT OR REPLACE INTO campaign_actions(campaign,action,state) VALUES(?,?,?)")
+        .run(c.id, key, health);
+      if (health === "regression") {
+        event(ctx, c.id, "delivery.regression", proposal);
+      } else event(ctx, c.id, `delivery.${health}`, `${t.prUrl} ${oid}`);
+    })
+    .immediate();
+  if (health === "regression") reject(`Post-merge regression on ${proposal}`);
+  return health;
 }

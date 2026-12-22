@@ -75,8 +75,12 @@ export interface UiOptions {
 export type TaskSource = { file: string } | "stdin";
 
 type WorkerFlags = { background?: boolean; notify?: "desktop" };
+type LocalCampaignAction =
+  | { action: "intake"; campaignId: string; author: string; agent: AgentName; apply: boolean }
+  | { action: "takeover"; campaignId: string; key: string };
 
 export type ParsedCommand =
+  | { kind: "command"; command: "campaign"; options: LocalCampaignAction; json: boolean; taskSource?: never }
   | { kind: "command"; command: "campaign" | "verify" | "review" | "sweep"; options: CampaignInput & WorkerFlags; taskSource?: TaskSource; json: boolean }
   | { kind: "command"; command: "start"; options: StartOptions & WorkerFlags; taskSource?: TaskSource; json: boolean }
   | { kind: "command"; command: "list"; options: ListOptions; json: boolean }
@@ -123,6 +127,9 @@ Commands:
              farcast campaign cancel <id> (pause permanently and request remote cancellation)
              farcast campaign deliver <id> --key KEY --head-sha SHA [--dry-run] (merge and release)
              farcast campaign add <id> --key KEY --agent AGENT ("task" | --task-file PATH | --task -)
+             farcast campaign intake <id> --author LOGIN --agent AGENT [--apply] (preview labeled GitHub issues)
+             farcast campaign trial <id> (preview decisions and remaining limits)
+             farcast campaign takeover <id> --key KEY (pause dispatch and pull a result)
              farcast campaign list | status <id> | pause <id> | resume <id> [--background]
              farcast campaign tick <id> (dispatch once) | seal <id> | resolve <id> --key KEY (abandon)
              farcast campaign wait <id> --subscriber NAME [--timeout SECONDS]
@@ -466,7 +473,7 @@ function assertMaxPositionals(positionals: readonly string[], max: number, comma
 const campaignFlags = {
   create: ["repo","base","handoff","objective","max-active","max-tasks","max-repairs","profile","automation","max-calls"],
   add: ["key","agent","task","task-file"],
-  list: [], status: [], pause: [], resume: ["background"], seal: [], tick: [],
+  list: [], status: [], trial: [], pause: [], resume: ["background"], seal: [], tick: [],
   wait: ["subscriber","timeout"], ack: ["subscriber","event"],
   verify: ["agent","profile","dry-run","approval","integrate","benchmark"],
   packet: ["run","key"],
@@ -476,6 +483,19 @@ const campaignFlags = {
 
 function parseCampaign(command: "campaign" | "verify" | "review" | "sweep", rest: string[], json: boolean): ParsedCommand {
   const raw = command === "campaign" ? rest.shift() : command;
+  if (raw === "intake" || raw === "takeover") {
+    const parsed = parseTokens(rest, raw === "intake"
+      ? { "--agent": { type: "string" }, "--author": { type: "string" }, "--apply": { type: "boolean" } }
+      : { "--key": { type: "string" } });
+    const campaignId = requireNonEmpty(parsed.positionals.shift(), "campaign ID");
+    assertMaxPositionals(parsed.positionals, 0, command);
+    const required = (flag: string) => requireNonEmpty(getStringFlag(parsed.flags, flag), flag);
+    const options: LocalCampaignAction = raw === "intake"
+      ? { action: raw, campaignId, author: required("--author"), agent: parseAgent(required("--agent")),
+          apply: getBooleanFlag(parsed.flags, "--apply") }
+      : { action: raw, campaignId, key: required("--key") };
+    return { kind: "command", command: "campaign", options, json: json || parsed.json };
+  }
   const action = campaignActions.find(a => a === raw);
   if (!action) usageError("Expected a campaign action. See farcast campaign --help");
   const specs: Record<string, FlagSpec> = {};

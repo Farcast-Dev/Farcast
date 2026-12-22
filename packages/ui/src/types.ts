@@ -109,6 +109,7 @@ export interface MonitorRunSummary {
 }
 
 export interface CampaignSummary {
+  actions?: { action: string; state: string }[];
   automation?:string|null; maxCalls?:number|null; calls?:number; cancelled?:boolean;
   revision?: number;
   maxRepairs?: number;

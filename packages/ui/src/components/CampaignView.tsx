@@ -167,6 +167,15 @@ export function CampaignTasks({ campaign, tasks, onSelectRun, refreshing }: {
   );
 }
 
+export async function loadCampaignTasks(id: string, signal: AbortSignal) {
+  const res = await fetch(`/api/campaign?id=${encodeURIComponent(id)}`, {
+    cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+  });
+  const body = await res.json() as { tasks?: CampaignTask[]; error?: string };
+  if (!res.ok || !Array.isArray(body.tasks)) throw new Error(body.error ?? "Unable to load campaign.");
+  return body.tasks;
+}
+
 function CampaignDetails({ campaign, live, onSelectRun }: {
   campaign: CampaignSummary;
   live: boolean;
@@ -180,12 +189,8 @@ function CampaignDetails({ campaign, live, onSelectRun }: {
     const controller = new AbortController();
     async function load() {
       try {
-        const res = await fetch(`/api/campaign?id=${encodeURIComponent(campaign.id)}`, {
-          cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
-        });
-        const body = await res.json() as { tasks?: CampaignTask[]; error?: string };
-        if (!res.ok || !Array.isArray(body.tasks)) throw new Error(body.error ?? "Unable to load campaign.");
-        if (!controller.signal.aborted) setResult({ revision, tasks: body.tasks });
+        const tasks = await loadCampaignTasks(campaign.id, controller.signal);
+        if (!controller.signal.aborted) setResult({ revision, tasks });
       } catch (err) {
         if (!controller.signal.aborted) setResult({ revision, error: String(err) });
       }
