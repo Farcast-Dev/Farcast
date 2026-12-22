@@ -1061,6 +1061,49 @@ describe("FarcastService end-to-end integration", () => {
     ).rejects.toMatchObject({ code: "NOT_FOUND" });
   });
 
+  test("exec --run preserves verdicts across fetch errors and reports earlier downloads on outage", async () => {
+    let calls = 0;
+    const harness = await createIntegrationHarness({
+      compute: {
+        configured: () => true,
+        async run(_plan, _archive, _commands, _log, _env, save) {
+          calls++;
+          if (calls === 5) throw new FarcastError("UNAVAILABLE", "offline");
+          await save!("out", calls === 2 ? null : (async function* () { yield Uint8Array.of(42); })());
+          return [{ exitCode: 0, durationMs: 1 }];
+        },
+      },
+    });
+    const started = await harness.service.start({
+      handoff: "artifacts", agent: ["claude", "codex", "agy"],
+      repo: harness.originBareRepo, base: "main", task: "Build outputs",
+    });
+    for (const attempt of started.attempts)
+      await harness.pushAgentCommit(attempt, { "source.ts": attempt.agent }, attempt.agent);
+    await harness.service.status({ runId: started.id });
+    for (const { agent } of started.attempts) await harness.service.pull({ runId: started.id, agent });
+    const opts = { runId: started.id, commands: ["build"], fetch: ["out"] };
+    const paths: string[] = [];
+    const log = (line: string) => {
+      if (!line.startsWith("Fetched: ")) return;
+      const file = line.slice("Fetched: ".length);
+      expect(path.basename(path.dirname(file))).toStartWith("farcast-output-");
+      tempDirs.push(path.dirname(file));
+      paths.push(file);
+    };
+    const result = await harness.service.exec(opts, log);
+    if (!("attempts" in result)) throw new Error("expected batch");
+    expect(result.attempts.map(a => a.outcome)).toEqual(["passed", "error", "passed"]);
+    const missing = result.attempts[1]!;
+    expect(missing.reason).toContain("regular file");
+    expect(harness.service.db.getAttempt(missing.attemptId)?.execVerdict?.passed).toBe(true);
+    expect(paths).toHaveLength(2);
+    await expect(harness.service.exec(opts, log)).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    expect(calls).toBe(5);
+    expect(paths).toHaveLength(3);
+    for (const file of paths) expect([...fs.readFileSync(file)]).toEqual([42]);
+  });
+
   test("exec --run stops on UNAVAILABLE, records per-worktree usage errors, and notes dirty checkouts", async () => {
     let calls = 0;
     let fail: FarcastError | null = null;

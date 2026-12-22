@@ -1,5 +1,6 @@
 import { ModalClient, OutboundPolicy, OutboundRoute, type Sandbox } from "modal";
-import type { ComputeProvider, StepResult } from "../../core/src/compute.ts";
+import { CHECK_OUTPUT, OutputReadError, type ComputeProvider, type StepResult } from "../../core/src/compute.ts";
+import { posix } from "node:path";
 import { FarcastError } from "../../core/src/types.ts";
 import { redactSecrets } from "../../core/src/redact.ts";
 
@@ -94,7 +95,7 @@ export function createModalProvider(createClient: () => ModalClient = () => new 
       }
     },
 
-    async run(plan, archive, commands, log, env) {
+    async run(plan, archive, commands, log, env, onFile) {
       const client = createClient();
       client.profile.imageBuilderVersion ||= "2025.06";
       const secrets = [client.profile.tokenId, client.profile.tokenSecret, ...Object.values(env ?? {})];
@@ -168,6 +169,23 @@ export function createModalProvider(createClient: () => ModalClient = () => new 
         }
         // A signal during the last command must stop the caller, not record a failed step.
         if (interrupted) throw new Error("Interrupted");
+        if (onFile && steps.every(step => step.exitCode === 0)) {
+          for (const file of plan.fetch ?? []) {
+            const remote = posix.join("/work", plan.workdir, file);
+            const status = await sandbox.exec(["sh", "-c", CHECK_OUTPUT, "sh", remote]);
+            if (await status.wait()) {
+              await onFile(file, null);
+              break;
+            }
+            if (interrupted) throw new Error("Interrupted");
+            const proc = await sandbox.exec(["cat", "--", remote], { mode: "binary" });
+            async function* chunks() {
+              yield* proc.stdout;
+              if (await proc.wait()) throw new OutputReadError("File read failed");
+            }
+            if (!(await onFile(file, chunks()))) break;
+          }
+        }
         return steps;
       } catch (error) {
         const detail = error instanceof Error ? redactSecrets(error.message, secrets) : "Unknown error";

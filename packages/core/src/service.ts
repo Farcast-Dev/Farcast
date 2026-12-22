@@ -22,6 +22,7 @@ import {
   executeCompute,
   validateExecOptions,
   type ComputeProvider,
+  type ComputeProviderName,
   type ExecAttemptResult,
   type ExecOptions,
   type ExecResult,
@@ -119,6 +120,7 @@ export const COMPARE_FILE_PATCH_MAX_BYTES = 64 * 1024;
 
 export interface FarcastServiceDependencies {
   compute?: ComputeProvider;
+  computeProviders?: Partial<Record<ComputeProviderName, ComputeProvider>>;
   config?: Partial<FarcastConfig>;
   db?: FarcastDb;
   runner?: CommandRunner;
@@ -236,7 +238,7 @@ function watcherAlive(pid: number): boolean {
 export class FarcastService implements FarcastServiceApi {
   readonly config: FarcastConfig;
   readonly db: FarcastDb;
-  private readonly compute?: ComputeProvider;
+  private readonly computeProviders: NonNullable<FarcastServiceDependencies["computeProviders"]>;
   private readonly runner: CommandRunner;
   private readonly secretStore: SecretStore;
   private readonly adapters: Record<AgentName, AgentAdapter>;
@@ -253,7 +255,7 @@ export class FarcastService implements FarcastServiceApi {
   constructor(deps: FarcastServiceDependencies = {}) {
     this.config = loadConfig(deps.config);
     ensureFarcastDirs(this.config);
-    this.compute = deps.compute;
+    this.computeProviders = { modal: deps.compute, ...deps.computeProviders };
     this.runner = deps.runner ?? new BunCommandRunner();
     this.secretStore = deps.secretStore ?? new SystemKeyringStore(this.runner);
     this.db = deps.db ?? new FarcastDb(this.config.dbPath);
@@ -420,7 +422,7 @@ export class FarcastService implements FarcastServiceApi {
 
   private campaignContext() {
     return {
-      service: this, db: this.db.db, runner: this.runner, compute: this.compute, config: this.config,
+      service: this, db: this.db.db, runner: this.runner, compute: this.computeProviders.modal, config: this.config,
       sleep: this.sleepImpl, now: () => this.nowImpl().toISOString(),
     };
   }
@@ -1722,24 +1724,27 @@ export class FarcastService implements FarcastServiceApi {
   }
 
   async exec(options: ExecOptions, log?: (line: string) => void): Promise<ExecResult | ExecRunResult> {
+    const name = options.provider ?? this.config.compute?.provider ?? "modal";
+    const provider = this.computeProviders[name];
     if (options.runId === undefined) {
       if (options.agent !== undefined) {
         throw new FarcastError("USAGE_ERROR", "--agent requires --run");
       }
-      return executeCompute(options, this.config.compute ?? {}, this.runner, this.compute, log);
+      return executeCompute(options, this.config.compute ?? {}, this.runner, provider, log);
     }
     if (options.repo !== undefined) {
       throw new FarcastError("USAGE_ERROR", "--run and --repo are mutually exclusive");
     }
     const run = this.requireRunWithAttempts(options.runId);
     const targets = this.selectAttempts(run, options.agent);
-    if (!options.dryRun && !this.compute?.configured()) {
-      throw new FarcastError("UNAVAILABLE", "Configure Modal first with modal setup");
-    }
-
     const base: ExecOptions = { ...options, runId: undefined, agent: undefined };
     // Bad options would fail the same way on every worktree: reject them before any sandbox runs.
     validateExecOptions(base, this.config.compute ?? {});
+    if (!options.dryRun && !provider?.configured()) {
+      throw new FarcastError("UNAVAILABLE", name === "modal"
+        ? "Configure Modal first with modal setup"
+        : "Configure Sail first with sail auth login or SAIL_API_KEY");
+    }
     const results: ExecAttemptResult[] = [];
     for (const attempt of targets) {
       const worktreePath = attempt.worktreePath;
@@ -1758,11 +1763,11 @@ export class FarcastService implements FarcastServiceApi {
           { ...base, repo: worktreePath },
           this.config.compute ?? {},
           this.runner,
-          this.compute,
+          provider,
           log
         );
       } catch (err) {
-        // Modal unavailable, a failed sandbox or Ctrl+C: stop before paying for further sandboxes.
+        // Stop before paying for further sandboxes if the provider is unavailable.
         if (err instanceof FarcastError && err.code === "UNAVAILABLE") throw err;
         // Anything else (e.g. this worktree's malformed package.json or missing --workdir) is per attempt.
         results.push({
@@ -1776,6 +1781,8 @@ export class FarcastService implements FarcastServiceApi {
         results.push({ ...entry, outcome: "preview", result });
         continue;
       }
+      // Preserve the locations even if a later provider outage prevents returning the batch.
+      for (const file of result.fetched ?? []) log?.(redactSecrets(`Fetched: ${file}`));
       const failedStep = result.steps.find((step) => step.exitCode !== 0);
       // keepGoing: false stops at the first failure, so a short step list also means failure.
       const passed = !failedStep && result.steps.length === base.commands.length;
@@ -1795,7 +1802,11 @@ export class FarcastService implements FarcastServiceApi {
           `exec ${passed ? "passed" : "failed"} (exit ${verdict.exitCode}, ${(verdict.durationMs / 1000).toFixed(1)}s) at ${headSha?.slice(0, 12) ?? "unknown HEAD"}${dirty ? " with uncommitted changes" : ""}`
         );
       });
-      results.push({ ...entry, outcome: passed ? "passed" : "failed", verdict, result });
+      results.push({
+        ...entry, verdict, result,
+        outcome: result.fetchError ? "error" : passed ? "passed" : "failed",
+        ...(result.fetchError ? { reason: result.fetchError } : {}),
+      });
     }
 
     if (!results.some((r) => r.outcome !== "skipped")) {
@@ -1959,10 +1970,16 @@ export class FarcastService implements FarcastServiceApi {
       });
     }
 
-    if (this.compute) {
-      const ok = this.compute.configured();
-      checks.push({ name: "modal", required: false, ok,
-        detail: ok ? "Local credentials configured (offline check)" : "Optional. Run modal setup to use farcast exec" });
+    const name = this.config.compute?.provider ?? "modal";
+    const provider = this.computeProviders[name];
+    if (this.config.compute?.invalidReason) {
+      checks.push({ name: "compute", required: false, ok: false, detail: this.config.compute.invalidReason });
+    } else if (provider) {
+      const ok = provider.configured();
+      checks.push({ name, required: false, ok,
+        detail: ok ? "Local credentials configured (offline check)"
+          : name === "modal" ? "Optional. Run modal setup to use farcast exec"
+          : "Optional. Run sail auth login or set SAIL_API_KEY to use farcast exec" });
     }
 
     // 6. Agent adapters

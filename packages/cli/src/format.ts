@@ -666,16 +666,20 @@ export function formatError(err: unknown, json: boolean): FormattedError {
   };
 }
 
-export function formatExecResult({ plan, steps, dryRun }: import("../../core/src/compute.ts").ExecResult): string {
+export function formatExecResult({ plan, steps, dryRun, fetched, fetchError }: import("../../core/src/compute.ts").ExecResult): string {
   const envKeys = plan.envKeys ?? [];
+  const range = ({ min, max }: typeof plan.cpu) => min === max ? String(max) : `${min}–${max}`;
   return [
-    `Modal ${dryRun ? "preview" : "execution"} · ${plan.image} · ${plan.cpu.min}–${plan.cpu.max} vCPU · ${plan.memoryGiB.min}–${plan.memoryGiB.max} GiB · ${plan.timeoutSeconds}s`,
+    `${plan.provider === "sail" ? "Sail" : "Modal"} ${dryRun ? "preview" : "execution"} · ${plan.image} · ${range(plan.cpu)} vCPU · ${range(plan.memoryGiB)} GiB · ${plan.timeoutSeconds}s`,
     ...(plan.setup ? [`Image setup: ${plan.setup}`] : []),
     ...(envKeys.length > 0 ? [`Env: ${envKeys.join(", ")}`] : []),
-    `HTTPS: ${plan.domains.join(", ") || "blocked"}`,
+    ...(plan.fetch?.length ? [`Fetch: ${plan.fetch.join(", ")}`] : []),
+    `HTTPS: ${plan.domains.join(", ") || "blocked"}${plan.sailApiReachable ? " (Sail API also reachable)" : ""}`,
     `Excluded (${plan.excluded.length}): ${plan.excluded.join(", ") || "none"}`,
     `Files: ${plan.files.length}`,
     ...(dryRun ? plan.files : steps.map((s, i) => `Step ${i + 1}: exit ${s.exitCode} (${s.durationMs} ms)`)),
+    ...(fetched ?? []).map(file => `Fetched: ${file}`),
+    ...(fetchError ? [`Fetch failed: ${fetchError}`] : []),
   ].join("\n");
 }
 

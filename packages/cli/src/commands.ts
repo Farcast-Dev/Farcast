@@ -524,16 +524,17 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<ExitCode> {
         if ("attempts" in result) {
           runId = result.runId;
           const count = (outcome: string) => result.attempts.filter(a => a.outcome === outcome).length;
+          const provider = result.attempts.find(a => a.result)?.result?.plan.provider ?? parsed.options.provider ?? "exec";
           if (result.attempts.some(a => a.outcome === "failed" || a.outcome === "error")) exitCode = EXIT_CODE.FAILED;
           summaryMessage = parsed.options.dryRun
-            ? `Modal dry run: ${count("preview")} previewed, ${count("skipped")} skipped`
-            : `Modal checked run: ${count("passed")} passed, ${count("failed")} failed, ${count("error")} error, ${count("skipped")} skipped`;
+            ? `${provider} dry run: ${count("preview")} previewed, ${count("skipped")} skipped`
+            : `${provider} checked run: ${count("passed")} passed, ${count("failed")} failed, ${count("error")} error, ${count("skipped")} skipped`;
           writeOut(redactSecrets(parsed.json ? formatJson(result) : formatExecRunResult(result)));
           break;
         }
-        const failed = result.steps.some(step => step.exitCode !== 0);
+        const failed = result.fetchError || result.steps.some(step => step.exitCode !== 0);
         if (failed) exitCode = EXIT_CODE.FAILED;
-        summaryMessage = result.dryRun ? "Modal dry run" : `Modal ran ${result.steps.length} steps`;
+        summaryMessage = result.dryRun ? `${result.plan.provider} dry run` : `${result.plan.provider} ran ${result.steps.length} steps`;
         writeOut(redactSecrets(parsed.json ? formatJson(result) : formatExecResult(result)));
         break;
       }

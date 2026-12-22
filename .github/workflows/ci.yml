@@ -41,6 +41,7 @@ jobs:
           ./dist/farcast --help
           ./dist/farcast --version
           test -x ./dist/farcast-mcp
+          bun scripts/check-sail-addon.ts linux-x64 ./dist/farcast
           bin="$(pwd)/dist/farcast"
           tmpdir="$(mktemp -d)"
           trap 'rm -rf "$tmpdir"' EXIT

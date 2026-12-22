@@ -130,10 +130,10 @@ export function readOptionalComputeConfig(value: unknown): ComputeConfig | undef
   }
   const compute: ComputeConfig = {};
   if (obj.provider !== undefined) {
-    if (obj.provider === "modal") {
-      compute.provider = "modal";
+    if (obj.provider === "modal" || obj.provider === "sail") {
+      compute.provider = obj.provider;
     } else {
-      return { invalidReason: 'Invalid compute.provider in config.json: only "modal" is supported' };
+      return { invalidReason: 'Invalid compute.provider in config.json: expected "modal" or "sail"' };
     }
   }
   if (obj.network !== undefined) {

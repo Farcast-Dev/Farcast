@@ -117,9 +117,9 @@ farcast compare <run> --file <path> --json   # also each attempt's patch for one
 
 Review each attempt's `worktreePath`: read the diff against the base and run the project's tests there. Then recommend a winner with reasons (correctness, tests passing, scope, diff size). Farcast disables Git hooks for its own checkout, not for Git commands you run there. Treat the code as untrusted until reviewed: don't run install scripts or binaries from it without telling the user.
 
-### Check builds and tests on Modal
+### Check builds and tests on Modal or Sail Research
 
-Use `farcast exec` from the local CLI for requested Modal checks. It works on a local checkout or a pulled worktree without starting a cloud agent. There is no MCP tool for `exec`. If credentials are missing, point the user to [Modal setup](https://github.com/Farcast-Dev/Farcast/blob/main/setup.md#modal). A dry run can still preview the upload.
+Use `farcast exec` from the local CLI. It works on a local checkout or a pulled worktree without starting a cloud agent. There is no MCP tool for `exec`. Use `--provider sail` for [Sail Research](https://github.com/Farcast-Dev/Farcast/blob/main/setup.md#sail-research) or `--provider modal` for [Modal](https://github.com/Farcast-Dev/Farcast/blob/main/setup.md#modal) in both preview and execution. A dry run works without credentials. To retrieve an output after success, add `--fetch PATH` relative to `--workdir`. Report the returned local path and treat downloaded files as untrusted.
 
 1. Set `repo` to the selected attempt’s `worktreePath`, or use `.` for the current checkout. Here `--repo` takes a local path. Preview each checkout separately.
 

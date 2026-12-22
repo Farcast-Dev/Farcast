@@ -22,6 +22,7 @@ test("verification binds approved source, profile, paired benchmarks and integra
     config: {
       farcastHome: home,
       dbPath: ":memory:",
+      compute: { provider: "sail" },
       verification: { profiles: { default: profile } },
     },
   });
@@ -110,6 +111,7 @@ test("verification binds approved source, profile, paired benchmarks and integra
         configured: () => true,
         async run(plan, archive, commands) {
           calls++;
+          expect(plan.provider).toBe("modal");
           expect(plan.domains).toEqual([]);
           const files = await runner.run(["tar", "-tzf", archive]);
           expect(files.stdout).not.toContain(".env");
@@ -120,6 +122,7 @@ test("verification binds approved source, profile, paired benchmarks and integra
     };
     const input = { action: "verify", runId: "aaaa" } as const;
     const snapshot = await verify(ctx, { ...input, dryRun: true });
+    expect(snapshot.plans[0]?.provider).toBe("modal");
     expect(snapshot.plans[0]?.excluded).toContain(".env");
     const approved = { ...input, approval: snapshot.approval };
     profile.commands = ["true"];

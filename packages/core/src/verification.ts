@@ -196,6 +196,7 @@ export async function verify(ctx: CampaignContext, input: CampaignInput) {
     const inputs = [];
     const members = [headSha];
     const opts = (repo: string, dryRun: boolean) => ({
+      provider: "modal" as const,
       repo,
       commands,
       image: settings.image,
