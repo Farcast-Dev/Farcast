@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { executeCompute, type ComputeConfig, type ExecOptions } from "../src/compute.ts";
+import { executeCompute, OutputReadError, type ComputeConfig, type ExecOptions } from "../src/compute.ts";
 import { loadConfig, readOptionalComputeConfig, saveConfig } from "../src/config.ts";
 import type { CommandRunner } from "../src/exec.ts";
 import { redactSecrets } from "../src/redact.ts";
@@ -42,6 +42,7 @@ function makeFakeRepo(files: Record<string, string> = { "README.md": "hello\n" }
           timedOut: false,
         };
       }
+      if (cmd[0] === "tar") return { exitCode: 0, stdout: "", stderr: "", timedOut: false };
       return { exitCode: 1, stdout: "", stderr: "unexpected command", timedOut: false };
     },
   };
@@ -76,6 +77,84 @@ afterEach(() => {
     const dir = tempDirs.pop();
     if (dir) fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("Sail preview shows fixed limits and protects local credentials", async () => {
+  const { root, runner } = makeFakeRepo({ ".sail/config": "private", "package.json": "{}" });
+  const opts = { repo: root, dryRun: true, commands: [] };
+  const config = { provider: "sail" } as const;
+  const { plan } = await executeCompute(opts, config, runner);
+  expect(plan).toMatchObject({
+    provider: "sail", domains: ["registry.npmjs.org"], sailApiReachable: true, excluded: [".sail/config"],
+    cpu: { min: 16, max: 16 }, memoryGiB: { min: 32, max: 32 },
+  });
+  expect((await executeCompute({ ...opts, provider: "modal" }, config, runner)).plan.provider).toBe("modal");
+  for (const bad of [{ cpu: 3 }, { memoryGiB: 8 }, { env: { SAIL_API_KEY: "dummy" } }])
+    await expectUsageError(() => executeCompute({ ...opts, ...bad }, config, runner));
+  expect(redactSecrets("SAIL_API_KEY=private")).not.toContain("private");
+  await expect(executeCompute({ repo: root, commands: ["true"] }, config, runner)).rejects.toThrow("sail auth login");
+});
+
+test("downloads stay outside the checkout and only requested files are accepted", async () => {
+  const { root, runner } = makeFakeRepo();
+  const opts = { repo: root, commands: ["build"], fetch: ["dist/app", "dist/app"] };
+  for (const file of ["", "../app", "/etc/passwd", "a//b", "./file", ".git/config", "dir\\.env", "x\nb"])
+    await expectUsageError(() => executeCompute({ ...opts, fetch: [file], dryRun: true }, {}, runner));
+  const run = (name?: string) => executeCompute(opts, {}, runner, {
+    configured: () => true,
+    async run(plan, _archive, _commands, _log, _env, save) {
+      expect(plan.fetch).toEqual(["dist/app"]);
+      if (name) await save!(name, (async function* () { yield Uint8Array.of(0); yield Uint8Array.of(255); })());
+      return [{ exitCode: 0, durationMs: 1 }];
+    },
+  });
+  await expect(run("../app")).rejects.toThrow("Unexpected download");
+  expect((await run()).fetchError).toContain("did not return");
+  const result = await run("dist/app");
+  const target = result.fetched![0]!;
+  const dir = path.dirname(path.dirname(target));
+  expect(path.basename(dir)).toStartWith("farcast-output-");
+  tempDirs.push(dir);
+  expect(target.startsWith(root)).toBe(false);
+  expect([...fs.readFileSync(target)]).toEqual([0, 255]);
+  expect(fs.statSync(target).mode & 0o777).toBe(0o600);
+});
+
+test("only file-specific stream errors preserve the command result", async () => {
+  const { root, runner } = makeFakeRepo();
+  const run = (error: Error) => executeCompute({ repo: root, commands: ["build"], fetch: ["app"] }, {}, runner, {
+    configured: () => true,
+    async run(_plan, _archive, _commands, _log, _env, save) {
+      await save!("app", (async function* () { yield Uint8Array.of(1); throw error; })());
+      return [{ exitCode: 0, durationMs: 1 }];
+    },
+  });
+  expect((await run(new OutputReadError())).fetchError).toContain("Could not download app");
+  await expect(run(new Error("offline"))).rejects.toMatchObject({ code: "UNAVAILABLE" });
+});
+
+test("an oversized stream closes early and discards all partial downloads", async () => {
+  const { root, runner } = makeFakeRepo();
+  let closed = false;
+  async function* oversized() {
+    try {
+      yield Uint8Array.of(1);
+      yield new Uint8Array(256 * 1024 * 1024);
+      throw new Error("read past cap");
+    } finally {
+      closed = true;
+    }
+  }
+  const result = await executeCompute({ repo: root, commands: ["build"], fetch: ["app"] }, {}, runner, {
+    configured: () => true,
+    async run(_plan, _archive, _commands, _log, _env, save) {
+      expect(await save!("app", oversized())).toBe(false);
+      return [{ exitCode: 0, durationMs: 1 }];
+    },
+  });
+  expect(closed).toBe(true);
+  expect(result.fetchError).toContain("256 MiB");
+  expect(result.fetched).toBeUndefined();
 });
 
 describe("executeCompute env validation", () => {

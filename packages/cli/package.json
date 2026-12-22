@@ -9,6 +9,7 @@
     "@farcast/core": "workspace:*",
     "@farcast/ui": "workspace:*",
     "@farcast/modal": "workspace:*",
+    "@farcast/sail": "workspace:*",
     "@farcast/runtime": "workspace:*"
   }
 }

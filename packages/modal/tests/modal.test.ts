@@ -117,7 +117,16 @@ describe("createModalProvider", () => {
           createdEnv = opts.env;
           return {
             filesystem: { copyFromLocal: async () => {} },
-            exec: async (cmd: string[]) => {
+            exec: async (cmd: string[], options?: { mode?: string }) => {
+              if (cmd[2]?.includes("realpath")) {
+                expect(cmd[4]).toBe("/work/app/dist/output");
+                return { wait: async () => 0 };
+              }
+              if (cmd[0] === "cat") {
+                expect(options?.mode).toBe("binary");
+                expect(cmd[2]).toBe("/work/app/dist/output");
+                return { wait: async () => 0, stdout: [Uint8Array.of(255)] };
+              }
               if (cmd[2]?.includes("tar xzf")) {
                 return { wait: async () => 0, stdout: streamOf([]), stderr: streamOf([]) };
               }
@@ -141,11 +150,17 @@ describe("createModalProvider", () => {
     const provider = createModalProvider(() => fakeClient);
     const logs: string[] = [];
     const steps = await provider.run(
-      samplePlan,
+      { ...samplePlan, workdir: "app", fetch: ["dist/output"] },
       "/tmp/src.tar.gz",
       ["echo test"],
       (line) => logs.push(line),
       { APP_URL: "https://secret.example.test" },
+      async (file, bytes) => {
+        expect(terminated).toBe(false);
+        expect(file).toBe("dist/output");
+        expect(await Array.fromAsync(bytes!)).toEqual([Uint8Array.of(255)]);
+        return true;
+      },
     );
 
     expect(steps).toHaveLength(1);

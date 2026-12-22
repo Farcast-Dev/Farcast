@@ -87,7 +87,7 @@ The most common defect in this repo is a change that works on one surface and dr
 ## Where code lives
 
 - `packages/core/` (`@farcast/core`) — zero-dependency core: `campaign.ts`, `verification.ts`, `sweep.ts`, `config.ts`, `db.ts` (`bun:sqlite` + invocation telemetry), `keyring.ts`, `redact.ts`, `prompt.ts`, `exec.ts`, `git.ts` (bare cache + detached worktrees + `gh` ship), `artifacts.ts` (HTTP API + GitHub handoff), `artifacts-cf-cli.ts` (`cf` CLI fallback), `adapters/{claude,codex,agy,kiro}.ts`, `service.ts`, `service-api.ts`, `types.ts`.
-- `packages/modal/` (`@farcast/modal`) implements the optional `ComputeProvider` for CLI-only `farcast exec` and verification. Keep SDK authentication local, snapshot filtering in `packages/core/src/compute.ts`, and command bodies out of telemetry. Never run a remote command locally on failure.
+- `packages/modal/` and `packages/sail/` implement `ComputeProvider` for CLI-only `farcast exec`. Campaign verification uses Modal only. Keep SDK authentication local, snapshot filtering and download destinations in `packages/core/src/compute.ts`, and command bodies out of telemetry. Never run a remote command locally on failure.
 - `packages/runtime/` (`@farcast/runtime`) — Effect v4 scheduling, detached worker startup and desktop delivery shared by CLI and MCP. Keep Effect out of core.
 - `packages/cli/` (`@farcast/cli`) — `args.ts`, `commands.ts`, `format.ts`, `index.ts` (25 CLI commands + `--json` + exit codes).
 - `packages/mcp/` (`@farcast/mcp`) — `server.ts`, `index.ts` (stdio JSON-RPC server exposing 32 tools + 4 resources + exact CLI reproducers).

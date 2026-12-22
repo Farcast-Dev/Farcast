@@ -49,8 +49,8 @@ jobs:
             fi
           done
 
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
+      - name: Install dependencies including cross-target Sail addons
+        run: bun install --frozen-lockfile --os='*' --cpu='*'
 
       - name: Typecheck
         run: bun run typecheck
@@ -69,7 +69,9 @@ jobs:
             out="build/$target"
             mkdir -p "$out"
             bun build --compile --minify --no-compile-autoload-dotenv --no-compile-autoload-bunfig --target="bun-$target" \
+              --external '@sailresearch/sdk-linux-*-musl' \
               packages/cli/src/index.ts --outfile "$out/farcast"
+            bun scripts/check-sail-addon.ts "$target" "$out/farcast"
             bun build --compile --minify --no-compile-autoload-dotenv --no-compile-autoload-bunfig --target="bun-$target" \
               packages/mcp/src/index.ts --outfile "$out/farcast-mcp"
           done

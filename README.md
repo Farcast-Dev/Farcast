@@ -52,7 +52,7 @@ farcast compare abc123
 
 Review the changes in the worktree printed by `pull`. Run `farcast ship abc123 --agent codex` to open a draft pull request.
 
-<img src="site/public/logos/modal.svg" width="20" height="20" alt="Modal" align="absmiddle"> **[Build checks with Modal](#remote-builds-with-modal)** · Run builds, tests, type checks and lint in a disposable sandbox with `farcast exec`. Start from your own working tree or an agent’s pulled changes. Your Modal login stays local.
+<img src="site/public/logos/modal.svg" width="20" height="20" alt="Modal" align="absmiddle"> **[Build checks with Modal or Sail Research](#remote-builds)** · Run builds, tests, type checks and lint in a disposable sandbox with `farcast exec`. Start from your own working tree or an agent’s pulled changes. Your login stays local.
 
 [CLI reference](#cli-reference) · [MCP clients](setup.md#mcp-clients) · [Agent skill](setup.md#agent-skill) · [Configuration](setup.md#configuration) · [Optional setup](setup.md#optional-setup)
 
@@ -71,9 +71,20 @@ farcast campaign status "$campaign"
 
 The host can supply tasks and reviews or use [local automation policies](docs/campaigns.md#optional-automation) to discover tasks, run independent review panels and verify on native runners. Configure [verification profiles](setup.md#verification-profiles) for reproducible Modal checks. Use `farcast sweep "$campaign"` to rank results and flag overlap before deciding which drafts to publish. Use `campaign cancel` to halt dispatch. Merging and staged rollouts require separate CLI authorization with `campaign deliver`.
 
-## Remote builds with Modal
+<a id="remote-builds-with-modal"></a>
 
-[Set up Modal and review what gets uploaded](setup.md#modal) before running checks on private code.
+## Remote builds
+
+Choose [Modal](setup.md#modal) (default) or [Sail Research](setup.md#sail-research). Review the dry run before uploading private code.
+
+```sh
+farcast exec --provider sail --fetch dist/app.js --dry-run
+farcast exec --provider sail --fetch dist/app.js -- "npm ci" "npm run build"
+```
+
+On either provider, repeat `--fetch` for each regular file relative to `--workdir`. Each file must be at most 256 MiB. Farcast rejects symlinks. After all steps pass, Farcast saves the files in a new private temporary directory and prints their paths (`fetched` in JSON). Move files you want to keep. Downloads have no execute permission. Inspect them before running them.
+
+If a file is missing or too large, Farcast discards that worktree's partial downloads and exits 1 (`fetchError` in JSON). With `--run`, Farcast records the command verdict, marks the download as an error and continues with the next worktree. It prints completed download paths to stderr as it goes in case a later outage stops the run.
 
 The snapshot excludes sensitive filenames by default. For a reviewed, tracked JS or TS fixture such as `packages/fakes/seed/secrets.ts`, add `--include-source packages/fakes/seed/secrets.ts` to both the preview and execution. Inspect the working file first. This exception only accepts exact tracked source paths named `secret` or `secrets` outside sensitive directories. Never include credentials.
 
@@ -92,7 +103,9 @@ farcast exec --run abc123 --agent claude -- "bun install --frozen-lockfile" "bun
 
 If a check fails, send Claude a sanitized summary with `farcast followup`. Run `farcast wait`, pull the new commit and rerun the checks. Pulling replaces the worktree, so save any local edits first. The same workflow works for Codex, Antigravity and Kiro.
 
-Execution stops at the first failure unless you pass `--keep-going`. Logs stream to stderr. With `--json`, stdout contains `plan`, `dryRun` and ordered `steps` with each remote `exitCode` and `durationMs`; with `--run` it contains `runId` and `attempts`, each with an `outcome` (`passed`, `failed`, `skipped`, `error` or `preview`), its `verdict` and that worktree's `result`. CLI exit codes are 0 for success, 1 for failed steps, 2 for usage errors and 4 for Modal availability errors. With `--run`, invalid options exit 2 before any sandbox starts; a worktree-specific problem (such as a malformed `package.json` or a missing `--workdir` in that worktree) is reported as that attempt's `error` and exits 1 after the others run; a Modal availability error or Ctrl+C stops at once with exit 4. No local fallback runs your commands. Override the default image builder with `MODAL_IMAGE_BUILDER_VERSION` if needed.
+Execution stops at the first failure unless you pass `--keep-going`. Modal streams logs to stderr. Sail writes them to stderr after each command. With `--json`, stdout contains `plan`, `dryRun` and ordered `steps` with each remote `exitCode` and `durationMs`. With `--run` it contains `runId` and `attempts`, each with an `outcome` (`passed`, `failed`, `skipped`, `error` or `preview`), its `verdict` and that worktree's `result`.
+
+CLI exit codes are 0 for success, 1 for failed steps, 2 for usage errors and 4 for provider availability errors. With `--run`, invalid options exit 2 before any sandbox starts. A worktree-specific problem (such as a malformed `package.json` or a missing `--workdir`) appears as that attempt's `error` and exits 1 after the others run. A provider error or Ctrl+C stops the run with exit 4. Farcast never retries commands locally. For Modal, override the default image builder with `MODAL_IMAGE_BUILDER_VERSION` if needed.
 
 ## CLI Reference
 
@@ -126,7 +139,7 @@ Execution stops at the first failure unless you pass `--keep-going`. Logs stream
 | `open` | `farcast open <run> --agent NAME` | Open a trusted provider session URL or print fallback instructions. |
 | `followup` | `farcast followup <run> "<message>" [--agent <claude\|codex\|agy\|kiro>]` | Send a follow-up prompt to an attempt, finished or not (or all attempts in a run). Messages may not start with `-`. The attempt is done again only when the agent pushes a newer commit. |
 | `stop` | `farcast stop <run> [--agent <claude\|codex\|agy\|kiro>]` | Mark attempts stopped locally and end the local `agy` CLI. Remote sessions keep running; cancel them in the vendor’s app (for Kiro, stop or delete the session in Kiro web or the IDE). Finished attempts, and follow-ups to them, keep their previous result |
-| `exec` | `farcast exec [--repo DIR \| --run <run> [--agent <agent>]] [--env KEY=VALUE]... [--dry-run] -- "command" ...` | Run [build checks on Modal](#remote-builds-with-modal) on a local checkout or on a run's pulled worktrees, recording a verdict per attempt (CLI only) |
+| `exec` | `farcast exec [--provider modal\|sail] [--repo DIR \| --run <run> [--agent <agent>]] [--env KEY=VALUE]... [--fetch PATH]... [--dry-run] -- "command" ...` | Run [build checks](#remote-builds) on a local checkout or on a run's pulled worktrees, recording a verdict per attempt (CLI only) |
 | `pull` | `farcast pull <run> [--agent <claude\|codex\|agy\|kiro>] [--force]` | Fetch completed commit(s) into isolated local detached Git worktree(s). Refuses to replace a checkout with uncommitted changes or local commits unless `--force` |
 | `wait` | `farcast wait <run> [--timeout <sec>] [--interval <sec>] [--agent <claude\|codex\|agy\|kiro>]` | Block until the run's attempt(s) reach a terminal state. Watches for the pushed result, every 15s backing off to every 2 min (`--interval` fixes the rate); asks agent CLIs at most every 10 min, and never once the result is pushed |
 | `compare` | `farcast compare <run> [--file <path>]` | Show a side-by-side diff summary across attempts against the merge-base with the base: commits, files changed, insertions, deletions, files changed by every attempt or only one, and the latest `exec --run` verdict. `--file` adds each attempt's patch for one file (capped at 64 KiB per attempt) |
@@ -337,6 +350,7 @@ packages/
 ├── core/   # @farcast/core — config, SQLite DB (+ telemetry), keyring, Artifacts clients (HTTP API + `cf` CLI), git worktrees, adapters, service
 ├── cli/    # @farcast/cli  — arg parser, formatters and CLI commands (including `farcast ui`)
 ├── modal/  # @farcast/modal — Modal sandbox provider for `farcast exec` and verification
+├── sail/   # @farcast/sail — Sail Research provider for `farcast exec`
 ├── runtime/ # @farcast/runtime — Effect v4 run workers and desktop delivery
 ├── mcp/    # @farcast/mcp  — stdio MCP server (33 tools + 4 resources + invocation telemetry)
 └── ui/     # @farcast/ui   — coss/ui + React 19 live monitor dashboard and Bun HTTP/SSE server

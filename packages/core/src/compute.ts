@@ -5,8 +5,10 @@ import type { CommandRunner } from "./exec.ts";
 import { redactSecrets } from "./redact.ts";
 import { FarcastError, type AgentName, type ExecVerdict } from "./types.ts";
 
+export type ComputeProviderName = "modal" | "sail";
+
 export interface ComputeConfig {
-  provider?: "modal";
+  provider?: ComputeProviderName;
   cpu?: { min: number; max: number };
   memoryGiB?: { min: number; max: number };
   timeoutSeconds?: number;
@@ -16,6 +18,8 @@ export interface ComputeConfig {
 }
 
 export interface ExecOptions {
+  provider?: ComputeProviderName;
+  fetch?: string[];
   repo?: string;
   /** Run the commands on each pulled worktree of this run (unique prefix allowed); excludes repo. */
   runId?: string;
@@ -39,6 +43,11 @@ export interface StepResult {
   durationMs: number;
 }
 
+export const MAX_FETCH_BYTES = 256 * 1024 * 1024;
+export const CHECK_OUTPUT = 'test -f "$1" && test "$(realpath -e -- "$1")" = "$1"';
+export class OutputReadError extends Error {}
+export type SaveOutput = (file: string, stream: AsyncIterable<Uint8Array> | null) => Promise<boolean>;
+
 export interface ComputeProvider {
   configured(): boolean;
   run(
@@ -47,6 +56,7 @@ export interface ComputeProvider {
     commands: string[],
     log: (line: string) => void,
     env?: Record<string, string>,
+    onFile?: SaveOutput,
   ): Promise<StepResult[]>;
 }
 
@@ -55,7 +65,7 @@ function invalid(message: string): never {
 }
 
 const sensitive =
-  /^(?:\.env.*|.*\.env|\.dev\.vars.*|.*\.(?:pem|key|p12|pfx|jks|keystore|crt|secret|secrets|tfvars|tfstate.*|sqlite3?|db)|id_(?:rsa|ed25519|ecdsa|dsa).*|\.npmrc|\.yarnrc.*|\.pypirc|\.netrc|\.pgpass|\.?credentials.*|.*service[-_]?account.*\.json|\.?secrets?\..*|auth\.json|\.git-credentials|settings\.local\.json|oauth.*\.json|tokens?\.json|hosts\.yml|\.modal\.toml|\.git|\.ssh|\.aws|\.gnupg|\.config|\.kube|\.docker|\.claude|\.codex|\.farcast|\.gcloud|\.azure)$/i;
+  /^(?:\.env.*|.*\.env|\.dev\.vars.*|.*\.(?:pem|key|p12|pfx|jks|keystore|crt|secret|secrets|tfvars|tfstate.*|sqlite3?|db)|id_(?:rsa|ed25519|ecdsa|dsa).*|\.npmrc|\.yarnrc.*|\.pypirc|\.netrc|\.pgpass|\.?credentials.*|.*service[-_]?account.*\.json|\.?secrets?\..*|auth\.json|\.git-credentials|settings\.local\.json|oauth.*\.json|tokens?\.json|hosts\.yml|\.modal\.toml|\.sail|\.git|\.ssh|\.aws|\.gnupg|\.config|\.kube|\.docker|\.claude|\.codex|\.farcast|\.gcloud|\.azure)$/i;
 
 const RESERVED_ENV_KEYS = new Set([
   "PATH",
@@ -77,6 +87,7 @@ const RESERVED_ENV_KEYS = new Set([
 ]);
 
 const SENSITIVE_ENV_PREFIXES = [
+  "SAIL_",
   "MODAL_",
   "CLOUDFLARE_",
   "FARCAST_",
@@ -167,11 +178,15 @@ export function validateExecOptions(opts: ExecOptions, config: ComputeConfig) {
   if (opts.commands.some((c) => !c.trim() || redactSecrets(c) !== c))
     invalid("Empty command or suspected credential in command");
   if (config.invalidReason) invalid(config.invalidReason);
-  if (
-    (config.provider && config.provider !== "modal") ||
-    (config.network && config.network !== "registry-only")
-  )
-    invalid("Only Modal with registry-only networking is supported");
+  const provider = opts.provider ?? config.provider ?? "modal";
+  if (provider !== "modal" && provider !== "sail") invalid("Use --provider modal or sail");
+  if (config.network && config.network !== "registry-only") invalid("Only registry-only networking is supported");
+  const fetch = [...new Set(opts.fetch)];
+  for (const file of fetch) {
+    if (/[\\\x00-\x1f\x7f]/.test(file) || redactSecrets(file) !== file ||
+      file.split("/").some(part => !part || part === "." || part === ".." || sensitive.test(part)))
+      invalid("Use a non-sensitive file path relative to --workdir with --fetch");
+  }
   const workdir = opts.workdir ?? ".";
   const normalizedWorkdir = path.posix.normalize(workdir).replace(/\/+$/, "") || ".";
   if (
@@ -191,11 +206,24 @@ export function validateExecOptions(opts: ExecOptions, config: ComputeConfig) {
     invalid("Use exact hostnames with --allow");
   if (opts.image !== undefined && !/^[a-z0-9][a-z0-9./_:@-]*$/i.test(opts.image))
     invalid("Invalid image reference");
+  const cpu = range(config.cpu, opts.cpu, 4, 16);
+  const memoryGiB = range(config.memoryGiB, opts.memoryGiB, 16, 32);
+  if (provider === "sail") {
+    // Sail rounds up to powers of two. Never silently exceed the operator's cap.
+    if (cpu.max > 64 || !Number.isInteger(Math.log2(cpu.max)))
+      invalid("Sail requires a power-of-two CPU limit from 1 to 64");
+    if (memoryGiB.max < 16 || memoryGiB.max > 256 || !Number.isInteger(Math.log2(memoryGiB.max)))
+      invalid("Sail requires a power-of-two memory limit from 16 to 256 GiB");
+    cpu.min = cpu.max;
+    memoryGiB.min = memoryGiB.max;
+  }
   return {
+    provider,
+    fetch,
     workdir: normalizedWorkdir,
     timeoutSeconds,
-    cpu: range(config.cpu, opts.cpu, 4, 16),
-    memoryGiB: range(config.memoryGiB, opts.memoryGiB, 16, 32),
+    cpu,
+    memoryGiB,
     env: parseEnv(opts.env),
   };
 }
@@ -224,10 +252,12 @@ function makePlan(
   const detected = pinned ? { image: opts.image!, domains: [], setup: "" } : stack(root, files);
   const domains = [...new Set([...detected.domains, ...(opts.allow ?? [])])];
   return {
-    provider: "modal",
+    provider: checked.provider,
+    ...(checked.fetch.length ? { fetch: checked.fetch } : {}),
     files,
     excluded,
     domains,
+    ...(checked.provider === "sail" ? { sailApiReachable: domains.length > 0 } : {}),
     envKeys: Object.keys(checked.env),
     workdir,
     timeoutSeconds,
@@ -240,7 +270,13 @@ function makePlan(
 }
 
 export type ComputePlan = ReturnType<typeof makePlan>;
-export type ExecResult = { plan: ComputePlan; dryRun: boolean; steps: StepResult[] };
+export type ExecResult = {
+  plan: ComputePlan;
+  dryRun: boolean;
+  steps: StepResult[];
+  fetched?: string[];
+  fetchError?: string;
+};
 
 export interface ExecAttemptResult {
   attemptId: string;
@@ -305,9 +341,49 @@ export async function executeCompute(
   const plan = makePlan(opts, config, checked, root, files, excluded, pinned);
   if (opts.dryRun) return { plan, dryRun: true, steps: [] };
   if (!provider?.configured())
-    throw new FarcastError("UNAVAILABLE", "Configure Modal first with modal setup");
+    throw new FarcastError("UNAVAILABLE", plan.provider === "sail"
+      ? "Configure Sail first with sail auth login or SAIL_API_KEY"
+      : "Configure Modal first with modal setup");
   if (!files.length) invalid("No eligible files to upload");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "farcast-exec-"));
+  let output: string | undefined;
+  const fetched: string[] = [];
+  const pending = new Set(plan.fetch);
+  let fetchError: string | undefined;
+  const save: SaveOutput = async (file, stream) => {
+    if (!pending.delete(file)) throw new FarcastError("UNAVAILABLE", "Unexpected download from sandbox");
+    if (!stream) {
+      fetchError = `Expected a regular file without symlinks: ${file}`;
+      return false;
+    }
+    try {
+      // Never follow a path inside an agent-controlled checkout.
+      output ??= fs.mkdtempSync(path.join(os.tmpdir(), "farcast-output-"));
+      const target = path.join(output, file);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      const fd = fs.openSync(target, "wx", 0o600);
+      try {
+        let size = 0;
+        for await (const chunk of stream) {
+          size += chunk.byteLength;
+          if (size > MAX_FETCH_BYTES) {
+            fetchError = `Output exceeds 256 MiB: ${file}`;
+            return false;
+          }
+          fs.writeFileSync(fd, chunk);
+        }
+      } finally {
+        fs.closeSync(fd);
+      }
+      fetched.push(target);
+      return true;
+    } catch (error) {
+      // Transport failures and local disk errors should stop the batch.
+      if (!(error instanceof OutputReadError)) throw error;
+      fetchError = `Could not download ${file}`;
+      return false;
+    }
+  };
   try {
     const archive = path.join(dir, "src.tar.gz");
     const tar = await runner.run(["tar", "-czf", archive, "--no-recursion", "--null", "-T", "-"], {
@@ -324,6 +400,7 @@ export async function executeCompute(
         opts.commands,
         (line) => log(redactSecrets(line, envValues)),
         env,
+        plan.fetch ? save : undefined,
       );
     } catch (error) {
       if (error instanceof FarcastError) {
@@ -335,8 +412,15 @@ export async function executeCompute(
         redactSecrets(error instanceof Error ? error.message : String(error), envValues),
       );
     }
+    if (plan.fetch && steps.length === opts.commands.length && steps.every(step => step.exitCode === 0)) {
+      if (fetchError || pending.size)
+        return { plan, dryRun: false, steps, fetchError: fetchError ?? "Sandbox did not return all requested files" };
+      output = undefined;
+      return { plan, dryRun: false, steps, fetched };
+    }
     return { plan, dryRun: false, steps };
   } finally {
+    if (output) fs.rmSync(output, { recursive: true, force: true });
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }

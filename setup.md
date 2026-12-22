@@ -136,7 +136,7 @@ farcast compare abc123
 
 ## Optional setup
 
-[Modal](#modal) · [Verification profiles](#verification-profiles) · [Antigravity (experimental)](#experimental-antigravity) · [Kiro](#kiro) · [Installation options](#installation-options) · [Configuration](#configuration) · [MCP clients](#mcp-clients) · [Cloudflare Artifacts (experimental)](#experimental-cloudflare-artifacts)
+[Modal](#modal) · [Sail Research](#sail-research) · [Verification profiles](#verification-profiles) · [Antigravity (experimental)](#experimental-antigravity) · [Kiro](#kiro) · [Installation options](#installation-options) · [Configuration](#configuration) · [MCP clients](#mcp-clients) · [Cloudflare Artifacts (experimental)](#experimental-cloudflare-artifacts)
 
 ### Modal
 
@@ -170,7 +170,24 @@ Defaults are 4–16 vCPUs, 16–32 GiB and 900 seconds. CPU and memory flags set
 }
 ```
 
-See [remote builds](README.md#remote-builds-with-modal) for checking a pulled worktree.
+See [remote builds](README.md#remote-builds) for checking a pulled worktree and downloading outputs.
+
+### Sail Research
+
+Sign in once with `sail auth login` or set a user-scoped `SAIL_API_KEY` in the local environment. Farcast uses the [Sail TypeScript SDK](https://docs.sailresearch.com/reference/typescript-sdk) and creates private Sailboxes. Organization keys cannot create them. Keep the key out of commands and `--env`.
+
+```sh
+farcast exec --provider sail --dry-run --fetch dist/app.js
+farcast exec --provider sail --fetch dist/app.js -- "npm ci" "npm run build"
+```
+
+Review the same source exclusions as for Modal. Each run uses a fresh Sailbox. The allowlist includes detected registries and any exact hosts you add with `--allow`. [Sail also allows its own API](https://docs.sailresearch.com/sailboxes-egress-policy) whenever the box has network access. With no hosts, Farcast disables networking entirely. Image preparation uses the network before the source upload.
+
+Sail uses the upper limits from the compute configuration (16 vCPUs and 32 GiB by default). Use powers of two for `--cpu` (1 to 64) and `--memory` (16 to 256 GiB). Sail returns logs after each command and flags truncated output.
+
+Image preparation has its own timeout. Once Sail creates the box, capacity waits, source upload and commands share the `--timeout` budget. A command timeout returns exit code 124 in the step result. Farcast reserves 30 extra seconds of box lifetime for cleanup. During setup, Ctrl+C waits for the pending SDK call to return so Farcast can terminate a newly created box.
+
+Set `compute.provider` to `"sail"` in `~/.farcast/config.json` to make Sail the default for manual checks. `--provider modal` overrides it for one run. Campaign verification still uses Modal.
 
 ### Verification profiles
 

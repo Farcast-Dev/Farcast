@@ -220,12 +220,15 @@ Commands:
   logs       Show attempt events and recent captured output
              farcast logs <run> [--agent <claude|codex|agy|kiro>] [--limit <n>]
 
-  exec       Run shell commands in a disposable Modal sandbox (modal setup)
+  exec       Run shell commands in a disposable sandbox
              farcast exec [--repo DIR | --run <run> [--agent <claude|codex|agy|kiro>]]
+               [--provider <sail|modal>] [--fetch PATH]...
                [--workdir DIR] [--dry-run] [--keep-going] [--include-source PATH]...
                [--image IMAGE] [--allow HOST]... [--env KEY=VALUE]... [--cpu VCPU]
                [--memory GiB] [--timeout SECONDS] [--json] -- "command" ["command"...]
              Uploads eligible working files, including untracked files. Review --dry-run first.
+             --provider overrides compute.provider (default: modal).
+             Repeat --fetch for files relative to --workdir. Downloads go to a private temp directory.
              --run checks each pulled worktree of a run in turn and records a pass/fail verdict.
 
   doctor     Verify local environment, Cloudflare Artifacts, GitHub, and agent CLIs
@@ -1038,10 +1041,12 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
       const allow: string[] = [];
       const includeSource: string[] = [];
       const envEntries: string[] = [];
+      const fetch: string[] = [];
       const string = { type: "string" } as const;
       const parsed = parseTokens(split < 0 ? rest : rest.slice(0, split), {
         "--repo": string, "--run": string, "--agent": string, "--workdir": string, "--image": string,
-        "--cpu": string, "--memory": string, "--timeout": string,
+        "--cpu": string, "--memory": string, "--timeout": string, "--provider": string,
+        "--fetch": { ...string, collect: fetch },
         "--allow": { ...string, collect: allow },
         "--include-source": { ...string, collect: includeSource },
         "--env": { ...string, collect: envEntries },
@@ -1049,7 +1054,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
       });
       if (parsed.help) return { kind: "help", command, json: json || parsed.json };
       const { flags } = parsed;
-      if ([...flags.values(), ...allow, ...includeSource, ...envEntries].some(v => typeof v === "string" && (!v.trim() || v.startsWith("--"))))
+      if ([...flags.values(), ...allow, ...includeSource, ...envEntries, ...fetch].some(v => typeof v === "string" && (!v.trim() || v.startsWith("--"))))
         usageError("Missing exec option value");
       const env: Record<string, string> = Object.create(null);
       for (const entry of envEntries) {
@@ -1066,8 +1071,13 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
         usageError("Use farcast exec [options] -- \"command\"");
       if (flags.has("--run") && flags.has("--repo")) usageError("--run and --repo are mutually exclusive");
       if (flags.has("--agent") && !flags.has("--run")) usageError("--agent requires --run");
+      const provider = value("--provider");
+      if (provider !== undefined && provider !== "sail" && provider !== "modal")
+        usageError("--provider must be sail or modal");
       const agentRaw = value("--agent");
       return { kind: "command", command, json: json || parsed.json, options: {
+        ...(provider ? { provider } : {}),
+        ...(fetch.length ? { fetch } : {}),
         repo: value("--repo"), workdir: value("--workdir"), image: value("--image"),
         ...(flags.has("--run") ? { runId: value("--run") } : {}),
         ...(agentRaw !== undefined ? { agent: parseAgent(agentRaw) } : {}),
@@ -1165,9 +1175,10 @@ export function buildCliReproducer(
   args?: readonly string[] | Record<string, unknown>
 ): string {
   if (command === "exec") {
-    // Commands and env values are never recorded; only the run selection is.
+    // Record only provider and run selection, never commands, paths or env values.
     const record = !Array.isArray(args) && args && typeof args === "object" ? (args as Record<string, unknown>) : {};
     const parts = ["farcast", "exec"];
+    if (record.provider === "sail" || record.provider === "modal") parts.push("--provider", record.provider);
     if (typeof record.runId === "string") parts.push("--run", shellQuote(record.runId));
     if (typeof record.agent === "string") parts.push("--agent", shellQuote(record.agent));
     return redactSecrets([...parts, "[commands omitted]"].join(" "));

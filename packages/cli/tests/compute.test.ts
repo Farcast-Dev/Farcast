@@ -2,8 +2,9 @@ import { expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { executeCompute, type ComputeProvider } from "../../core/src/compute.ts";
+import { executeCompute, type ComputeProvider, type ComputeProviderName } from "../../core/src/compute.ts";
 import { BunCommandRunner } from "../../core/src/exec.ts";
+import { MemorySecretStore } from "../../core/src/keyring.ts";
 import { FarcastService } from "../../core/src/service.ts";
 import { buildCliReproducer, parseCliArgs } from "../src/args.ts";
 import { runCli } from "../src/commands.ts";
@@ -12,6 +13,76 @@ import { formatExecResult } from "../src/format.ts";
 test("exec --help returns help for exec", () => {
   expect(parseCliArgs(["exec", "--help"])).toEqual({ kind: "help", command: "exec", json: false });
   expect(parseCliArgs(["exec", "-h", "--json"])).toEqual({ kind: "help", command: "exec", json: true });
+});
+
+test("exec parses provider and repeated fetch paths before the command delimiter", () => {
+  const parsed = parseCliArgs(["exec", "--provider=sail", "--fetch", "a.txt", "--fetch=out/b.txt", "--", "echo hi", "--fetch"]);
+  expect(parsed).toMatchObject({
+    options: { provider: "sail", fetch: ["a.txt", "out/b.txt"], commands: ["echo hi", "--fetch"] },
+  });
+  expect(() => parseCliArgs(["exec", "--provider", "local", "--dry-run"])).toThrow("--provider");
+  expect(() => parseCliArgs(["exec", "--fetch=", "--dry-run"])).toThrow();
+  expect(buildCliReproducer("exec", { provider: "sail", fetch: ["private"], commands: ["echo hi"] }))
+    .toBe("farcast exec --provider sail [commands omitted]");
+});
+
+test("exec uses the configured provider unless overridden and prints fetched paths", async () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "farcast-provider-"));
+  const calls: string[] = [];
+  const provider = (name: ComputeProviderName): ComputeProvider => ({
+    configured: () => true,
+    async run(plan) {
+      calls.push(name);
+      expect(plan.provider).toBe(name);
+      return [{ exitCode: 0, durationMs: 1 }];
+    },
+  });
+  const runner = new BunCommandRunner();
+  const service = new FarcastService({
+    config: { farcastHome: path.join(repo, ".farcast"), dbPath: ":memory:", compute: { provider: "sail" } },
+    compute: provider("modal"),
+    computeProviders: { sail: provider("sail") },
+    runner: { which: () => null, run: runner.run.bind(runner) },
+    secretStore: new MemorySecretStore(),
+  });
+  try {
+    await runner.run(["git", "init", "-q"], { cwd: repo });
+    fs.writeFileSync(path.join(repo, "source.txt"), "fixture");
+    const { checks } = await service.doctor();
+    expect(checks.find(c => c.name === "sail")).toMatchObject({ ok: true, required: false });
+    expect(checks.some(c => c.name === "modal")).toBe(false);
+    const preview = await service.exec({ repo, dryRun: true, commands: [], fetch: ["report.txt"] });
+    if ("attempts" in preview) throw new Error("Expected a repo preview");
+    expect(formatExecResult(preview)).toContain("Fetch: report.txt");
+    expect(formatExecResult({ ...preview, dryRun: false, fetched: ["/private/report.txt"] }))
+      .toContain("Fetched: /private/report.txt");
+    for (const flags of [[], ["--provider", "modal"]]) {
+      let out = "";
+      expect(await runCli(["exec", "--repo", repo, ...flags, "--", "true"], {
+        service, stdout: s => (out += s), stderr: () => {},
+      })).toBe(0);
+      expect(out).toContain(flags.length ? "Modal execution" : "Sail execution");
+    }
+    expect(calls).toEqual(["sail", "modal"]);
+  } finally {
+    service.close();
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("doctor skips credentials when the host has no compute provider", async () => {
+  const farcastHome = fs.mkdtempSync(path.join(os.tmpdir(), "farcast-no-compute-"));
+  const service = new FarcastService({
+    config: { farcastHome, dbPath: ":memory:", compute: { provider: "sail" } },
+    runner: { which: () => null, run: async () => ({ stdout: "", stderr: "", exitCode: 1, timedOut: false }) },
+    secretStore: new MemorySecretStore(),
+  });
+  try {
+    expect((await service.doctor()).checks.some(c => c.name === "sail")).toBe(false);
+  } finally {
+    service.close();
+    fs.rmSync(farcastHome, { recursive: true, force: true });
+  }
 });
 
 test("exec parses repeatable --env KEY=VALUE and omits values from reproducer and formatted output", () => {
