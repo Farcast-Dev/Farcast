@@ -1,12 +1,12 @@
 #!/usr/bin/env bun
-import { isWorker, workerMain, startBackground } from "@farcast/runtime";
+import { isWorker, workerMain, startCampaignBackground, startBackground } from "@farcast/runtime";
 import { createFarcastService } from "@farcast/core";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { createFarcastMcpServer } from "./server.ts";
 
 export async function runStdioServer(): Promise<void> {
   const service = createFarcastService();
-  const server = createFarcastMcpServer(service, { startBackground });
+  const server = createFarcastMcpServer(service, { startBackground, startCampaignBackground });
   const transport = new StdioServerTransport();
 
   let closed = false;

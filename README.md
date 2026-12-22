@@ -56,13 +56,28 @@ Review the changes in the worktree printed by `pull`. Run `farcast ship abc123 -
 
 [CLI reference](#cli-reference) · [MCP clients](setup.md#mcp-clients) · [Agent skill](setup.md#agent-skill) · [Configuration](setup.md#configuration) · [Optional setup](setup.md#optional-setup)
 
+## Campaigns
+
+Use a [campaign](docs/campaigns.md) to send different tasks to the same agent or several providers. Start paused, inspect the queue, then let the worker dispatch up to two tasks at once by default.
+
+```bash
+farcast campaign create --repo owner/app "Reduce dashboard latency"
+# Set campaign to the returned campaign ID
+farcast campaign add "$campaign" --key queries --agent codex "Reduce duplicate event queries and add tests"
+farcast campaign add "$campaign" --key rendering --agent codex "Measure and reduce dashboard re-renders"
+farcast campaign resume "$campaign" --background
+farcast campaign status "$campaign"
+```
+
+The host can supply tasks and reviews or use [local automation policies](docs/campaigns.md#optional-automation) to discover tasks, run independent review panels and verify on native runners. Configure [verification profiles](setup.md#verification-profiles) for reproducible Modal checks. Use `farcast sweep "$campaign"` to rank results and flag overlap before deciding which drafts to publish. Use `campaign cancel` to halt dispatch. Merging and staged rollouts require separate CLI authorization with `campaign deliver`.
+
 ## Remote builds with Modal
 
 [Set up Modal and review what gets uploaded](setup.md#modal) before running checks on private code.
 
 The snapshot excludes sensitive filenames by default. For a reviewed, tracked JS or TS fixture such as `packages/fakes/seed/secrets.ts`, add `--include-source packages/fakes/seed/secrets.ts` to both the preview and execution. Inspect the working file first. This exception only accepts exact tracked source paths named `secret` or `secrets` outside sensitive directories. Never include credentials.
 
-**Can remote Claude use Modal?** You can check Claude’s commits on Modal from your machine. Claude runs in Anthropic’s cloud, and Farcast does not give it access to your local `farcast exec` or Modal login. Checks are manual. A local Claude Code session with shell access can run the CLI for you.
+**Can remote Claude use Modal?** You can check Claude’s commits on Modal from your machine. Claude runs in Anthropic’s cloud, and Farcast does not give it access to your local `farcast exec` or Modal login. The local CLI can also run preauthorized campaign checks. A local Claude Code session with shell access can run the CLI for you.
 
 After Claude pushes a result, run these commands locally. Replace the example run ID.
 
@@ -93,6 +108,13 @@ Execution stops at the first failure unless you pass `--keep-going`. Logs stream
 
 | Command | Usage & Key Options | Description |
 | --- | --- | --- |
+| `campaign` | `farcast campaign <action>` | [Create, add, list, inspect status, pause, resume, tick, seal, wait, ack, resolve, request a packet or ship a draft](docs/campaigns.md) |
+| `campaign intake` | `farcast campaign intake ID --author LOGIN --agent AGENT [--apply]` | Preview open GitHub issues labeled `farcast` by a trusted author. `--apply` queues them |
+| `campaign trial` | `farcast campaign trial ID` | Preview next steps, delivery blockers and remaining limits from local state |
+| `campaign takeover` | `farcast campaign takeover ID --key KEY` | Pause dispatch and pull a completed result with its review and verification evidence |
+| `verify` | `farcast verify <run> --agent <agent> [--profile NAME] (--dry-run \| --approval DIGEST) [--benchmark \| --integrate RUN,RUN]` | Preview and authorize a verification, benchmark or integration check |
+| `review` | `farcast review <campaign> --key KEY --reviewer NAME --head-sha SHA --base-sha SHA --win LEVEL --risk LEVEL --recommendation ACTION --findings TEXT [--complete]` | Record an assessment of that revision |
+| `sweep` | `farcast sweep <campaign>` | Rank recommendations and flag duplicate or overlapping changes |
 | `watch` | `farcast watch <run> [--background] [--timeout <seconds>] [--notify desktop]` | Monitor an existing run without launching new agents |
 | `start` | `farcast start [--background [--notify desktop]] --agent <claude\|codex\|agy\|kiro\|all\|codex,kiro> [--repo <repo>] [--base <branch>] [--handoff <github\|artifacts>] [--env <codex-env>] [--project <agy-project>] [--agy-model <model>] ("<task>" \| --task "<task>" \| --task - \| --task-file <path>)` | Stage handoff repo(s) and launch one or more agents (comma-separated). `all` runs Claude and Codex. `start --json` includes `attempts[].waitCommand` for active attempts. `--repo` defaults to the current clone's `origin`; `--task -` reads the task from stdin. With the GitHub handoff, `start` fails before launching if the repo or base branch can't be reached. Returns after launch (Codex can take up to 60 seconds); use `wait` for results. For Claude, Farcast prints a `claude --cloud` command for you to run, or starts it automatically if you connected your own routine |
 | `attach` | `farcast attach <run> <session-id-or-url>` | Optional: link a Claude cloud session you started yourself (`session_…`/`cse_…` ID or `https://claude.ai/code/…` URL) to its attempt, for its link and follow-ups. Works on a `queued` attempt, or on a `done`/`stale` one that has no session yet (a `done` result is kept) |
@@ -189,12 +211,28 @@ farcast clean <run-id>
 
 [Connect your MCP client](setup.md#mcp-clients) to `farcast-mcp` over stdio.
 
-### Exposed MCP Tools (17)
+### Exposed MCP Tools (32)
 
-`farcast-mcp` exposes **17** tools corresponding to the CLI workflow. `farcast gc` is intentionally **excluded** from MCP so bulk garbage collection remains a deliberate local CLI action.
+`farcast-mcp` exposes **32** tools corresponding to the CLI workflow. `farcast gc` is intentionally **excluded** from MCP so bulk garbage collection remains a deliberate local CLI action.
 
 | MCP Tool | CLI Equivalent | Purpose |
 | --- | --- | --- |
+| `farcast_campaign_create` | `farcast campaign create` | Create a paused campaign with limits. Choosing an automatic verification profile requires the CLI |
+| `farcast_campaign_add` | `farcast campaign add` | Add one task with a stable key and one agent |
+| `farcast_campaign_list` | `farcast campaign list` | List campaign summaries |
+| `farcast_campaign_status` | `farcast campaign status` | Inspect tasks, reviews and evidence |
+| `farcast_campaign_trial` | `farcast campaign trial` | Preview decisions and capacity without launching work |
+| `farcast_campaign_cancel` | `farcast campaign cancel` | Permanently halt intake and request cancellation per session |
+| `farcast_campaign_pause` | `farcast campaign pause` | Suspend new dispatch |
+| `farcast_campaign_resume` | `farcast campaign resume` | Resume scheduling, optionally with `background: true` |
+| `farcast_campaign_tick` | `farcast campaign tick` | Run a scheduling pass that can start billable work |
+| `farcast_campaign_seal` | `farcast campaign seal` | Close intake and allow existing work to drain |
+| `farcast_campaign_wait` | `farcast campaign wait` | Wait for pending events by subscriber |
+| `farcast_campaign_ack` | `farcast campaign ack` | Acknowledge a single delivered event |
+| `farcast_campaign_resolve` | `farcast campaign resolve` | Abandon local tracking after reconciliation |
+| `farcast_campaign_packet` | `farcast campaign packet` | Read review material and check coverage |
+| `farcast_review` | `farcast review` | Record a review of a specific head and base |
+| `farcast_sweep` | `farcast sweep` | Rank results without publishing |
 | `farcast_watch` | `farcast watch --background` | Resume monitoring with `runId`, optional `timeoutSeconds` and `notify` |
 | `farcast_start` | `farcast start` | Set `background: true` for monitoring and optionally `notify: "desktop"`. Launch one agent, a list, or Claude and Codex (`all`). Each active attempt includes a `waitCommand` |
 | `farcast_attach` | `farcast attach` | Optional: link a Claude cloud session the user started to its attempt (queued, or done/stale without a session), for its link and follow-ups |
@@ -215,16 +253,20 @@ farcast clean <run-id>
 
 Successful calls return structured JSON (`content` + `structuredContent`). On failure, tools return `isError: true` with JSON text containing `{ error: { code, exitCode, message, cliCommand, details? } }`, where `cliCommand` is the matching `farcast ...` command or, for some vendor failures, the redacted vendor command. Invalid arguments are rejected by the MCP SDK with a plain-text error.
 
-### Exposed MCP Resources (2)
+### Exposed MCP Resources (4)
 
 | URI | Description |
 | --- | --- |
+| `farcast://campaigns` | Local campaign summaries |
+| `farcast://campaigns/{id}` | Campaign details with tasks, reviews and verification evidence |
 | `farcast://runs` | JSON array of all tracked Farcast runs and their attempts |
 | `farcast://runs/{id}` | Detailed JSON for a single run including attempts and event history (supports template listing and ID completion) |
 
 ---
 
 ## Live Monitor GUI (`farcast ui` — built with `coss/ui`)
+
+Open **Campaigns** to select an objective, check capacity, inspect the decision inbox and open individual runs. Evidence shows check outcomes and reviewer findings. Impact shows benchmark samples and reviewed benefits. Campaign controls stay in the CLI and MCP.
 
 Farcast ships a real-time local monitor built with React 19, Base UI, Tailwind CSS v4, and [`coss.com/ui`](https://coss.com/ui) components that streams live updates over Server-Sent Events (`/api/stream`) directly from SQLite (`~/.farcast/farcast.db`) — showing recent **`farcast-mcp`** and **`farcast` CLI** activity in real time.
 
@@ -294,9 +336,9 @@ Your agent logins stay with their official CLIs. GitHub handoffs use each provid
 packages/
 ├── core/   # @farcast/core — config, SQLite DB (+ telemetry), keyring, Artifacts clients (HTTP API + `cf` CLI), git worktrees, adapters, service
 ├── cli/    # @farcast/cli  — arg parser, formatters and CLI commands (including `farcast ui`)
-├── modal/  # @farcast/modal — Modal sandbox provider for `farcast exec`
+├── modal/  # @farcast/modal — Modal sandbox provider for `farcast exec` and verification
 ├── runtime/ # @farcast/runtime — Effect v4 run workers and desktop delivery
-├── mcp/    # @farcast/mcp  — stdio MCP server (17 tools + 2 resources + invocation telemetry)
+├── mcp/    # @farcast/mcp  — stdio MCP server (33 tools + 4 resources + invocation telemetry)
 └── ui/     # @farcast/ui   — coss/ui + React 19 live monitor dashboard and Bun HTTP/SSE server
 ```
 

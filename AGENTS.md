@@ -31,6 +31,7 @@ Treat this document as strong defaults, not rigid dogma; the developer's explici
 ## Terminology
 
 - **you** = the agent reading this file. **user / operator** = the person driving Farcast from a terminal, MCP host, or browser. **cloud agent** = a remote coding agent (`claude`, `codex`, `agy`, `kiro`) launched by Farcast.
+- **Campaign**: One objective and base revision with a bounded queue of independent single-agent tasks. Campaign runs share `groupId`. Standalone runs keep `groupId = runId`. Reconcile an uncertain submission before releasing capacity. Never automatically repeat a launch after possible acceptance.
 - **Run**: A task dispatched to one agent, a subset, or the default pair (`--agent all`, which leaves out opt-in `agy` and `kiro`), identified by a short hex ID (run-scoped commands accept unique prefixes).
 - **Attempt**: One agent's execution inside a run (`queued` | `running` | `done` | `failed` | `stale` | `stopped`). Owns its ephemeral Artifacts repo, scoped token, remote session ID, redacted log file, and optional local worktree.
 - **Handoff**: How commits return from a cloud agent — `github` (default, pushing to `farcast/<attempt-id>`, or `claude/farcast-<attempt-id>` for Claude since its cloud git proxy only accepts `claude/*`) or `artifacts` (`--handoff artifacts`, stricter isolation: ephemeral Cloudflare Artifacts repo pushing to `result`).
@@ -48,6 +49,7 @@ Treat this document as strong defaults, not rigid dogma; the developer's explici
 
 The most common defect in this repo is a change that works on one surface and drifts on the others. Before calling a change done, walk this list and check every item that applies:
 
+- **Campaigns.** Keep durable decisions and queue transitions in core, scheduling in runtime and discovery in the host or an explicitly approved local policy. Keep delivery CLI-only and fail closed on incomplete review or health evidence. Preserve subscriber-specific event replay. Keep local profile approval and Modal submission in the CLI. A manual exec verdict does not qualify as campaign evidence. Check the reviewed head and base, profile and sweep before campaign publication. Expose campaign status read-only in the monitor and include campaign changes in its SSE fingerprint.
 - **Service contract.** Put orchestration logic in `FarcastService` (`packages/core/src/service.ts`) and expose it on `FarcastServiceApi` (`packages/core/src/service-api.ts`), not inline in CLI or MCP handlers.
 - **CLI (`packages/cli`).** Update argument parsing & help (`args.ts`), dispatch & invocation telemetry (`commands.ts`), human + `--json` output (`format.ts`), and stable exit codes (`0` OK, `1` failed, `2` usage, `3` not found, `4` unavailable/auth).
 - **MCP (`packages/mcp`).** Update Zod tool schemas, structured responses (`content` + `structuredContent`), `buildCliCommandForTool` reproducers, invocation telemetry, and `farcast://runs` / `farcast://runs/{id}` resources (`server.ts`). Keep `farcast gc` intentionally excluded from MCP.
@@ -84,11 +86,11 @@ The most common defect in this repo is a change that works on one surface and dr
 
 ## Where code lives
 
-- `packages/core/` (`@farcast/core`) — zero-dependency core: `config.ts`, `db.ts` (`bun:sqlite` + invocation telemetry), `keyring.ts`, `redact.ts`, `prompt.ts`, `exec.ts`, `git.ts` (bare cache + detached worktrees + `gh` ship), `artifacts.ts` (HTTP API + GitHub handoff), `artifacts-cf-cli.ts` (`cf` CLI fallback), `adapters/{claude,codex,agy,kiro}.ts`, `service.ts`, `service-api.ts`, `types.ts`.
-- `packages/modal/` (`@farcast/modal`) implements the optional `ComputeProvider` for CLI-only `farcast exec`. Keep SDK authentication local, snapshot filtering in `packages/core/src/compute.ts`, and command bodies out of telemetry. Never run a remote command locally on failure.
+- `packages/core/` (`@farcast/core`) — zero-dependency core: `campaign.ts`, `verification.ts`, `sweep.ts`, `config.ts`, `db.ts` (`bun:sqlite` + invocation telemetry), `keyring.ts`, `redact.ts`, `prompt.ts`, `exec.ts`, `git.ts` (bare cache + detached worktrees + `gh` ship), `artifacts.ts` (HTTP API + GitHub handoff), `artifacts-cf-cli.ts` (`cf` CLI fallback), `adapters/{claude,codex,agy,kiro}.ts`, `service.ts`, `service-api.ts`, `types.ts`.
+- `packages/modal/` (`@farcast/modal`) implements the optional `ComputeProvider` for CLI-only `farcast exec` and verification. Keep SDK authentication local, snapshot filtering in `packages/core/src/compute.ts`, and command bodies out of telemetry. Never run a remote command locally on failure.
 - `packages/runtime/` (`@farcast/runtime`) — Effect v4 scheduling, detached worker startup and desktop delivery shared by CLI and MCP. Keep Effect out of core.
-- `packages/cli/` (`@farcast/cli`) — `args.ts`, `commands.ts`, `format.ts`, `index.ts` (21 CLI commands + `--json` + exit codes).
-- `packages/mcp/` (`@farcast/mcp`) — `server.ts`, `index.ts` (stdio JSON-RPC server exposing 17 tools + 2 resources + exact CLI reproducers).
+- `packages/cli/` (`@farcast/cli`) — `args.ts`, `commands.ts`, `format.ts`, `index.ts` (25 CLI commands + `--json` + exit codes).
+- `packages/mcp/` (`@farcast/mcp`) — `server.ts`, `index.ts` (stdio JSON-RPC server exposing 32 tools + 4 resources + exact CLI reproducers).
 - `packages/ui/` (`@farcast/ui`) — `server.ts` (Bun HTTP + SSE `/api/stream`), `types.ts`, `demo.ts`, React 19 + Base UI + Tailwind v4 + `coss/ui` components under `src/components/`.
 - `npm/` — `build.ts` generates the npm packages from release binaries (`farcast` plus one `@farcast/<os>-<arch>` per platform), and `launcher.cjs` is the dependency-free Node shim that runs the matching binary.
 - `.github/workflows/` — `ci.yml` (typecheck, test, build, binary smoke test) and `release.yml` (tag check, cross-compile, GitHub Release).

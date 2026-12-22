@@ -696,3 +696,33 @@ export function formatExecRunResult(result: import("../../core/src/compute.ts").
   }
   return lines.join("\n");
 }
+
+export function formatCampaign(result: import("../../core/src/campaign-types.ts").CampaignResult): string {
+  if (result.trial) {
+    const { campaignId, capacity, verification, delivery, nextActions, tasks } = result.trial;
+    return [
+      `Trial ${campaignId} (local state only)`,
+      `Available: ${capacity.activeSlots} active slots, ${capacity.taskSlots} tasks, ${capacity.remainingCalls ?? "uncapped"} submissions`,
+      `Recent verification: ${verification.passed} passed, ${verification.failed} failed, ${verification.running} running`,
+      ...tasks.map(t => `${t.key}  ${t.status}  ${t.decision}  repairs left: ${t.repairs.remaining ?? "unknown"}/${t.repairs.max}`),
+      ...delivery.blockers.map(reason => `Delivery blocked: ${reason}`),
+      ...nextActions.map(action => `Next: ${action}`),
+    ].join("\n");
+  }
+  const { campaign, campaigns, tasks, events, ...details } = result;
+  const rows = (campaigns ?? (campaign ? [campaign] : [])).map(c =>
+    `${c.id}  ${c.repo}@${c.base}  ${c.objective}\n  ${c.cancelled ? "cancelled" : c.paused ? "paused" : "active"}${c.sealed ? ", sealed" : ""}  ${c.active}/${c.maxActive} running  ${c.queued} queued  ${c.blocked} blocked  ${c.done}/${c.total} done  limit ${c.maxTasks}${c.maxCalls ? "  submissions "+c.calls+"/"+c.maxCalls : ""}`
+  );
+  if (campaigns && !campaigns.length) rows.push("No campaigns.");
+  for (const t of tasks ?? []) {
+    rows.push(`${t.key}  ${t.agent}  ${t.runId ?? "-"}  ${t.status}  ${t.evidence?.status ?? "unchecked"}  ${t.decision}`);
+    if (t.instructions) rows.push(t.instructions);
+    if (t.prUrl) rows.push(t.prUrl);
+    if (t.error) rows.push(`  ${t.error}`);
+    if (t.overlaps.length) rows.push(`  Overlaps ${t.overlaps.join(", ")}`);
+  }
+  if (events && !events.length) rows.push("No pending events.");
+  for (const e of events ?? []) rows.push(`#${e.id}  ${e.kind}  ${e.message}`);
+  if (Object.keys(details).length) rows.push(formatJson(details));
+  return rows.join("\n");
+}

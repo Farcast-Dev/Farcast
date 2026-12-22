@@ -1,5 +1,7 @@
-import { startBackground, watchRun } from "@farcast/runtime";
+import { startCampaignBackground, startBackground, watchRun } from "@farcast/runtime";
 import { kiroSessionUrl } from "../../core/src/session-links.ts";
+import { intakeIssues } from "./intake.ts";
+import { takeover } from "./takeover.ts";
 import fs from "node:fs";
 import {
   EXIT_CODE,
@@ -24,6 +26,7 @@ import {
   attemptLinks,
   formatAttachResult,
   formatCleanResult,
+  formatCampaign,
   formatCompareResult,
   formatDoctorResult,
   formatError,
@@ -67,6 +70,8 @@ export interface CliDeps {
   stderr?: (s: string) => void;
   now?: () => number;
   startUiServer?: StartUiServerFn;
+  startCampaignBackground?: typeof startCampaignBackground;
+  intakeIssues?: typeof intakeIssues;
   startBackground?: typeof startBackground;
   watchRun?: typeof watchRun;
   openUrl?: (url: string) => void;
@@ -286,6 +291,41 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<ExitCode> {
     let summaryMessage: string | null = null;
 
     switch (parsed.command) {
+      case "campaign":
+      case "verify":
+      case "review":
+      case "sweep": {
+        if (!service.campaign) throw new FarcastError("UNAVAILABLE", "Campaigns unavailable");
+        const options = parsed.options;
+        if (options.action === "intake" || options.action === "takeover") {
+          if (options.action === "intake") {
+            const report = await (deps.intakeIssues ?? intakeIssues)(service, options.campaignId, options);
+            writeOut(parsed.json ? formatJson(report) : [
+              report.apply ? `Queued ${report.queued} tasks` : `Preview: ${report.candidates.length} issues (use --apply to queue)`,
+              ...report.candidates.map(item => `${item.key}  ${item.task}`),
+            ].join("\n"));
+          } else {
+            const report = await takeover(service, options.campaignId, options.key);
+            writeOut(parsed.json ? formatJson(report) : [
+              `Campaign ${report.campaignId} paused. ${report.key} at ${report.headSha}`,
+              report.worktreePath, report.objective, report.task, report.remoteLimits,
+              formatJson({ evidence: report.evidence, findings: report.findings, uncertainty: report.uncertainty }),
+            ].join("\n"));
+          }
+          summaryMessage = `Campaign ${options.action} ${options.campaignId}`;
+          break;
+        }
+        const { background, ...input } = options;
+        if (parsed.taskSource) input.task = await readTaskSource(parsed.taskSource, deps.readStdin ?? (() => Bun.stdin.text()));
+        const result = await service.campaign(input);
+        if (background && input.campaignId) {
+          result.worker = await (deps.startCampaignBackground ?? startCampaignBackground)(input.campaignId);
+        }
+        if (input.action === "verify" && result.status === "failed") exitCode = EXIT_CODE.FAILED;
+        summaryMessage = `Campaign ${input.action} ${input.campaignId ?? result.campaign?.id ?? input.runId ?? ""}`.trim();
+        writeOut(parsed.json ? formatJson(result) : formatCampaign(result));
+        break;
+      }
       case "start": {
         if (parsed.taskSource) {
           parsed.options.task = await readTaskSource(

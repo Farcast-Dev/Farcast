@@ -207,6 +207,7 @@ function makePlan(
   root: string,
   files: string[],
   excluded: string[],
+  pinned: boolean,
 ) {
   const { workdir, timeoutSeconds, cpu, memoryGiB } = checked;
   const resolvedWorkdir = path.join(root, workdir);
@@ -220,7 +221,7 @@ function makePlan(
     if (!files.some((f) => f.startsWith(prefix)))
       invalid(`Workdir "${workdir}" has no eligible files to upload`);
   }
-  const detected = stack(root, files);
+  const detected = pinned ? { image: opts.image!, domains: [], setup: "" } : stack(root, files);
   const domains = [...new Set([...detected.domains, ...(opts.allow ?? [])])];
   return {
     provider: "modal",
@@ -262,6 +263,7 @@ export async function executeCompute(
   runner: CommandRunner,
   provider?: ComputeProvider,
   log: (line: string) => void = () => {},
+  pinned = false,
 ): Promise<ExecResult> {
   const checked = validateExecOptions(opts, config);
   const repo = opts.repo ?? ".";
@@ -300,7 +302,7 @@ export async function executeCompute(
   if (reviewed.size) invalid("--include-source requires an exact tracked secret(s).js or .ts source path outside sensitive directories");
   const env = checked.env;
   const envValues = Object.values(env);
-  const plan = makePlan(opts, config, checked, root, files, excluded);
+  const plan = makePlan(opts, config, checked, root, files, excluded, pinned);
   if (opts.dryRun) return { plan, dryRun: true, steps: [] };
   if (!provider?.configured())
     throw new FarcastError("UNAVAILABLE", "Configure Modal first with modal setup");

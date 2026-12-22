@@ -1,5 +1,7 @@
 import { Activity, AlertTriangle, ArrowRight, ChevronRight, Eye, Layers, Plug, RefreshCw, Terminal } from "lucide-react";
 import * as React from "react";
+import { CampaignView } from "@/components/CampaignView";
+import { InboxView } from "@/components/InboxView";
 import { ActivityFeed } from "@/components/ActivityFeed";
 import { AgentInspectorDialog } from "@/components/AgentInspectorDialog";
 import { RepoBrowser } from "@/components/repo/RepoBrowser";
@@ -288,6 +290,7 @@ export function App(): React.ReactElement {
   const [compact, setCompact] = React.useState(false);
   const [activityTab, setActivityTab] = React.useState<"activity" | "invocations">("activity");
   const [view, setView] = React.useState<MonitorView>("overview");
+  const [campaignId, setCampaignId] = React.useState<string | null>(null);
   const [selectedRunId, setSelectedRunId] = React.useState<string | null>(null);
   const [selectedAgentId, setSelectedAgentId] = React.useState<string | null>(null);
   const [browsingAgentId, setBrowsingAgentId] = React.useState<string | null>(null);
@@ -358,7 +361,7 @@ export function App(): React.ReactElement {
 
         <SidebarInset className="min-w-0">
           <MonitorHeader
-            crumbs={crumbs}
+            crumbs={view === "inbox" ? [{ label: "Inbox" }] : view === "campaigns" ? [{ label: "Campaigns" }] : crumbs}
             compact={!browsingAgent && view === "overview" ? compact : null}
             onToggleCompact={() => setCompact((prev) => !prev)}
           />
@@ -366,6 +369,12 @@ export function App(): React.ReactElement {
             <div className="w-full min-w-0">
               {browsingAgent ? (
                 <RepoBrowser agent={browsingAgent} isLive={isLive} onBack={() => setBrowsingAgentId(null)} />
+              ) : view === "inbox" ? (
+                <InboxView key={mode} snapshot={snapshot} live={isLive} warning={warningMessage}
+                  onSelectRun={selectRun} onSelectCampaign={(id) => { setCampaignId(id); selectView("campaigns"); }} />
+              ) : view === "campaigns" ? (
+                <CampaignView campaigns={snapshot.campaigns ?? []} live={isLive} selectedId={campaignId}
+                  onSelect={setCampaignId} onSelectRun={selectRun} warning={warningMessage} />
               ) : view === "activity" ? (
                 <ActivityView initialTab={activityTab} snapshot={snapshot} nowMs={nowMs} onSelectRun={selectRun} />
               ) : (

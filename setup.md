@@ -136,7 +136,7 @@ farcast compare abc123
 
 ## Optional setup
 
-[Modal](#modal) · [Antigravity (experimental)](#experimental-antigravity) · [Kiro](#kiro) · [Installation options](#installation-options) · [Configuration](#configuration) · [MCP clients](#mcp-clients) · [Cloudflare Artifacts (experimental)](#experimental-cloudflare-artifacts)
+[Modal](#modal) · [Verification profiles](#verification-profiles) · [Antigravity (experimental)](#experimental-antigravity) · [Kiro](#kiro) · [Installation options](#installation-options) · [Configuration](#configuration) · [MCP clients](#mcp-clients) · [Cloudflare Artifacts (experimental)](#experimental-cloudflare-artifacts)
 
 ### Modal
 
@@ -171,6 +171,33 @@ Defaults are 4–16 vCPUs, 16–32 GiB and 900 seconds. CPU and memory flags set
 ```
 
 See [remote builds](README.md#remote-builds-with-modal) for checking a pulled worktree.
+
+### Verification profiles
+
+After configuring Modal, merge a `verification` section into your local `~/.farcast/config.json`. Use the same repository name as the run. The image must include your toolchain. Prefer an immutable image digest. Registry access for a verification profile comes from its explicit `allow` list. The following example assumes a Node project with a lockfile, a test script and a separate benchmark script.
+
+```json
+{
+  "verification": {
+    "profiles": {
+      "default": {
+        "repo": "owner/app",
+        "image": "node:22-slim",
+        "allow": ["registry.npmjs.org"],
+        "commands": ["npm ci", "npm test"],
+        "benchmark": "npm run benchmark",
+        "timeoutSeconds": 900
+      }
+    }
+  }
+}
+```
+
+The benchmark command is optional. Set `workdir` to a repository-relative subdirectory if needed. A profile executes commands on candidate code, which can change its own test scripts. Review scripts and upload plans before submitting private code. Keep commands free of credentials. Use `farcast verify RUN --agent codex --dry-run --json` to inspect `plans` and supply the returned `approval` with `--approval DIGEST` only after review.
+
+**Optional automation.** To authorize future uploads in advance, set `"auto": true` and an `includePaths` array inside a trusted profile. Each entry is an exact filename or directory prefix ending in `/`. For example, `["package.json", "package-lock.json", "src/", "test/"]` permits those paths. Every included file must match. An unexpected file blocks automatic submission. New content under permitted directories can be uploaded without individual review. Omit automation on repositories where that would risk leaking sensitive data.
+
+Choose the profile with `farcast campaign create --repo owner/app --profile default "Objective"` from the CLI. To authorize repair follow-ups after check failures, add `--max-repairs 1`. Each submission can consume quota. See the [campaign walkthrough](docs/campaigns.md) for review, recovery, integration and shipping.
 
 ### Experimental Antigravity
 

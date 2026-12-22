@@ -1,3 +1,4 @@
+import { campaignActions, type CampaignInput } from "../../core/src/campaign-types.ts";
 import pkg from "../package.json";
 import {
   EXIT_CODE,
@@ -37,6 +38,7 @@ export const VALID_STATUSES: readonly AttemptStatus[] = [
 ] as const;
 
 export const COMMAND_NAMES = [
+  "campaign", "verify", "review", "sweep",
   "start",
   "list",
   "status",
@@ -73,8 +75,13 @@ export interface UiOptions {
 export type TaskSource = { file: string } | "stdin";
 
 type WorkerFlags = { background?: boolean; notify?: "desktop" };
+type LocalCampaignAction =
+  | { action: "intake"; campaignId: string; author: string; agent: AgentName; apply: boolean }
+  | { action: "takeover"; campaignId: string; key: string };
 
 export type ParsedCommand =
+  | { kind: "command"; command: "campaign"; options: LocalCampaignAction; json: boolean; taskSource?: never }
+  | { kind: "command"; command: "campaign" | "verify" | "review" | "sweep"; options: CampaignInput & WorkerFlags; taskSource?: TaskSource; json: boolean }
   | { kind: "command"; command: "start"; options: StartOptions & WorkerFlags; taskSource?: TaskSource; json: boolean }
   | { kind: "command"; command: "list"; options: ListOptions; json: boolean }
   | { kind: "command"; command: "status"; options: StatusOptions; json: boolean }
@@ -113,6 +120,35 @@ Global flags:
   -v, --version          Show CLI version
 
 Commands:
+  campaign   Queue independent cloud tasks and monitor their results
+             farcast campaign create --repo owner/repo [--base main] [--handoff github|artifacts] "objective"
+               [--max-active N] [--max-tasks N] [--max-repairs N] [--profile NAME (automatic Modal checks)]
+               [--automation NAME --max-calls N]
+             farcast campaign cancel <id> (pause permanently and request remote cancellation)
+             farcast campaign deliver <id> --key KEY --head-sha SHA [--dry-run] (merge and release)
+             farcast campaign add <id> --key KEY --agent AGENT ("task" | --task-file PATH | --task -)
+             farcast campaign intake <id> --author LOGIN --agent AGENT [--apply] (preview labeled GitHub issues)
+             farcast campaign trial <id> (preview decisions and remaining limits)
+             farcast campaign takeover <id> --key KEY (pause dispatch and pull a result)
+             farcast campaign list | status <id> | pause <id> | resume <id> [--background]
+             farcast campaign tick <id> (dispatch once) | seal <id> | resolve <id> --key KEY (abandon)
+             farcast campaign wait <id> --subscriber NAME [--timeout SECONDS]
+             farcast campaign ack <id> --subscriber NAME --event ID
+             farcast campaign packet <id> (--key KEY | --run RUN)
+             farcast campaign ship <id> --key KEY --head-sha SHA --title TITLE (draft PR)
+
+  verify     Preview and approve a named Modal check on a pulled result
+             farcast verify <run> [--agent AGENT] [--profile NAME] (--dry-run | --approval DIGEST)
+               [--benchmark] [--integrate RUN,RUN]
+
+  review     Record a review of one campaign result
+             farcast review <id> --key KEY --reviewer NAME --head-sha SHA --base-sha SHA
+               --win low|medium|high --risk low|medium|high --recommendation ship|fix|hold|drop
+               --findings TEXT [--complete]
+
+  sweep      Rank campaign results and flag overlapping changes
+             farcast sweep <id>
+
   start      Launch a new run on one or more agents
              farcast start --agent <claude|codex|agy|kiro|all|codex,kiro> [--repo <github-repo>] [options] "<task>"
              all = claude, codex. Name agy and kiro explicitly (e.g. --agent codex,kiro)
@@ -434,6 +470,98 @@ function assertMaxPositionals(positionals: readonly string[], max: number, comma
   }
 }
 
+const campaignFlags = {
+  create: ["repo","base","handoff","objective","max-active","max-tasks","max-repairs","profile","automation","max-calls"],
+  add: ["key","agent","task","task-file"],
+  list: [], status: [], trial: [], pause: [], resume: ["background"], seal: [], tick: [],
+  wait: ["subscriber","timeout"], ack: ["subscriber","event"],
+  verify: ["agent","profile","dry-run","approval","integrate","benchmark"],
+  packet: ["run","key"],
+  review: ["run","key","head-sha","base-sha","reviewer","win","risk","recommendation","findings","complete"],
+  cancel:[],deliver:["key","head-sha","dry-run"],sweep: [], resolve: ["key"], ship: ["run","key","head-sha","title"],
+} satisfies Record<CampaignInput["action"], string[]>;
+
+function parseCampaign(command: "campaign" | "verify" | "review" | "sweep", rest: string[], json: boolean): ParsedCommand {
+  const raw = command === "campaign" ? rest.shift() : command;
+  if (raw === "intake" || raw === "takeover") {
+    const parsed = parseTokens(rest, raw === "intake"
+      ? { "--agent": { type: "string" }, "--author": { type: "string" }, "--apply": { type: "boolean" } }
+      : { "--key": { type: "string" } });
+    const campaignId = requireNonEmpty(parsed.positionals.shift(), "campaign ID");
+    assertMaxPositionals(parsed.positionals, 0, command);
+    const required = (flag: string) => requireNonEmpty(getStringFlag(parsed.flags, flag), flag);
+    const options: LocalCampaignAction = raw === "intake"
+      ? { action: raw, campaignId, author: required("--author"), agent: parseAgent(required("--agent")),
+          apply: getBooleanFlag(parsed.flags, "--apply") }
+      : { action: raw, campaignId, key: required("--key") };
+    return { kind: "command", command: "campaign", options, json: json || parsed.json };
+  }
+  const action = campaignActions.find(a => a === raw);
+  if (!action) usageError("Expected a campaign action. See farcast campaign --help");
+  const specs: Record<string, FlagSpec> = {};
+  for (const flag of campaignFlags[action]) {
+    specs["--" + flag] = { type: ["background","dry-run","benchmark","complete"].includes(flag) ? "boolean" : "string" };
+  }
+  const parsed = parseTokens(rest, specs);
+  const { flags, positionals } = parsed;
+  const options: CampaignInput & WorkerFlags = { action };
+  if (action === "verify") options.runId = requireNonEmpty(positionals.shift(), "run ID");
+  else if (action !== "create" && action !== "list") options.campaignId = requireNonEmpty(positionals.shift(), "campaign ID");
+  let taskSource: TaskSource | undefined;
+  if (action === "add" || action === "create") {
+    const name = action === "add" ? "task" : "objective";
+    const file = getStringFlag(flags, "--task-file");
+    const flag = getStringFlag(flags, "--" + name);
+    if ([file,flag,...positionals].filter(v => v !== undefined).length !== 1) usageError(`Provide exactly one ${name}`);
+    const value = flag ?? positionals.shift();
+    if (file !== undefined) taskSource = { file: requireNonEmpty(file, "--task-file") };
+    else if (value === "-" && action === "add") taskSource = "stdin";
+    else options[name] = requireNonEmpty(value, name);
+  }
+  assertMaxPositionals(positionals, 0, command);
+  for (const [flag, value] of flags) {
+    if (["--objective","--task","--task-file"].includes(flag)) continue;
+    const key = flag.slice(2).replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
+    const text = String(value);
+    switch (flag) {
+      case "--run": options.runId = text; break;
+      case "--agent": options.agent = parseAgent(text); break;
+      case "--handoff": options.handoff = parseHandoffMode(text); break;
+      case "--subscriber": options.subscriber = parseSubscriber(flags); break;
+      case "--timeout": options.timeoutSeconds = text === "0" ? 0 : parsePositiveInteger(text, flag); break;
+      case "--event": options.event = parsePositiveInteger(text, flag); break;
+      case "--max-calls": options.maxCalls=parsePositiveInteger(text,flag); break;
+      case "--max-active": options.maxActive = parsePositiveInteger(text, flag); break;
+      case "--max-tasks": options.maxTasks = parsePositiveInteger(text, flag); break;
+      case "--max-repairs": options.maxRepairs = text === "0" ? 0 : parsePositiveInteger(text, flag); break;
+      case "--integrate": options.integrate = text.split(",").map(v => requireNonEmpty(v.trim(), "integration run ID")); break;
+      default: Object.assign(options, { [key]: value });
+    }
+  }
+  if (action === "verify") {
+    if (Boolean(options.dryRun) === Boolean(options.approval)) usageError("Choose --dry-run or --approval DIGEST");
+    if (options.integrate && options.benchmark) usageError("Use either --integrate or --benchmark");
+  }
+  if (action === "add") {
+    requireNonEmpty(options.key, "--key");
+    requireNonEmpty(options.agent, "--agent");
+  }
+  if (action === "packet" || action === "review" || action === "ship") {
+    if (Boolean(options.key) === Boolean(options.runId)) usageError("Choose --key KEY or --run RUN");
+  }
+  if (action === "wait" || action === "ack") options.subscriber = parseSubscriber(flags);
+  if (action === "ack" && !options.event) usageError("Provide --event ID");
+  if (action === "review") {
+    for (const key of ["win", "risk"] as const) {
+      if (!["low", "medium", "high"].includes(options[key] ?? "")) usageError(`Choose --${key} low, medium or high`);
+    }
+    if (!["ship", "fix", "hold", "drop"].includes(options.recommendation ?? "")) {
+      usageError("Choose --recommendation ship, fix, hold or drop");
+    }
+  }
+  return { kind: "command", command, options, taskSource, json: json || parsed.json };
+}
+
 export function parseCliArgs(argv: readonly string[]): ParsedCli {
   // Scan leading global flags before the command token
   let json = false;
@@ -507,6 +635,11 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
   }
 
   switch (command) {
+    case "campaign":
+    case "verify":
+    case "review":
+    case "sweep":
+      return parseCampaign(command, rest, json);
     case "start": {
       const parsed = parseTokens(rest, {
         "--agent": { type: "string" },
@@ -1052,6 +1185,10 @@ export function buildCliReproducer(
     const record = args as Record<string, unknown>;
     const positionalTail: string[] = [];
 
+    if (command === "campaign") parts.push(shellQuote(String(record.action)));
+    if (typeof record.campaignId === "string") parts.push(shellQuote(record.campaignId));
+    if (typeof record.runId === "string" && record.campaignId) parts.push("--run");
+
     // Leading positional runId for run-scoped commands
     if (typeof record.runId === "string" && record.runId.length > 0) {
       parts.push(shellQuote(record.runId));
@@ -1069,7 +1206,7 @@ export function buildCliReproducer(
 
     for (const [key, value] of Object.entries(record)) {
       if (value === undefined || value === null) continue;
-      if (key === "runId") continue;
+      if (key === "runId" || key === "campaignId" || key === "action") continue;
       if (command === "followup" && key === "message") continue;
       if (command === "attach" && key === "session") continue;
 

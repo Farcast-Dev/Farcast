@@ -99,3 +99,15 @@ test("Antigravity can recover from input while a sibling owns the run lease", as
   expect(checks).toEqual([false, false]);
   expect(result.outcomes.map(o => o.status)).toEqual(["done", "done"]);
 });
+
+test("campaign worker repeats until idle without launching its own agents", async () => {
+  const { runCampaignWorker } = await import("../src/index.ts");
+  const calls: unknown[] = [];
+  await runCampaignWorker({
+    campaign: async input => {
+      calls.push(input);
+      return { delayMs: 1, idle: calls.length >= 2 };
+    },
+  }, "abc");
+  expect(calls).toEqual(Array(2).fill({ action: "tick", campaignId: "abc" }));
+});

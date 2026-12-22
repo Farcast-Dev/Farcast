@@ -33,6 +33,7 @@ import type {
  * by both the `farcast` CLI and the `farcast-mcp` stdio MCP server.
  */
 export interface FarcastServiceApi {
+  campaign?(input: import("./campaign-types.ts").CampaignInput): Promise<import("./campaign-types.ts").CampaignResult>;
   dashboardLinks?(): { monitorUrl: string; monitorSignInUrl?: string };
   consumeDashboardTicket?(token: string): boolean;
   claimWatcher?(runId: string, timeoutSeconds: number): () => void;

@@ -1,3 +1,5 @@
+import { campaign, listCampaigns, reserve, submitting, type Reservation } from "./campaign.ts";
+import type { CampaignInput } from "./campaign-types.ts";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -416,7 +418,26 @@ export class FarcastService implements FarcastServiceApi {
     return origin && remoteMatchesRepo(origin, repo) ? dir : undefined;
   }
 
-  async start(options: StartOptions): Promise<RunWithAttempts> {
+  private campaignContext() {
+    return {
+      service: this, db: this.db.db, runner: this.runner, compute: this.compute, config: this.config,
+      sleep: this.sleepImpl, now: () => this.nowImpl().toISOString(),
+    };
+  }
+
+  campaign(input: CampaignInput) {
+    return campaign({
+      ...this.campaignContext(),
+      launch: (options, reservation) => this.launchRun(options, reservation),
+      repair: (options, reserve) => this.sendFollowup(options, reserve),
+    }, input);
+  }
+
+  start(options: StartOptions): Promise<RunWithAttempts> {
+    return this.launchRun(options);
+  }
+
+  private async launchRun(options: StartOptions, reservation?: Reservation): Promise<RunWithAttempts> {
     const task = options.task?.trim();
     if (!task) {
       throw new FarcastError("USAGE_ERROR", "Task description is required");
@@ -443,7 +464,7 @@ export class FarcastService implements FarcastServiceApi {
 
     const now = this.nowImpl().toISOString();
     const runId = this.idGenerator();
-    const groupId = runId;
+    const groupId = reservation?.id ?? runId;
 
     const { run, createdAttempts } = this.db.transaction(() => {
       const run: RunRecord = this.db.createRun({
@@ -457,6 +478,7 @@ export class FarcastService implements FarcastServiceApi {
         updatedAt: now,
       });
 
+      if (reservation) reserve(this.campaignContext(), reservation, runId);
       const createdAttempts: AttemptRecord[] = agents.map((agent) => {
         const attemptId = `${runId}-${agent}`;
         const logPath = path.join(this.config.logsDir, `${attemptId}.log`);
@@ -515,6 +537,7 @@ export class FarcastService implements FarcastServiceApi {
       createdAttempts.map(async (attempt) => {
         const adapter = this.adapters[attempt.agent];
         let writeToken: string | undefined;
+        let submitted = false;
         try {
           if (baselineError) throw baselineError;
           const useNetworkSecret = attempt.agent === "agy" && handoffMode === "artifacts";
@@ -555,6 +578,9 @@ export class FarcastService implements FarcastServiceApi {
             agent: attempt.agent,
           });
 
+          const claudeRoutine = attempt.agent === "claude" ? await this.getClaudeRoutine() : undefined;
+          if (reservation) submitting(this.campaignContext(), reservation, preparedAttempt.baseSha);
+          submitted = true;
           const launched = await adapter.launch({
             run,
             attempt: preparedAttempt,
@@ -564,7 +590,7 @@ export class FarcastService implements FarcastServiceApi {
             codexEnv: options.env ?? this.config.defaultCodexEnv,
             agyProject: options.project ?? this.config.defaultAgyProject,
             agyModel: options.agyModel ?? this.config.defaultAgyModel,
-            claudeRoutine: attempt.agent === "claude" ? await this.getClaudeRoutine() : undefined,
+            claudeRoutine,
             logPath: preparedAttempt.logPath ?? path.join(this.config.logsDir, `${attempt.id}.log`),
           });
 
@@ -604,7 +630,7 @@ export class FarcastService implements FarcastServiceApi {
         } catch (err) {
           const msg = redactSecrets(err instanceof Error ? err.message : String(err), [writeToken]);
           const failedAttempt = this.db.updateAttempt(attempt.id, {
-            status: "failed",
+            status: reservation && submitted ? "stale" : "failed",
             error: msg,
             finishedAt: this.nowImpl().toISOString(),
           });
@@ -727,11 +753,13 @@ export class FarcastService implements FarcastServiceApi {
         if (longStale) {
           message = `Stale; not re-checked in the all-runs view (run \`farcast status ${run.id}\` to check it)`;
         }
+        const uncertainRepair = attempt.status === "done" && options.resultOnly &&
+          this.db.db.query("SELECT 1 FROM campaign_tasks WHERE runId=? AND phase='uncertain' AND repairs>0").get(run.id);
         const shouldPoll =
           !snapshotOnly && !longStale && !attempt.handoffCleanedAt &&
           (attempt.status === "queued" ||
             attempt.status === "running" ||
-            attempt.status === "stale");
+            attempt.status === "stale" || uncertainRepair);
 
         if (shouldPoll) {
           let handoffSha: string | null = null;
@@ -798,6 +826,7 @@ export class FarcastService implements FarcastServiceApi {
 
           if (resolvedSha) {
             nextStatus = "done";
+            errorText = null;
             finishedAt = finishedAt ?? now.toISOString();
           } else if (!syncError && adapterResult.state === "failed") {
             nextStatus = "failed";
@@ -806,7 +835,7 @@ export class FarcastService implements FarcastServiceApi {
           } else if (!syncError && adapterResult.state === "stopped") {
             nextStatus = "stopped";
             finishedAt = finishedAt ?? now.toISOString();
-          } else if (!awaitingAttach) {
+          } else if (!awaitingAttach && !uncertainRepair) {
             const refTime = Date.parse(attempt.startedAt ?? attempt.createdAt);
             const elapsedSeconds = Number.isFinite(refTime)
               ? (now.getTime() - refTime) / 1000
@@ -913,6 +942,10 @@ export class FarcastService implements FarcastServiceApi {
     runId: string;
     attempts: Array<{ attemptId: string; agent: string; message: string; link: string | null }>;
   }> {
+    return this.sendFollowup(options);
+  }
+
+  private async sendFollowup(options: FollowupOptions, reserve?: (head: string | null) => void) {
     const message = options.message?.trim();
     if (!message) {
       throw new FarcastError("USAGE_ERROR", "Follow-up message is required");
@@ -933,6 +966,7 @@ export class FarcastService implements FarcastServiceApi {
       // The follow-up's result must be newer than whatever the branch holds now, seen by status or not.
       const currentHead = attempt.handoffCleanedAt ? null
         : await handoff.checkResultHead({ attempt, repo: run.repo, strict: true });
+      reserve?.(currentHead);
       const res = await adapter.followup(attempt, message);
       const foundSessionId = attempt.sessionId ? null : res.sessionId?.trim() || null;
       const nextLink =
@@ -1402,7 +1436,11 @@ export class FarcastService implements FarcastServiceApi {
 
     const draft = options.draft ?? true;
     const shippedSha = await this.git.headSha(worktreePath);
+    if (options.expectedSha && (options.expectedSha !== shippedSha || shippedSha !== attempt.resultSha || attempt.status !== "done")) {
+      throw new FarcastError("USAGE_ERROR", "Reviewed commit changed before shipping");
+    }
     const shipped = await this.git.shipDraftPr({
+      expectedSha: options.expectedSha,
       worktreePath,
       repo: run.repo,
       baseBranch: run.baseBranch,
@@ -2367,6 +2405,7 @@ export class FarcastService implements FarcastServiceApi {
     const events = [...agentEvents, ...invocationEvents].sort((a, b) => b.at - a.at);
 
     return {
+      campaigns: listCampaigns(this.db),
       thread: activeRun ? activeRun.task : "No active runs",
       activeRunId: activeRun ? activeRun.id : null,
       runs,

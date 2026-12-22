@@ -3,7 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createArtifactsClient } from "@cloudflare/artifacts";
-import { FarcastError, FarcastService, type HandoffProvider, type ArtifactsBrowseAccess, type StatusOptions } from "@farcast/core";
+import { FarcastError, FarcastService, type FarcastServiceApi, type HandoffProvider, type ArtifactsBrowseAccess, type StatusOptions } from "@farcast/core";
+import { buildDemoSnapshot } from "../src/demo.ts";
 import { startFarcastUiServer, type FarcastUiServerHandle } from "../src/server.ts";
 import type { MonitorSnapshot } from "../src/types.ts";
 
@@ -40,6 +41,34 @@ afterEach(() => {
 });
 
 describe("startFarcastUiServer", () => {
+  test("campaign details are authenticated, read-only, and exclude upload approvals", async () => {
+    const service: FarcastServiceApi = createTestService();
+    const requests: unknown[] = [];
+    service.campaign = async (input) => {
+      requests.push(input);
+      return {
+        tasks: [{
+          key: "task", task: "Reduce latency", agent: "codex", runId: "1234", status: "done",
+          headSha: "abc", error: null, reviews: [], decision: "review", overlaps: [],
+          evidence: { profile: "ci", headSha: "abc", eligible: true, status: "passed", approval: "private-approval" },
+        }],
+      };
+    };
+    const handle = startFarcastUiServer({ service, port: 0 });
+    handles.push(handle);
+    const headers = { Authorization: `Bearer ${handle.accessToken}` };
+    const url = `${handle.url}/api/campaign?id=0123&action=resume`;
+    expect((await fetch(url)).status).toBe(401);
+    expect((await fetch(url, { method: "POST", headers })).status).toBe(405);
+    expect((await fetch(`${handle.url}/api/campaign`, { headers })).status).toBe(400);
+    const response = await fetch(url, { headers });
+    expect(response.status).toBe(200);
+    expect(requests).toEqual([{ action: "status", campaignId: "0123" }]);
+    const body = await response.text();
+    expect(body).toContain("passed");
+    expect(body).not.toContain("private-approval");
+  });
+
   test("serves built HTML, status snapshots, run details, 404s, and live SSE updates", async () => {
     const service = createTestService();
 
@@ -223,6 +252,12 @@ describe("startFarcastUiServer", () => {
     expect(second.invocations.length).toBe(2);
     expect(second.invocations[0]?.source).toBe("cli");
     expect(second.invocations[0]?.action).toBe("farcast status");
+
+    const snapshotBefore = await service.getMonitorSnapshot();
+    service.getMonitorSnapshot = async () => ({
+      ...snapshotBefore, campaigns: [{ ...buildDemoSnapshot(0, 0).campaigns![0]!, total: 51, maxTasks: 100 }],
+    });
+    expect((await readNextSnapshot()).campaigns?.[0]?.total).toBe(51);
 
     controller.abort();
     await reader.cancel().catch(() => {});
