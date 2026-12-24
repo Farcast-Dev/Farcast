@@ -5,6 +5,19 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+/** The Farcast Gateway this installation deployed. `destroy` deletes only what is named here. */
+export interface GatewayDeployment {
+  name: string;
+  bucket: string;
+  accountId: string;
+  /** Absent until the first deploy reported an address. */
+  url?: string;
+  /** Set just before the first upload. Until then a Worker with this name is not ours. */
+  workerAttempted?: boolean;
+  workerDeleted?: boolean;
+  invalidReason?: string;
+}
+
 export interface FarcastConfig {
   farcastHome: string;
   dbPath: string;
@@ -27,6 +40,7 @@ export interface FarcastConfig {
   compute?: ComputeConfig;
   automation?: Record<string, import("./automation.ts").Automation>;
   verification?: { profiles: Record<string, VerificationProfile> };
+  gateway?: GatewayDeployment;
 }
 
 export const DEFAULT_CONFIG_VALUES = {
@@ -59,6 +73,7 @@ interface StoredConfigFile {
   compute?: ComputeConfig;
   automation?: Record<string, import("./automation.ts").Automation>;
   verification?: { profiles: Record<string, VerificationProfile> };
+  gateway?: GatewayDeployment;
 }
 
 export function expandHomeDir(inputPath: string, homeDir: string = os.homedir()): string {
@@ -181,6 +196,31 @@ export function readOptionalComputeConfig(value: unknown): ComputeConfig | undef
   return Object.keys(compute).length > 0 ? compute : undefined;
 }
 
+function readOptionalGateway(value: unknown): GatewayDeployment | undefined {
+  if (value === undefined) return undefined;
+  const obj = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  const { name, bucket, accountId, url, workerAttempted, workerDeleted } = obj;
+  const parsed = typeof url === "string" ? URL.parse(url) : undefined;
+  // These reach wrangler's argv and receive the admin token, so a hand-edited value must fail closed.
+  if (
+    typeof name !== "string" || !/^[a-z][a-z0-9-]{0,38}[a-z0-9]$/.test(name) ||
+    typeof bucket !== "string" || !/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(bucket) ||
+    typeof accountId !== "string" || !/^[a-f0-9]{32}$/i.test(accountId) ||
+    (url !== undefined && (!parsed || parsed.protocol !== "https:" || parsed.origin !== url)) ||
+    [workerAttempted, workerDeleted].some((flag) => flag !== undefined && typeof flag !== "boolean")
+  ) {
+    return { name: "", bucket: "", accountId: "", invalidReason: "Invalid gateway entry in config.json: expected name, bucket, accountId and an https url" };
+  }
+  return {
+    name,
+    bucket,
+    accountId,
+    ...(typeof url === "string" ? { url } : {}),
+    ...(workerAttempted ? { workerAttempted: true } : {}),
+    ...(workerDeleted ? { workerDeleted: true } : {}),
+  };
+}
+
 function readConfigFileSafe(configPath: string): StoredConfigFile {
   try {
     if (!fs.existsSync(configPath)) return {};
@@ -214,6 +254,7 @@ function readConfigFileSafe(configPath: string): StoredConfigFile {
       automation: obj.automation as StoredConfigFile["automation"],
       verification: obj.verification as StoredConfigFile["verification"],
       claudeRoutineId: readOptionalString(obj.claudeRoutineId),
+      gateway: readOptionalGateway(obj.gateway),
     };
   } catch {
     return {};
@@ -293,6 +334,7 @@ export function loadConfig(
   const compute = overrides.compute ?? fileConfig.compute;
   const automation = overrides.automation ?? fileConfig.automation;
   const verification = overrides.verification ?? fileConfig.verification;
+  const gateway = overrides.gateway ?? fileConfig.gateway;
 
   return {
     farcastHome,
@@ -330,6 +372,7 @@ export function loadConfig(
     ...(automation ? {automation}:{}),
     ...(verification ? { verification } : {}),
     ...(claudeRoutineId ? { claudeRoutineId } : {}),
+    ...(gateway ? { gateway } : {}),
   };
 }
 
@@ -346,6 +389,9 @@ export function ensureFarcastDirs(config: FarcastConfig): void {
 export function saveConfig(config: FarcastConfig): void {
   if (config.compute?.invalidReason) {
     throw new FarcastError("USAGE_ERROR", config.compute.invalidReason);
+  }
+  if (config.gateway?.invalidReason) {
+    throw new FarcastError("USAGE_ERROR", config.gateway.invalidReason);
   }
   fs.mkdirSync(config.farcastHome, { recursive: true, mode: 0o700 });
   const persisted: StoredConfigFile = {
@@ -368,6 +414,7 @@ export function saveConfig(config: FarcastConfig): void {
     automation: config.automation,
     verification: config.verification,
     ...(config.claudeRoutineId ? { claudeRoutineId: config.claudeRoutineId } : {}),
+    ...(config.gateway ? { gateway: config.gateway } : {}),
   };
 
   const configPath = getConfigFilePath(config.farcastHome);
@@ -375,4 +422,29 @@ export function saveConfig(config: FarcastConfig): void {
     encoding: "utf8",
     mode: 0o600,
   });
+}
+
+/** Changes only the `gateway` entry, so values that came from the environment are not written to the file. */
+export function saveGatewayDeployment(farcastHome: string, gateway: GatewayDeployment | undefined): void {
+  const configPath = getConfigFilePath(farcastHome);
+  let stored: Record<string, unknown> = {};
+  if (fs.existsSync(configPath)) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(fs.readFileSync(configPath, "utf8"));
+    } catch {
+      parsed = undefined;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new FarcastError("USAGE_ERROR", `Cannot update ${configPath}: it is not valid JSON. Fix it, then try again.`);
+    }
+    stored = parsed as Record<string, unknown>;
+  }
+  if (gateway) stored.gateway = gateway;
+  else delete stored.gateway;
+  fs.mkdirSync(farcastHome, { recursive: true, mode: 0o700 });
+  const target = fs.existsSync(configPath) ? fs.realpathSync(configPath) : configPath;
+  const temporary = `${target}.${process.pid}.tmp`;
+  fs.writeFileSync(temporary, `${JSON.stringify(stored, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+  fs.renameSync(temporary, target);
 }

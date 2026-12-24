@@ -57,6 +57,7 @@ export const COMMAND_NAMES = [
   "clean",
   "logs",
   "exec",
+  "gateway",
   "doctor",
   "gc",
   "ui",
@@ -79,7 +80,18 @@ type LocalCampaignAction =
   | { action: "intake"; campaignId: string; author: string; agent: AgentName; apply: boolean }
   | { action: "takeover"; campaignId: string; key: string };
 
+export type GatewayCommand =
+  | { action: "deploy"; name?: string }
+  | { action: "provider-add"; provider: "daytona" }
+  | { action: "config-push"; file: string }
+  | { action: "image-prepare" | "token-list" | "jobs" | "doctor" }
+  | { action: "connect"; agent: "claude" | "codex"; label: string }
+  | { action: "token-revoke"; label: string }
+  | { action: "jobs-cancel" | "jobs-resolve"; id: string }
+  | { action: "destroy"; yes: boolean };
+
 export type ParsedCommand =
+  | { kind: "command"; command: "gateway"; options: GatewayCommand; json: boolean }
   | { kind: "command"; command: "campaign"; options: LocalCampaignAction; json: boolean; taskSource?: never }
   | { kind: "command"; command: "campaign" | "verify" | "review" | "sweep"; options: CampaignInput & WorkerFlags; taskSource?: TaskSource; json: boolean }
   | { kind: "command"; command: "start"; options: StartOptions & WorkerFlags; taskSource?: TaskSource; json: boolean }
@@ -230,6 +242,19 @@ Commands:
              --provider overrides compute.provider (default: modal).
              Repeat --fetch for files relative to --workdir. Downloads go to a private temp directory.
              --run checks each pulled worktree of a run in turn and records a pass/fail verdict.
+
+  gateway    Host a build gateway that remote Claude and Codex sessions can call
+             farcast gateway deploy [--name NAME] (create or update it with your wrangler login)
+             farcast gateway provider add daytona (key from a hidden prompt or stdin, never an argument)
+             farcast gateway config push <file> (check and upload images, jobs and token limits)
+             farcast gateway image prepare
+             farcast gateway connect claude|codex [--label NAME] (create a token and print the setup steps)
+               An existing label gets a new token and the old one stops working.
+             farcast gateway token list | token revoke <label>
+             farcast gateway jobs | jobs cancel <id>
+             farcast gateway jobs resolve <id> (confirm that you deleted a leftover sandbox)
+             farcast gateway doctor (exits with 1 when a check fails)
+             farcast gateway destroy [--yes] (lists what it deletes; --yes deletes it)
 
   doctor     Verify local environment, Cloudflare Artifacts, GitHub, and agent CLIs
              farcast doctor
@@ -483,6 +508,58 @@ const campaignFlags = {
   review: ["run","key","head-sha","base-sha","reviewer","win","risk","recommendation","findings","complete"],
   cancel:[],deliver:["key","head-sha","dry-run"],sweep: [], resolve: ["key"], ship: ["run","key","head-sha","title"],
 } satisfies Record<CampaignInput["action"], string[]>;
+
+/** Extra arguments are never repeated in errors, because someone may paste a key as one. */
+function parseGateway(rest: string[], json: boolean): ParsedCli {
+  const parsed = parseTokens(rest, {
+    "--name": { type: "string" },
+    "--label": { type: "string" },
+    "--yes": { type: "boolean" },
+  });
+  const finalJson = json || parsed.json;
+  if (parsed.help) return { kind: "help", command: "gateway", json: finalJson };
+  const { flags, positionals } = parsed;
+  const [first, second, third] = positionals;
+  const known = `${first ?? ""} ${second ?? ""}`.trim();
+  const command = (options: GatewayCommand, words: number, flag?: string): ParsedCli => {
+    if (positionals.length > words) usageError("Too many arguments. See farcast gateway --help");
+    for (const name of flags.keys()) if (name !== flag) usageError(`${name} does not apply to this gateway command`);
+    return { kind: "command", command: "gateway", options, json: finalJson };
+  };
+  switch (first) {
+    case "deploy": {
+      const name = getStringFlag(flags, "--name");
+      return command({ action: "deploy", ...(name !== undefined ? { name } : {}) }, 1, "--name");
+    }
+    case "doctor":
+      return command({ action: "doctor" }, 1);
+    case "destroy":
+      return command({ action: "destroy", yes: getBooleanFlag(flags, "--yes") }, 1, "--yes");
+    case "connect":
+      if (second !== "claude" && second !== "codex") usageError("Use farcast gateway connect claude or connect codex");
+      return command({ action: "connect", agent: second, label: getStringFlag(flags, "--label") ?? second }, 2, "--label");
+    case "jobs":
+      if (second === undefined) return command({ action: "jobs" }, 1);
+      break;
+  }
+  switch (known) {
+    case "provider add":
+      if (third !== "daytona") usageError("Use farcast gateway provider add daytona");
+      return command({ action: "provider-add", provider: third }, 3);
+    case "config push":
+      return command({ action: "config-push", file: requireNonEmpty(third, "job file") }, 3);
+    case "image prepare":
+      return command({ action: "image-prepare" }, 2);
+    case "token list":
+      return command({ action: "token-list" }, 2);
+    case "token revoke":
+      return command({ action: "token-revoke", label: requireNonEmpty(third, "token label") }, 3);
+    case "jobs cancel":
+    case "jobs resolve":
+      return command({ action: known === "jobs cancel" ? "jobs-cancel" : "jobs-resolve", id: requireNonEmpty(third, "job ID") }, 3);
+  }
+  usageError("Expected a gateway command. See farcast gateway --help");
+}
 
 function parseCampaign(command: "campaign" | "verify" | "review" | "sweep", rest: string[], json: boolean): ParsedCommand {
   const raw = command === "campaign" ? rest.shift() : command;
@@ -1088,6 +1165,9 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
         dryRun: flags.has("--dry-run"), keepGoing: flags.has("--keep-going") || undefined,
       }};
     }
+    case "gateway":
+      return parseGateway(rest, json);
+
     case "doctor": {
       const parsed = parseTokens(rest, {});
       const finalJson = json || parsed.json;
@@ -1182,6 +1262,19 @@ export function buildCliReproducer(
     if (typeof record.runId === "string") parts.push("--run", shellQuote(record.runId));
     if (typeof record.agent === "string") parts.push("--agent", shellQuote(record.agent));
     return redactSecrets([...parts, "[commands omitted]"].join(" "));
+  }
+  if (command === "gateway") {
+    // Record only the action: names, labels and paths are user text that could hold a pasted secret.
+    const record = !Array.isArray(args) && args && typeof args === "object" ? (args as Record<string, unknown>) : {};
+    const words = String(record.action ?? "").replace("-", " ");
+    const target = record.action === "provider-add" ? record.provider : record.action === "connect" ? record.agent : undefined;
+    const omitted = ["name", "file", "label", "id"].some((key) => typeof record[key] === "string" && record[key] !== target);
+    return redactSecrets([
+      "farcast", "gateway", words,
+      ...(typeof target === "string" ? [target] : []),
+      ...(record.yes === true ? ["--yes"] : []),
+      ...(omitted ? ["[arguments omitted]"] : []),
+    ].join(" "));
   }
   const parts: string[] = ["farcast", command];
 

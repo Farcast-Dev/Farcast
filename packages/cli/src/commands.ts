@@ -1,5 +1,6 @@
 import { startCampaignBackground, startBackground, watchRun } from "@farcast/runtime";
 import { kiroSessionUrl } from "../../core/src/session-links.ts";
+import { runGateway, type GatewayAssets } from "./gateway.ts";
 import { intakeIssues } from "./intake.ts";
 import { takeover } from "./takeover.ts";
 import fs from "node:fs";
@@ -78,6 +79,9 @@ export interface CliDeps {
   copyToClipboard?: (text: string) => Promise<boolean>;
   /** Reads all of stdin for `start --task -`. */
   readStdin?: () => Promise<string>;
+  /** Reads a provider key for `gateway provider add` without echoing it. */
+  readSecret?: (prompt: string) => Promise<string>;
+  gatewayAssets?: GatewayAssets;
 }
 
 export type RunCliDeps = CliDeps;
@@ -538,6 +542,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<ExitCode> {
         writeOut(redactSecrets(parsed.json ? formatJson(result) : formatExecResult(result)));
         break;
       }
+      case "gateway": {
+        const result = await runGateway(parsed.options, parsed.json, {
+          service, log: writeErr, readSecret: deps.readSecret, assets: deps.gatewayAssets,
+        });
+        exitCode = result.exitCode;
+        summaryMessage = result.summary;
+        writeOut(result.output);
+        break;
+      }
+
       case "doctor": {
         const result = await service.doctor();
         summaryMessage = result.ok ? "Doctor checks passed" : "Doctor found issues";

@@ -1,0 +1,526 @@
+import { validateGatewayCommands, validateGatewayConfig } from "../../core/src/gateway-config.ts";
+import {
+  GATEWAY_MAX_UPLOAD_BYTES,
+  GATEWAY_SETUP_MINUTES,
+  type GatewayConfig,
+  type GatewayProviderCheck,
+  type GatewayLogChunk,
+  type GatewayLogsResponse,
+  type GatewayStatus,
+  type GatewayTokenInfo,
+  type GatewayTokenPolicy,
+} from "../../core/src/gateway-protocol.ts";
+import type { DurableState, Env } from "./bindings.ts";
+import { createDaytonaProvider } from "./daytona.ts";
+import {
+  GatewayError,
+  bearerToken,
+  empty,
+  errorResponse,
+  jobResponse,
+  json,
+  notFound,
+  readJson,
+  record,
+  sameHash,
+  sha256Hex,
+  text,
+  unauthorized,
+  wantsText,
+} from "./http.ts";
+import { lastLines } from "./logs.ts";
+import { ProviderError } from "./provider.ts";
+import { LEASE_MS, type Providers, Runner, SOURCE_MARGIN } from "./runner.ts";
+import { type JobRow, RESULT_TTL_MS, SNAPSHOT_TTL_MS, Store, type TokenRow, type UploadRow, publicJob } from "./store.ts";
+
+const PROVIDER = "daytona";
+const CALL_TIMEOUT_MS = 60_000;
+const UPLOAD_TTL_MS = 60 * 60_000;
+const MEGABYTE = 1024 * 1024;
+const MAX_JOB_BODY = 512 * 1024;
+const MAX_CONFIG_BODY = 1024 * 1024;
+const MAX_TOKEN_BODY = 4 * 1024;
+const MAX_TAIL = 10_000;
+const LABEL = /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/;
+const SHA256 = /^[0-9a-f]{64}$/;
+
+/** Answer of `/internal/uploads/reserve`. Without a reservation the snapshot is already stored. */
+export interface UploadReservation {
+  id: string;
+  key: string;
+}
+
+export interface GatewayDependencies {
+  providers?: Providers;
+  now?: () => number;
+  callTimeoutMs?: number;
+  leaseMs?: number;
+}
+
+export class Gateway {
+  private readonly store: Store;
+  private readonly runner: Runner;
+  private readonly providers: Providers;
+  private savedKeyId?: Promise<string>;
+
+  constructor(
+    state: DurableState,
+    private readonly env: Env,
+    dependencies: GatewayDependencies = {},
+  ) {
+    const apiKey = env.DAYTONA_API_KEY;
+    this.providers = dependencies.providers ?? configuredProviders(env);
+    this.store = new Store(state.storage, dependencies.now ?? Date.now, [apiKey]);
+    this.runner = new Runner(this.store, this.providers, env.SNAPSHOTS, dependencies.callTimeoutMs ?? CALL_TIMEOUT_MS, {
+      keyId: () => this.keyId(),
+      waitUntil: (work) => state.waitUntil(work),
+      leaseMs: dependencies.leaseMs ?? LEASE_MS,
+    });
+  }
+
+  private keyId(): Promise<string> {
+    return (this.savedKeyId ??= sha256Hex(this.env.DAYTONA_API_KEY ?? "").then((hash) => hash.slice(0, 16)));
+  }
+
+  async alarm(): Promise<void> {
+    await this.runner.runDue();
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    try {
+      const url = new URL(request.url);
+      const [area, ...path] = url.pathname.slice(1).split("/");
+      if (area === "v1") return await this.agent(request, url, path);
+      if (area === "admin") return await this.admin(request, path);
+      if (area === "internal") return await this.internal(request, path);
+      throw notFound();
+    } catch (error) {
+      if (!(error instanceof GatewayError)) console.error(this.store.redact(error instanceof Error ? error.message : "Unexpected error."));
+      return errorResponse(error, request);
+    }
+  }
+
+  /** Reached only through the Worker's own calls, because the Worker forwards no public `/internal` path. */
+  private async internal(request: Request, [area, action, id]: string[]): Promise<Response> {
+    if (area === "tick") {
+      this.store.pruneResults();
+      await this.store.arm();
+      return empty();
+    }
+    if (area !== "uploads" || !id) throw notFound();
+    if (action === "reserve") return this.reserveUpload(request, id);
+    if (action === "commit") return this.commitUpload(id);
+    if (action === "release") return this.releaseUpload(id);
+    throw notFound();
+  }
+
+  private async agent(request: Request, url: URL, [area, id, action, ...rest]: string[]): Promise<Response> {
+    const hash = await sha256Hex(bearerToken(request));
+    const { label } = this.authenticate(hash);
+    const route = `${request.method} ${area ?? ""}`;
+    if (rest.length) throw notFound();
+    if (route === "PUT uploads" && id && !action) throw new GatewayError("invalid", "The path needs a lowercase hex SHA-256.");
+    if (route === "POST jobs" && !id) return this.createJob(request, hash);
+    if (!id || area !== "jobs") throw notFound();
+
+    const job = this.findJob(id);
+    if (job.label !== label) throw notFound();
+    if (request.method === "GET" && !action) return jobResponse(publicJob(job), request);
+    if (request.method === "GET" && action === "logs") return this.logs(request, url, job);
+    if (request.method === "POST" && action === "cancel") {
+      return jobResponse(publicJob(await this.cancel(job, "The agent cancelled the job.")), request);
+    }
+    throw notFound();
+  }
+
+  private async admin(request: Request, [area, id, action, ...rest]: string[]): Promise<Response> {
+    if (!sameHash(await sha256Hex(bearerToken(request)), (this.env.ADMIN_TOKEN_HASH ?? "").trim().toLowerCase())) throw unauthorized();
+    if (rest.length) throw notFound();
+    switch ([request.method, area, id === undefined ? "" : area === "images" || area === "providers" ? id : ":id", action].filter(Boolean).join(" ")) {
+      case "GET status":
+        return json(this.status());
+      case "POST providers check":
+        return json({ providers: { [PROVIDER]: await this.checkProvider() } });
+      case "GET config": {
+        const config = this.config();
+        if (!config) throw new GatewayError("not_found", "No config has been pushed yet.");
+        return json(config);
+      }
+      case "PUT config":
+        return this.putConfig(request);
+      case "POST images prepare":
+        return this.prepareImages();
+      case "GET tokens":
+        return json({ tokens: this.store.rows<TokenRow>("SELECT * FROM tokens ORDER BY label").map(tokenInfo) });
+      case "POST tokens":
+        return this.createToken(request);
+      case "DELETE tokens :id":
+        return this.revokeToken(id ?? "");
+      case "GET jobs":
+        return json({
+          jobs: this.store
+            .rows<JobRow>("SELECT * FROM jobs ORDER BY created_at DESC, rowid DESC LIMIT 100")
+            .map((job) => publicJob(job, true)),
+        });
+      case "POST jobs :id cancel":
+        return json(publicJob(await this.cancel(this.findJob(id ?? ""), "The operator cancelled the job."), true));
+      case "POST jobs :id resolve":
+        return json(publicJob(await this.resolve(this.findJob(id ?? "")), true));
+      default:
+        throw notFound();
+    }
+  }
+
+  private authenticate(hash: string): { label: string; policy: GatewayTokenPolicy } {
+    let match: TokenRow | undefined;
+    for (const token of this.store.rows<TokenRow>("SELECT * FROM tokens")) if (sameHash(hash, token.hash)) match = token;
+    const live = match && match.revoked_at === null && (match.expires_at === null || match.expires_at > this.store.now());
+    const policies = this.config()?.tokens ?? {};
+    const policy = match && Object.hasOwn(policies, match.label) ? policies[match.label] : undefined;
+    if (!match || !live || !policy) throw unauthorized();
+    return { label: match.label, policy };
+  }
+
+  private config(): GatewayConfig | null {
+    const saved = this.store.meta("config");
+    return saved ? (JSON.parse(saved) as GatewayConfig) : null;
+  }
+
+  private findJob(id: string): JobRow {
+    const job = this.store.job(id);
+    if (!job || (job.phase === "done" && job.finished_at !== null && job.finished_at + RESULT_TTL_MS <= this.store.now())) throw notFound();
+    return job;
+  }
+
+  private today(): string {
+    return new Date(this.store.now()).toISOString().slice(0, 10);
+  }
+
+  private async createJob(request: Request, tokenHash: string): Promise<Response> {
+    const key = request.headers.get("idempotency-key") ?? "";
+    if (!/^[\x21-\x7e]{1,200}$/.test(key)) throw new GatewayError("invalid", "Send an Idempotency-Key of 1 to 200 visible characters.");
+    const body = record(await readJson(request, MAX_JOB_BODY));
+    const { job: name, source } = body;
+    if (typeof name !== "string" || !name) throw new GatewayError("invalid", '"job" must be a job name.');
+    if (typeof source !== "string" || !SHA256.test(source)) throw new GatewayError("invalid", '"source" must be a lowercase hex SHA-256.');
+    const commands = body.commands === undefined ? null : checked(() => validateGatewayCommands(body.commands));
+    const requestHash = await sha256Hex(JSON.stringify([name, source, commands]));
+
+    const providerKey = await this.keyId();
+    const job = this.store.transaction(() => this.admit({ tokenHash, key, requestHash, name, source, commands, providerKey }));
+    await this.store.arm();
+    return jobResponse(publicJob(job), request, 202);
+  }
+
+  /** Runs in one transaction without awaits, so no limit can be passed twice. */
+  private admit(input: {
+    tokenHash: string;
+    key: string;
+    requestHash: string;
+    name: string;
+    source: string;
+    commands: string[] | null;
+    providerKey: string;
+  }): JobRow {
+    const { label, policy } = this.authenticate(input.tokenHash);
+    const [existing] = this.store.rows<JobRow>("SELECT * FROM jobs WHERE label = ? AND idem_key = ?", label, input.key);
+    if (existing) {
+      if (existing.request_hash === input.requestHash) return existing;
+      throw new GatewayError("conflict", "This Idempotency-Key was already used for a different request.");
+    }
+
+    const config = this.config();
+    const definition = config && Object.hasOwn(config.jobs, input.name) ? config.jobs[input.name] : undefined;
+    if (!config || !definition || !policy.jobs.includes(input.name)) throw new GatewayError("not_found", "This token has no job with that name.");
+    if (definition.commands === "any" && !input.commands) throw new GatewayError("invalid", 'This job needs "commands".');
+    if (definition.commands !== "any" && input.commands) throw new GatewayError("invalid", "This job has fixed commands.");
+    const commands = definition.commands === "any" ? (input.commands ?? []) : definition.commands;
+
+    if (!this.providers[definition.provider]) throw new GatewayError("unavailable", `The gateway has no key for ${definition.provider}.`);
+    const [image] = this.store.rows<{ image_id: string }>(
+      "SELECT image_id FROM images WHERE provider = ? AND alias = ? AND reference = ? AND status = 'ready'",
+      definition.provider,
+      definition.image,
+      config.images[definition.image] ?? "",
+    );
+    if (!image) throw new GatewayError("unavailable", `Image "${definition.image}" is not prepared yet.`);
+
+    const now = this.store.now();
+    const day = this.today();
+    const [source] = this.store.rows<UploadRow>(
+      "SELECT * FROM uploads WHERE label = ? AND sha = ? AND state = 'stored' AND expires_at > ? ORDER BY expires_at DESC LIMIT 1",
+      label,
+      input.source,
+      now + SOURCE_MARGIN,
+    );
+    if (!source) throw new GatewayError("not_found", "The snapshot is missing or expired. Upload it again.");
+
+    const active = this.count("SELECT COUNT(*) AS total FROM jobs WHERE label = ? AND phase != 'done'", label);
+    if (active >= policy.maxConcurrent)
+      throw new GatewayError("limit", `${active} of ${policy.maxConcurrent} concurrent jobs are active or waiting for cleanup.`);
+    const used = this.count("SELECT SUM(minutes) AS total FROM jobs WHERE label = ? AND day = ?", label, day);
+    const reserved = definition.timeoutMinutes + GATEWAY_SETUP_MINUTES;
+    if (used + reserved > policy.minutesPerDay) {
+      throw new GatewayError(
+        "limit",
+        `This job reserves ${reserved} minutes, ${GATEWAY_SETUP_MINUTES} of them for setup, and ${Math.max(0, policy.minutesPerDay - used)} of ${policy.minutesPerDay} are left today. The limit resets at 00:00 UTC.`,
+      );
+    }
+
+    const steps = commands.map((command) => ({
+      command: this.store.redact(command),
+      exitCode: null,
+      startedAt: null,
+      finishedAt: null,
+    }));
+    const [job] = this.store.rows<JobRow>(
+      `INSERT INTO jobs (id, label, idem_key, request_hash, name, provider, provider_key, definition, image_id, commands, source_sha,
+         source_key, source_size, day, minutes, state, cleanup, steps, phase, phase_at, due_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 'none', ?, 'queued', ?, ?, ?) RETURNING *`,
+      `job-${crypto.randomUUID()}`,
+      label,
+      input.key,
+      input.requestHash,
+      input.name,
+      definition.provider,
+      input.providerKey,
+      JSON.stringify(definition),
+      image.image_id,
+      JSON.stringify(commands),
+      source.sha,
+      source.object_key,
+      source.size,
+      day,
+      reserved,
+      JSON.stringify(steps),
+      now,
+      now,
+      now,
+    );
+    if (!job) throw new Error("The job was not saved.");
+    return job;
+  }
+
+  private count(query: string, ...bindings: (string | number)[]): number {
+    return this.store.rows<{ total: number | null }>(query, ...bindings)[0]?.total ?? 0;
+  }
+
+  private async cancel(job: JobRow, reason: string): Promise<JobRow> {
+    const cancelled = job.finished_at === null ? this.store.finish(job, "cancelled", reason) : null;
+    if (cancelled) await this.store.arm();
+    return cancelled ?? job;
+  }
+
+  private async resolve(job: JobRow): Promise<JobRow> {
+    if (job.phase === "done") return job;
+    if (job.cleanup !== "unconfirmed") throw new GatewayError("conflict", "The gateway is still handling this job.");
+    const resolved = this.store.release(job) ?? job;
+    await this.store.arm();
+    return resolved;
+  }
+
+  private logs(request: Request, url: URL, job: JobRow): Response {
+    const number = (name: string, max: number): number | null => {
+      const value = url.searchParams.get(name);
+      if (value === null) return null;
+      if (!/^\d{1,15}$/.test(value)) throw new GatewayError("invalid", `"${name}" must be a whole number.`);
+      return Math.min(Number(value), max);
+    };
+    const tail = number("tail", MAX_TAIL);
+    const after = tail === null ? (number("after", Number.MAX_SAFE_INTEGER) ?? 0) : 0;
+    let chunks = this.store.rows<{ seq: number; text: string }>(
+      "SELECT seq, text FROM logs WHERE job_id = ? AND seq > ? ORDER BY seq",
+      job.id,
+      after,
+    ) satisfies GatewayLogChunk[];
+    const next = chunks.at(-1)?.seq ?? (tail === null ? after : job.log_seq);
+    const dropped = job.truncated === 1 && (chunks[0]?.seq ?? 0) > after + 1;
+    if (tail !== null) {
+      const end = tail === 0 ? "" : lastLines(chunks.map((chunk) => chunk.text).join(""), tail);
+      chunks = end ? [{ seq: next, text: end }] : [];
+    }
+    if (!wantsText(request)) return json({ chunks, next, truncated: job.truncated === 1 } satisfies GatewayLogsResponse);
+    const marker = dropped ? "[farcast: older output was dropped, logs are capped at 4 MB]\n" : "";
+    return text(marker + chunks.map((chunk) => chunk.text).join(""), 200, { "X-Farcast-Next": String(next) });
+  }
+
+  private async reserveUpload(request: Request, sha: string): Promise<Response> {
+    const { label, policy } = this.authenticate(await sha256Hex(bearerToken(request)));
+    if (!SHA256.test(sha)) throw new GatewayError("invalid", "The path needs a lowercase hex SHA-256.");
+    const length = request.headers.get("x-upload-length") ?? "";
+    if (!/^[1-9]\d{0,14}$/.test(length)) throw new GatewayError("invalid", "Content-Length is required and must be above 0.");
+    const size = Number(length);
+    if (size > GATEWAY_MAX_UPLOAD_BYTES) throw new GatewayError("too_large", `A snapshot can be at most ${GATEWAY_MAX_UPLOAD_BYTES} bytes.`);
+
+    const reservation = this.store.transaction((): UploadReservation | null => {
+      const now = this.store.now();
+      const stored = this.count(
+        "SELECT COUNT(*) AS total FROM uploads WHERE label = ? AND sha = ? AND state = 'stored' AND expires_at > ?",
+        label,
+        sha,
+        now + UPLOAD_TTL_MS,
+      );
+      if (stored) return null;
+      const day = this.today();
+      const used = this.count("SELECT SUM(size) AS total FROM uploads WHERE label = ? AND day = ? AND state != 'deleting'", label, day);
+      if (used + size > policy.uploadMBPerDay * MEGABYTE)
+        throw new GatewayError("limit", `This upload passes the daily limit of ${policy.uploadMBPerDay} MB. The limit resets at 00:00 UTC.`);
+      const id = crypto.randomUUID();
+      // One object per attempt, so deleting an abandoned attempt can never remove a good snapshot.
+      const key = `uploads/${label}/${sha}/${id}`;
+      this.store.rows(
+        "INSERT INTO uploads (id, label, sha, object_key, size, day, state, expires_at, due_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
+        id,
+        label,
+        sha,
+        key,
+        size,
+        day,
+        now + UPLOAD_TTL_MS,
+        now + UPLOAD_TTL_MS,
+      );
+      return { id, key };
+    });
+    await this.store.arm();
+    return json({ reservation });
+  }
+
+  private async commitUpload(id: string): Promise<Response> {
+    const now = this.store.now();
+    const expires = now + SNAPSHOT_TTL_MS;
+    const stored = this.store.rows(
+      "UPDATE uploads SET state = 'stored', expires_at = ?, due_at = ? WHERE id = ? AND state = 'pending' AND expires_at > ? RETURNING id",
+      expires,
+      expires,
+      id,
+      now,
+    );
+    if (!stored.length) throw new GatewayError("conflict", "The upload took too long. Upload it again.");
+    await this.store.arm();
+    return empty();
+  }
+
+  /** Refunds the quota at once. The alarm deletes whatever reached R2. */
+  private async releaseUpload(id: string): Promise<Response> {
+    this.store.rows("UPDATE uploads SET state = 'deleting', due_at = ? WHERE id = ? AND state = 'pending'", this.store.now(), id);
+    await this.store.arm();
+    return empty();
+  }
+
+  private status(): GatewayStatus {
+    const config = this.config();
+    const ready = this.store
+      .rows<{ alias: string; reference: string; image_id: string }>("SELECT alias, reference, image_id FROM images WHERE status = 'ready'")
+      .filter(({ alias, reference }) => config && Object.hasOwn(config.images, alias) && config.images[alias] === reference);
+    return {
+      version: this.env.GATEWAY_VERSION,
+      configured: config !== null,
+      providers: { daytona: this.providers.daytona !== undefined },
+      images: Object.fromEntries(ready.map(({ alias, image_id }) => [alias, image_id])),
+      activeJobs: this.count("SELECT COUNT(*) AS total FROM jobs WHERE phase != 'done'"),
+      unconfirmedCleanups: this.store
+        .rows<{ id: string; sandbox_id: string | null }>("SELECT id, sandbox_id FROM jobs WHERE cleanup = 'unconfirmed' ORDER BY created_at")
+        .map(({ id, sandbox_id }) => ({ jobId: id, sandboxId: sandbox_id })),
+    };
+  }
+
+  private async checkProvider(): Promise<GatewayProviderCheck> {
+    const provider = this.providers[PROVIDER];
+    if (!provider) return { keyId: null, ok: false, message: "No usable key is stored." };
+    const keyId = await this.keyId();
+    try {
+      await this.runner.call((signal) => provider.verify(signal));
+      return { keyId, ok: true, message: null };
+    } catch (error) {
+      return { keyId, ok: false, message: this.store.redact(error instanceof Error ? error.message : "Unexpected error.") };
+    }
+  }
+
+  private async putConfig(request: Request): Promise<Response> {
+    const body = await readJson(request, MAX_CONFIG_BODY);
+    this.store.setMeta("config", JSON.stringify(checked(() => validateGatewayConfig(body))));
+    return empty();
+  }
+
+  private async prepareImages(): Promise<Response> {
+    const provider = this.providers[PROVIDER];
+    if (!provider) throw new GatewayError("unavailable", `The gateway has no key for ${PROVIDER}.`);
+    const entries = await Promise.all(
+      Object.entries(this.config()?.images ?? {}).map(async ([alias, reference]) => {
+        try {
+          const image = await this.runner.call((signal) => provider.prepareImage(alias, reference, signal));
+          this.store.rows(
+            `INSERT INTO images (provider, alias, reference, image_id, status) VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT (provider, alias, reference) DO UPDATE SET image_id = excluded.image_id, status = excluded.status`,
+            PROVIDER,
+            alias,
+            reference,
+            image.id,
+            image.status,
+          );
+          return [alias, image.status === "failed" ? { ...image, message: this.store.redact(image.message) } : image] as const;
+        } catch (error) {
+          // The saved status stays, because this says nothing about the image itself.
+          const refused = error instanceof ProviderError && error.kind !== "retryable";
+          const message = this.store.redact(error instanceof Error ? error.message : "Unexpected error.");
+          return [alias, { id: null, status: refused ? "failed" : "pending", message }] as const;
+        }
+      }),
+    );
+    return json({ images: Object.fromEntries(entries) });
+  }
+
+  private async createToken(request: Request): Promise<Response> {
+    const { label, expiresAt = null } = record(await readJson(request, MAX_TOKEN_BODY));
+    if (typeof label !== "string" || !LABEL.test(label))
+      throw new GatewayError("invalid", '"label" must have 1 to 63 letters, digits, "-" or "_".');
+    if (expiresAt !== null && !(typeof expiresAt === "number" && Number.isSafeInteger(expiresAt) && expiresAt > this.store.now()))
+      throw new GatewayError("invalid", '"expiresAt" must be a future time in milliseconds.');
+    const bytes = crypto.getRandomValues(new Uint8Array(32));
+    const token = `fgw_${btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "")}`;
+    const hash = await sha256Hex(token);
+    const [row] = this.store.rows<TokenRow>(
+      `INSERT INTO tokens (label, hash, created_at, expires_at, revoked_at) VALUES (?, ?, ?, ?, NULL)
+       ON CONFLICT (label) DO UPDATE SET hash = excluded.hash, created_at = excluded.created_at,
+         expires_at = excluded.expires_at, revoked_at = NULL RETURNING *`,
+      label,
+      hash,
+      this.store.now(),
+      expiresAt,
+    );
+    if (!row) throw new Error("The token was not saved.");
+    return json({ token, info: tokenInfo(row) }, 201);
+  }
+
+  private revokeToken(label: string): Response {
+    const revoked = this.store.rows(
+      "UPDATE tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE label = ? RETURNING label",
+      this.store.now(),
+      label,
+    );
+    if (!revoked.length) throw notFound();
+    return empty();
+  }
+}
+
+/** A malformed key counts as a missing one, so status, cancel and logs keep working. */
+function configuredProviders(env: Env): Providers {
+  if (!env.DAYTONA_API_KEY) return {};
+  try {
+    return { daytona: createDaytonaProvider({ apiKey: env.DAYTONA_API_KEY }) };
+  } catch {
+    return {};
+  }
+}
+
+function checked<T>(validate: () => T): T {
+  try {
+    return validate();
+  } catch (error) {
+    throw new GatewayError("invalid", error instanceof Error ? error.message : "Invalid value.");
+  }
+}
+
+function tokenInfo(row: TokenRow): GatewayTokenInfo {
+  return { label: row.label, createdAt: row.created_at, expiresAt: row.expires_at, revokedAt: row.revoked_at };
+}

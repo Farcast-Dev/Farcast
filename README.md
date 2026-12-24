@@ -88,7 +88,7 @@ If a file is missing or too large, Farcast discards that worktree's partial down
 
 The snapshot excludes sensitive filenames by default. For a reviewed, tracked JS or TS fixture such as `packages/fakes/seed/secrets.ts`, add `--include-source packages/fakes/seed/secrets.ts` to both the preview and execution. Inspect the working file first. This exception only accepts exact tracked source paths named `secret` or `secrets` outside sensitive directories. Never include credentials.
 
-**Can remote Claude use Modal?** You can check Claude’s commits on Modal from your machine. Claude runs in Anthropic’s cloud, and Farcast does not give it access to your local `farcast exec` or Modal login. The local CLI can also run preauthorized campaign checks. A local Claude Code session with shell access can run the CLI for you.
+**Can remote Claude use Modal?** You can check Claude’s commits on Modal from your machine. Claude runs in Anthropic’s cloud, and Farcast does not give it access to your local `farcast exec` or Modal login. The local CLI can also run preauthorized campaign checks. A local Claude Code session with shell access can run the CLI for you. To let a remote session start builds itself, use the [build gateway](#build-gateway).
 
 After Claude pushes a result, run these commands locally. Replace the example run ID.
 
@@ -106,6 +106,38 @@ If a check fails, send Claude a sanitized summary with `farcast followup`. Run `
 Execution stops at the first failure unless you pass `--keep-going`. Modal streams logs to stderr. Sail writes them to stderr after each command. With `--json`, stdout contains `plan`, `dryRun` and ordered `steps` with each remote `exitCode` and `durationMs`. With `--run` it contains `runId` and `attempts`, each with an `outcome` (`passed`, `failed`, `skipped`, `error` or `preview`), its `verdict` and that worktree's `result`.
 
 CLI exit codes are 0 for success, 1 for failed steps, 2 for usage errors and 4 for provider availability errors. With `--run`, invalid options exit 2 before any sandbox starts. A worktree-specific problem (such as a malformed `package.json` or a missing `--workdir`) appears as that attempt's `error` and exits 1 after the others run. A provider error or Ctrl+C stops the run with exit 4. Farcast never retries commands locally. For Modal, override the default image builder with `MODAL_IMAGE_BUILDER_VERSION` if needed.
+
+## Build gateway
+
+`farcast exec` runs builds from your machine. The gateway lets a remote Claude or Codex session run them itself, on changes it has not committed. The session uploads its working tree, the gateway runs a job from your job file in a [Daytona](https://www.daytona.com) sandbox, and the session gets the log and exit code. The session never sees the Daytona key.
+
+The gateway is a Cloudflare Worker in your own account. You need [wrangler](https://developers.cloudflare.com/workers/wrangler/install-and-update/) 4 signed in, R2 activated, and a Daytona API key.
+
+```bash
+farcast gateway deploy
+farcast gateway provider add daytona      # asks for the key without showing it
+farcast gateway config push jobs.jsonc
+farcast gateway image prepare
+farcast gateway connect claude            # or: connect codex
+farcast gateway doctor
+```
+
+`connect` prints a token once, the steps for that agent, and a setup script that installs the `fcg` client. The agent then runs `fcg run test`. Copy the [agent instructions](packages/gateway/client/AGENTS-snippet.md) into your repo's `AGENTS.md` so that it knows the exit codes. See [setup](setup.md#build-gateway) for the job file and the limits.
+
+| Command | What it does |
+| --- | --- |
+| `deploy [--name NAME]` | Creates or updates the Worker and its R2 bucket. Repeating it keeps the admin token, jobs and agent tokens. |
+| `provider add daytona` | Stores the key as a Worker secret. Type it at the prompt or pipe it on stdin. |
+| `config push <file>` | Checks the job file on your machine, then uploads it. Comments are allowed. |
+| `image prepare` | Prepares every image in the job file and waits until they are ready. |
+| `connect claude\|codex [--label NAME]` | Creates an agent token. If the label exists, the new token replaces the old one, which stops working. |
+| `token list`, `token revoke <label>` | Lists or revokes agent tokens. |
+| `jobs`, `jobs cancel <id>` | Lists the latest 100 jobs, or cancels one. |
+| `jobs resolve <id>` | Confirms that you deleted a sandbox the gateway could not. This frees its slot. |
+| `doctor` | Checks the version, key, job file, images, tokens and leftover sandboxes. Exits with 1 if a check fails. |
+| `destroy [--yes]` | Lists what it deletes. With `--yes`, it deletes the Worker and bucket. It refuses while a job runs or a sandbox may still exist. |
+
+A gateway result tells the agent whether its build passed. It is not proof, and campaigns do not accept it as evidence.
 
 ## CLI Reference
 
@@ -140,6 +172,7 @@ CLI exit codes are 0 for success, 1 for failed steps, 2 for usage errors and 4 f
 | `followup` | `farcast followup <run> "<message>" [--agent <claude\|codex\|agy\|kiro>]` | Send a follow-up prompt to an attempt, finished or not (or all attempts in a run). Messages may not start with `-`. The attempt is done again only when the agent pushes a newer commit. |
 | `stop` | `farcast stop <run> [--agent <claude\|codex\|agy\|kiro>]` | Mark attempts stopped locally and end the local `agy` CLI. Remote sessions keep running; cancel them in the vendor’s app (for Kiro, stop or delete the session in Kiro web or the IDE). Finished attempts, and follow-ups to them, keep their previous result |
 | `exec` | `farcast exec [--provider modal\|sail] [--repo DIR \| --run <run> [--agent <agent>]] [--env KEY=VALUE]... [--fetch PATH]... [--dry-run] -- "command" ...` | Run [build checks](#remote-builds) on a local checkout or on a run's pulled worktrees, recording a verdict per attempt (CLI only) |
+| `gateway` | `farcast gateway <deploy\|provider\|config\|image\|connect\|token\|jobs\|doctor\|destroy>` | Host a [build gateway](#build-gateway) that remote Claude and Codex sessions can call |
 | `pull` | `farcast pull <run> [--agent <claude\|codex\|agy\|kiro>] [--force]` | Fetch completed commit(s) into isolated local detached Git worktree(s). Refuses to replace a checkout with uncommitted changes or local commits unless `--force` |
 | `wait` | `farcast wait <run> [--timeout <sec>] [--interval <sec>] [--agent <claude\|codex\|agy\|kiro>]` | Block until the run's attempt(s) reach a terminal state. Watches for the pushed result, every 15s backing off to every 2 min (`--interval` fixes the rate); asks agent CLIs at most every 10 min, and never once the result is pushed |
 | `compare` | `farcast compare <run> [--file <path>]` | Show a side-by-side diff summary across attempts against the merge-base with the base: commits, files changed, insertions, deletions, files changed by every attempt or only one, and the latest `exec --run` verdict. `--file` adds each attempt's patch for one file (capped at 64 KiB per attempt) |
@@ -351,6 +384,7 @@ packages/
 ├── cli/    # @farcast/cli  — arg parser, formatters and CLI commands (including `farcast ui`)
 ├── modal/  # @farcast/modal — Modal sandbox provider for `farcast exec` and verification
 ├── sail/   # @farcast/sail — Sail Research provider for `farcast exec`
+├── gateway/ # @farcast/gateway — Cloudflare Worker, sandbox providers and the `fcg` client for `farcast gateway`
 ├── runtime/ # @farcast/runtime — Effect v4 run workers and desktop delivery
 ├── mcp/    # @farcast/mcp  — stdio MCP server (33 tools + 4 resources + invocation telemetry)
 └── ui/     # @farcast/ui   — coss/ui + React 19 live monitor dashboard and Bun HTTP/SSE server
@@ -364,7 +398,8 @@ bun run typecheck   # TypeScript typechecking (`tsc --noEmit`)
 bun run ui          # Launch live monitor GUI at http://127.0.0.1:4319
 bun run ui:dev      # Vite HMR dev server for packages/ui
 bun run build:ui    # Build single-file packages/ui/dist/index.html
-bun run build       # Build UI + compile standalone `dist/farcast` and `dist/farcast-mcp` binaries
+bun run build:gateway # Bundle the gateway Worker into packages/gateway/dist/worker.js
+bun run build       # Build UI and gateway + compile standalone `dist/farcast` and `dist/farcast-mcp` binaries
 bun run cli -- ...  # Execute CLI directly via Bun
 bun run mcp         # Execute MCP stdio server directly via Bun
 ```

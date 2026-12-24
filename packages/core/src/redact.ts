@@ -29,6 +29,9 @@ const SECRET_PATTERNS: Array<{ pattern: RegExp; replacement: string }> = [
     replacement: "[REDACTED_ANTHROPIC_TOKEN]",
   },
   { pattern: /\b(?:ak|as)-[A-Za-z0-9_-]{20,}/g, replacement: "[REDACTED_MODAL_TOKEN]" },
+  // Farcast Gateway admin and agent tokens, and Daytona API keys
+  { pattern: /\bfgw_[A-Za-z0-9_-]{20,}/g, replacement: "[REDACTED_GATEWAY_TOKEN]" },
+  { pattern: /\bdtn_[A-Za-z0-9_-]{20,}/g, replacement: "[REDACTED_DAYTONA_KEY]" },
   // Common env assignments containing tokens or API keys
   {
     pattern:

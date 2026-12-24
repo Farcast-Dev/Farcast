@@ -136,7 +136,7 @@ farcast compare abc123
 
 ## Optional setup
 
-[Modal](#modal) · [Sail Research](#sail-research) · [Verification profiles](#verification-profiles) · [Antigravity (experimental)](#experimental-antigravity) · [Kiro](#kiro) · [Installation options](#installation-options) · [Configuration](#configuration) · [MCP clients](#mcp-clients) · [Cloudflare Artifacts (experimental)](#experimental-cloudflare-artifacts)
+[Modal](#modal) · [Sail Research](#sail-research) · [Build gateway](#build-gateway) · [Verification profiles](#verification-profiles) · [Antigravity (experimental)](#experimental-antigravity) · [Kiro](#kiro) · [Installation options](#installation-options) · [Configuration](#configuration) · [MCP clients](#mcp-clients) · [Cloudflare Artifacts (experimental)](#experimental-cloudflare-artifacts)
 
 ### Modal
 
@@ -188,6 +188,52 @@ Sail uses the upper limits from the compute configuration (16 vCPUs and 32 GiB b
 Image preparation has its own timeout. Once Sail creates the box, capacity waits, source upload and commands share the `--timeout` budget. A command timeout returns exit code 124 in the step result. Farcast reserves 30 extra seconds of box lifetime for cleanup. During setup, Ctrl+C waits for the pending SDK call to return so Farcast can terminate a newly created box.
 
 Set `compute.provider` to `"sail"` in `~/.farcast/config.json` to make Sail the default for manual checks. `--provider modal` overrides it for one run. Campaign verification still uses Modal.
+
+### Build gateway
+
+The gateway runs builds for remote Claude and Codex sessions. Jobs run in Daytona sandboxes in your account, and a Cloudflare Worker in your account controls them.
+
+1. Install wrangler 4 (`npm install -g wrangler`) and run `wrangler login`. If `CLOUDFLARE_API_TOKEN` is set, wrangler uses that token instead, and an Artifacts-only token cannot deploy a Worker.
+2. Open R2 in the Cloudflare dashboard and activate it. If your login can use several accounts, set `CLOUDFLARE_ACCOUNT_ID`.
+3. Run `farcast gateway deploy`. Farcast stores the admin token in your OS keyring and the gateway's name, address and bucket in `config.json`. If the deploy stops halfway, run it again.
+4. Create a [Daytona API key](https://www.daytona.com/docs/api-keys.md) that can manage sandboxes and images in one project, with an expiry date. Run `farcast gateway provider add daytona` and paste it at the prompt. The command checks that the key works. Farcast refuses a new key while jobs are active, because it may not see their sandboxes.
+5. Write a job file and push it with `farcast gateway config push jobs.jsonc`.
+
+```jsonc
+{
+  "images": { "node22": "node:22-bookworm" },
+  "jobs": {
+    "test": {
+      "provider": "daytona", "image": "node22",
+      "cpu": 4, "memoryGiB": 8, "timeoutMinutes": 20,
+      "network": ["registry.npmjs.org"],
+      "env": { "NODE_ENV": "test" },
+      "commands": ["corepack enable", "pnpm install --frozen-lockfile", "pnpm test"]
+    },
+    // The agent supplies the commands for this one.
+    "adhoc": {
+      "provider": "daytona", "image": "node22",
+      "cpu": 4, "memoryGiB": 8, "timeoutMinutes": 10,
+      "network": ["registry.npmjs.org"],
+      "commands": "any"
+    }
+  },
+  "tokens": {
+    "claude": { "jobs": ["test", "adhoc"], "maxConcurrent": 2, "minutesPerDay": 120, "uploadMBPerDay": 2000 }
+  }
+}
+```
+
+A job can use 1 to 64 vCPUs, 1 to 128 GiB of memory and 1 to 60 minutes. `network` takes exact hostnames, and an empty list means no network. `env` is for values that are not secret. Farcast rejects values that look like credentials. Each name under `tokens` is a token label. A token without an entry there cannot do anything.
+
+6. Run `farcast gateway image prepare`. Run it again after you change an image.
+7. Run `farcast gateway connect claude` or `connect codex` and follow the printed steps. For Claude, the token becomes a network secret for the gateway host. For Codex, it becomes the HTTP secret `FARCAST_GATEWAY_TOKEN` for the gateway domain, and you must publish the environment. Codex Cloud (Legacy) environments do not work. The command prints the token once and does not save it. To get another, run it again, which replaces the old token.
+
+Add the [agent instructions](packages/gateway/client/AGENTS-snippet.md) to your repo's `AGENTS.md`.
+
+After you update Farcast, run `farcast gateway deploy` again. `farcast gateway doctor` reports a version difference and any sandbox that needs your attention.
+
+`farcast gateway destroy --yes` deletes the Worker, then the bucket. R2 cannot delete a bucket that still holds snapshots. In that case the command exits with 1 and leaves the bucket. Snapshots expire about a day after upload, so run it again two days later, or empty the bucket in the dashboard first. Then remove the token and script from your agent environments.
 
 ### Verification profiles
 
@@ -351,6 +397,7 @@ Supported environment overrides:
 | `FARCAST_AGY_MODEL` | — | Default agy model (`--agy-model`), an ID from `agy models` such as `gemini-4-neon-low`. The effort level is part of the ID; Farcast does not pass agy’s separate `--effort` flag. Unset uses agy's own default |
 | `FARCAST_CLAUDE_ROUTINE` | — | Claude Code scheduled task (`trig_...`) with an API trigger; Farcast fires it to start Claude attempts automatically |
 | `FARCAST_CLAUDE_ROUTINE_TOKEN` | — | That task's API trigger token (prefer the OS keyring account `claude_routine_token`) |
+| `FARCAST_GATEWAY_ADMIN_TOKEN` | — | Admin token of the build gateway (prefer the OS keyring account `gateway_admin_token`, which `farcast gateway deploy` fills in) |
 
 ### MCP clients
 

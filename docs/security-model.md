@@ -13,6 +13,20 @@ Farcast treats coding agents and untrusted repository code as isolated execution
 - **Isolated detached worktrees with hooks disabled:** `farcast pull` passes read auth ephemerally through `GIT_CONFIG_COUNT` environment variables (`credential.helper=` and `http.extraHeader`), so tokens never appear in process arguments or `.git/config`. Worktrees are checked out with `git -c core.hooksPath=/dev/null -c core.fsmonitor=false worktree add --detach` and Git LFS smudging disabled, so untrusted repo hooks and filter drivers never execute locally. `codex` and `kiro` receive their prompt (which carries the write token) on stdin. For `claude`, the prompt waits in a `0600` file under `~/.farcast/pending/` (removed when the result arrives, on `farcast attach`, or on `farcast clean`); `claude --cloud` has no stdin option, so the command you run passes it as an argument, and on a shared host it is visible in the process list while that command runs.
 - **Defense-in-depth secret redaction:** `redactSecrets()` scrubs Cloudflare Artifacts tokens (`art_v1_*` / `art_v2_*` with or without `?expires=`), Basic auth URL credentials, `Authorization: Bearer` headers, GitHub PATs (`ghp_*`, `github_pat_*`, etc.), and common API key environment assignments across logs, SQLite events/invocations, `tmux` pane captures, and error messages.
 
+## Build gateway
+
+The optional [build gateway](../setup.md#build-gateway) is a service you host on Cloudflare. It keeps its own state there, outside the local SQLite database.
+
+- **Admin token.** Farcast generates it, keeps it in your OS keyring and sends it only over HTTPS to the gateway address in `config.json`. The gateway stores its SHA-256 hash. Agent routes do not accept it, and admin routes do not accept agent tokens.
+- **Agent tokens.** Farcast prints each one once and does not save it. The gateway stores its hash. You paste it into a Claude network secret or a Codex HTTP secret, and the vendor's proxy adds it to requests, so the model does not see it. Any code in that session can still use it, and so can everyone who uses the same environment. Use a private environment.
+- **Spending.** An agent can spend your Daytona credit up to the job sizes, concurrent jobs, daily minutes and daily uploads that your job file allows. Each job reserves its time limit plus 5 minutes for setup, and is then charged for the time its sandbox existed. A sandbox that is slow to start or delete can exceed the reservation, but never by more than 25 minutes. `farcast gateway token revoke` stops new requests at once.
+- **Provider key.** The Daytona key is a Worker secret. Farcast passes it to `wrangler` on stdin and does not save it. Anyone who can change Workers in your Cloudflare account can use it.
+- **Source code.** Each run uploads the working tree to your R2 bucket and to a Daytona sandbox. The client leaves out files with sensitive names, but it cannot find secrets inside other files. Snapshots expire after 24 hours, and results after 7 days.
+- **Network.** The host list reduces leaks but does not stop them. Build code could publish your source to an allowed registry under another account.
+- **Results.** Build code controls its own sandbox, so it can fake a pass. A gateway result is feedback for the agent. Campaigns do not accept it as evidence, and it cannot approve a delivery. `farcast exec` and campaign verification work as before.
+
+The first release has no build secrets. Do not put credentials in the job file.
+
 ## Campaign boundaries
 
 Campaign workers can launch cloud work after the host disconnects. Limit dispatch and repair attempts. Local pause, stop and resolution cannot cancel a vendor session. Reconcile uncertain submissions before releasing capacity. Keep campaign briefs, event messages and reviewer findings free of secrets.

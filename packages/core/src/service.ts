@@ -41,6 +41,7 @@ import {
   sameSha,
   toRepoSlug,
 } from "./git.ts";
+import { GatewayOperator } from "./gateway.ts";
 import { SECRET_KEYS, SystemKeyringStore, type SecretStore } from "./keyring.ts";
 import { buildAgentPrompt } from "./prompt.ts";
 import { redactSecrets } from "./redact.ts";
@@ -238,6 +239,7 @@ function watcherAlive(pid: number): boolean {
 export class FarcastService implements FarcastServiceApi {
   readonly config: FarcastConfig;
   readonly db: FarcastDb;
+  readonly gateway: GatewayOperator;
   private readonly computeProviders: NonNullable<FarcastServiceDependencies["computeProviders"]>;
   private readonly runner: CommandRunner;
   private readonly secretStore: SecretStore;
@@ -282,6 +284,14 @@ export class FarcastService implements FarcastServiceApi {
     this.sleepImpl = deps.sleep ?? defaultSleep;
     this.nowImpl = deps.now ?? (() => new Date());
     this.idGenerator = deps.idGenerator ?? defaultIdGenerator;
+    this.gateway = new GatewayOperator({
+      config: this.config,
+      runner: this.runner,
+      secretStore: this.secretStore,
+      fetch: this.fetchImpl,
+      sleep: this.sleepImpl,
+      now: this.nowImpl,
+    });
   }
 
   /** `cf` binary used for Artifacts when no API token is stored (`cf auth login` session). */

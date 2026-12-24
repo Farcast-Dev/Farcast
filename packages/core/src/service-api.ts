@@ -43,6 +43,8 @@ export interface FarcastServiceApi {
     options: import("./compute.ts").ExecOptions,
     log?: (line: string) => void
   ): Promise<import("./compute.ts").ExecResult | import("./compute.ts").ExecRunResult>;
+  /** Operator commands for the hosted Farcast Gateway. CLI only. */
+  readonly gateway?: import("./gateway.ts").GatewayApi;
   start(options: StartOptions): Promise<RunWithAttempts>;
   list(options?: ListOptions): Promise<RunWithAttempts[]>;
   getRunDetails(runId: string): Promise<RunWithDetails>;
