@@ -3,6 +3,7 @@ import { cn } from "@/lib/utils";
 import { LandingFaq } from "./faq";
 import { LandingFooter } from "./footer";
 import { LandingHero } from "./hero";
+import { LaunchVideo } from "./launch-video";
 import { LandingNav } from "./nav";
 import { FeatureBento } from "./feature-bento";
 import { LogoCloud } from "./logo-cloud";
@@ -27,6 +28,7 @@ export function LandingPage({ content, className }: LandingPageProps) {
       <main>
         <LandingHero content={content} />
         <LogoCloud logos={content.logos} />
+        <LaunchVideo />
         <CloudStats />
         <FeatureBento bento={content.bento} />
         <LandingFaq faq={content.faq} />
