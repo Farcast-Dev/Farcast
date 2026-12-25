@@ -57,6 +57,15 @@ describe("redactSecrets and token helpers", () => {
     expect(redacted).toContain("[REDACTED_GH_TOKEN]");
   });
 
+  test("redacts gateway provider keys, including each half of a Modal token", () => {
+    const halves = ["ak-" + "Id0".repeat(8), "as-" + "Se1".repeat(8)];
+    for (const text of [halves.join(":"), ...halves, `MODAL_TOKEN=${halves.join(":")}`, "MODAL_TOKEN=ak-x1:as-x2", "DAYTONA_API_KEY=plainvalue"]) {
+      const output = redactSecrets(`key ${text} end`);
+      expect(output).toContain("[REDACTED");
+      for (const secret of [...halves, "ak-x1", "as-x2", "plainvalue"]) expect(output).not.toContain(secret);
+    }
+  });
+
   test("redacts URL passwords for any scheme, including passwords containing @", () => {
     const redacted = redactSecrets(
       "ssh://git:sshsecret1@host/o/r.git and https://user:p@ss@host/o/r.git and git+ssh://a:hunter22@h/x"

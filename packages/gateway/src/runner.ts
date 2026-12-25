@@ -41,7 +41,7 @@ export class Runner {
     private readonly providers: Providers,
     private readonly bucket: SnapshotBucket,
     private readonly callTimeoutMs: number,
-    private readonly host: { keyId: () => Promise<string>; waitUntil: (work: Promise<void>) => void; leaseMs: number },
+    private readonly host: { keyId: (provider: GatewayProviderName) => Promise<string>; waitUntil: (work: Promise<void>) => void; leaseMs: number },
   ) {}
 
   async runDue(): Promise<void> {
@@ -98,7 +98,7 @@ export class Runner {
     const job = this.store.job(id);
     if (!job) return;
     try {
-      if (job.phase !== "cleanup" && job.phase !== "done" && job.provider_key !== (await this.host.keyId())) {
+      if (job.phase !== "cleanup" && job.phase !== "done" && job.provider_key !== (await this.host.keyId(job.provider))) {
         this.store.finish(job, "unknown", "The provider key changed while the job was active.");
         return;
       }
@@ -365,7 +365,7 @@ export class Runner {
 
   private async isGone(job: JobRow): Promise<boolean> {
     // Another key can answer "not found" for a sandbox that still runs. The operator must resolve it.
-    if (job.provider_key !== (await this.host.keyId())) return false;
+    if (job.provider_key !== (await this.host.keyId(job.provider))) return false;
     try {
       const provider = this.provider(job);
       const ids = new Set(job.sandbox_id ? [job.sandbox_id] : []);

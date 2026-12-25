@@ -27,8 +27,12 @@ class Fake implements CommandRunner {
   jobs: any[] = [];
   active = 0;
   unconfirmed: any[] = [];
+  images: Record<string, Record<string, string>> = {};
   dirMode = 0;
   keyWorks = true;
+  /** Answers as a gateway from before Modal did. */
+  old = false;
+  activeModal = 0;
   /** Replaces the result of the first command that starts with this text. */
   override = new Map<string, CommandResult | (() => CommandResult)>();
 
@@ -94,14 +98,20 @@ class Fake implements CommandRunner {
       case "GET /admin/status":
         return Response.json({
           version: this.worker.config.vars.GATEWAY_VERSION, configured: Boolean(this.config),
-          providers: { daytona: Boolean(this.secrets.DAYTONA_API_KEY) }, images: {},
-          activeJobs: this.active, unconfirmedCleanups: this.unconfirmed,
+          providers: { daytona: Boolean(this.secrets.DAYTONA_API_KEY), ...(this.old ? {} : { modal: Boolean(this.secrets.MODAL_TOKEN) }) },
+          images: this.images.daytona ?? {},
+          activeJobs: this.active + this.activeModal, unconfirmedCleanups: this.unconfirmed,
+          ...(this.old ? {} : { preparedImages: this.images, activeJobsByProvider: { daytona: this.active, modal: this.activeModal } }),
         });
       case "POST /admin/providers/check": {
-        const key = this.secrets.DAYTONA_API_KEY;
-        return Response.json({ providers: { daytona: key
-          ? { keyId: crypto.createHash("sha256").update(key).digest("hex").slice(0, 16), ok: this.keyWorks, message: this.keyWorks ? null : `HTTP 401 for ${key}` }
-          : { keyId: null, ok: false, message: "No usable key is stored." } } });
+        const check = (key: string | undefined) => key
+          ? { keyId: crypto.createHash("sha256").update(key).digest("hex").slice(0, 16), ok: this.keyWorks, message: this.keyWorks ? null : `HTTP 401 for ${key} ${key.split(":").join(" ")}` }
+          : { keyId: null, ok: false, message: "No key is stored." };
+        const usesModal = Object.values<any>(this.config?.jobs ?? {}).some((job) => job.provider === "modal");
+        return Response.json({ providers: {
+          daytona: check(this.secrets.DAYTONA_API_KEY),
+          ...(!this.old && (this.secrets.MODAL_TOKEN || usesModal) ? { modal: check(this.secrets.MODAL_TOKEN) } : {}),
+        } });
       }
       case "GET /admin/config":
         return this.config ? Response.json(this.config) : error(404, "not_found", "Not found.");
@@ -331,7 +341,7 @@ test("image preparation repeats until nothing is pending and stops at its limit"
       ? Response.json({ error: { code: "unavailable", message: "busy" } }, { status: 503 })
       : Response.json({ images: { node22: { id: status === "ready" ? "img" : null, status } } });
   };
-  expect(await gateway().prepareImages()).toEqual({ ready: true, images: { node22: { id: "img", status: "ready" } } });
+  expect(await gateway().prepareImages()).toEqual({ ready: true, providers: { daytona: { node22: { id: "img", status: "ready" } } } });
   expect(calls).toBe(4);
   answers.splice(0, answers.length, "pending");
   calls = 0;
@@ -354,8 +364,9 @@ test("doctor reports problems instead of failing", async () => {
   const { checks } = await gateway().doctor("9.9.9");
   const detail = (name: string) => checks.find((check) => check.name === name)?.detail;
   expect(detail("version")).toContain("gateway 1.2.3, CLI 9.9.9");
-  expect(detail("daytona")).toContain("provider add daytona");
-  expect(detail("cleanup")).toContain("sandbox box1");
+  expect(detail("daytona")).toBeUndefined();
+  expect(detail("provider")).toContain("provider add daytona or provider add modal");
+  expect(detail("cleanup")).toContain("Daytona sandbox box1 (job job1): delete it in the Daytona dashboard");
 });
 
 test("destroy previews, refuses while anything runs, and restores the token limits", async () => {
@@ -370,6 +381,8 @@ test("destroy previews, refuses while anything runs, and restores the token limi
   fake.active = 0;
   fake.unconfirmed = [{ jobId: "job1", sandboxId: "box1" }];
   expect((await failure(gateway().destroy({ yes: true }))).message).toContain("box1 (job job1)");
+  fake.unconfirmed = [{ jobId: "job1", provider: "modal", sandboxId: "sb-1" }];
+  expect((await failure(gateway().destroy({ yes: true }))).message).toContain("Modal sandbox sb-1 (job job1): delete it in the Modal dashboard");
   fake.unconfirmed = [];
   fake.jobs = [{ id: "job2", state: "passed", cleanup: "pending", finishedAt: 5 }];
   expect((await failure(gateway().destroy({ yes: true }))).message).toContain("job2");
@@ -411,4 +424,109 @@ test("destroy leaves a bucket with snapshots for a second run", async () => {
   expect(JSON.parse(fs.readFileSync(getConfigFilePath(home), "utf8"))).toEqual({ gcMaxAgeDays: 3 });
   expect(await secrets.get(SECRET_KEYS.GATEWAY_ADMIN_TOKEN)).toBeNull();
   expect((await failure(gateway().destroy({ yes: true }))).code).toBe("NOT_FOUND");
+});
+
+const MODAL_KEY = `ak-${"Id0".repeat(8)}:as-${"Se1".repeat(8)}`;
+const jobOn = (provider: string) => ({
+  provider, image: "node22", cpu: 1, memoryGiB: 1, timeoutMinutes: 5, network: [], commands: ["x"],
+});
+const mixed = { images: { node22: "node:22" }, jobs: { a: jobOn("daytona"), b: jobOn("modal") }, tokens: {} };
+const checksOf = async () => Object.fromEntries((await gateway().doctor("1.2.3")).checks.map((check) => [check.name, check]));
+
+test("the Modal token goes to its own secret on stdin, and no half of it is shown", async () => {
+  await gateway().deploy(options);
+  const parts = [MODAL_KEY, ...MODAL_KEY.split(":")];
+  expect(await gateway().addProvider("modal", MODAL_KEY)).toEqual({ provider: "modal" });
+  expect(fake.secrets.MODAL_TOKEN).toBe(MODAL_KEY);
+  expect(fake.secrets.DAYTONA_API_KEY).toBeUndefined();
+  for (const call of fake.calls) for (const part of parts) expect(call.args.join(" ") + JSON.stringify(call.env)).not.toContain(part);
+
+  // Halves this short match no general pattern, so only the exact value can mask them.
+  const short = "ak-short1:as-short2";
+  fake.override.set("secret put MODAL_TOKEN", bad(`failed for ${short} / ak-short1 / as-short2`));
+  const wrangler = (await failure(gateway().addProvider("modal", short))).message;
+  fake.override.clear();
+  fake.keyWorks = false;
+  const refused = (await failure(gateway().addProvider("modal", short))).message;
+  expect(refused).toContain("does not work");
+  for (const part of ["ak-short1", "as-short2"]) expect(wrangler + refused).not.toContain(part);
+});
+
+test("a malformed Modal token is explained without repeating it or calling wrangler", async () => {
+  await gateway().deploy(options);
+  const [id, secret] = MODAL_KEY.split(":") as [string, string];
+  const calls = fake.calls.length;
+  for (const value of [id, secret, `${secret}:${id}`, `${id} ${secret}`, `${MODAL_KEY}:x`, "plain-provider-key-000111222"]) {
+    const error = await failure(gateway().addProvider("modal", value));
+    expect(error.code).toBe("USAGE_ERROR");
+    expect(error.message).toContain("ak-...:as-...");
+    for (const part of [value, id, secret]) expect(error.message).not.toContain(part);
+  }
+  expect(fake.calls).toHaveLength(calls);
+});
+
+test("a new key waits only for jobs of its own provider", async () => {
+  await gateway().deploy(options);
+  fake.active = 1;
+  await gateway().addProvider("modal", MODAL_KEY);
+  fake.active = 0;
+  fake.activeModal = 1;
+  await gateway().addProvider("daytona", "k".repeat(32));
+  expect((await failure(gateway().addProvider("modal", MODAL_KEY))).message).toContain("Modal dashboard");
+});
+
+test("doctor asks for a key and an image only where a job needs them", async () => {
+  await gateway().deploy(options);
+  await gateway().addProvider("daytona", "k".repeat(32));
+  await gateway().pushConfig({ ...mixed, jobs: { a: jobOn("daytona") } });
+  fake.images = { daytona: { node22: "img" }, modal: {} };
+  let checks = await checksOf();
+  expect(checks).toMatchObject({ daytona: { ok: true }, images: { ok: true } });
+  expect(checks).not.toHaveProperty("modal");
+
+  await gateway().pushConfig(mixed);
+  checks = await checksOf();
+  expect(checks).toMatchObject({ daytona: { ok: true }, modal: { ok: false }, images: { ok: false } });
+  expect(checks.modal!.detail).toContain("provider add modal");
+  expect(checks.images!.detail).toContain("not ready: node22 on Modal.");
+
+  delete fake.secrets.DAYTONA_API_KEY;
+  await gateway().addProvider("modal", MODAL_KEY);
+  await gateway().pushConfig({ ...mixed, jobs: { b: jobOn("modal") } });
+  fake.images = { daytona: {}, modal: { node22: "im-1" } };
+  checks = await checksOf();
+  expect(checks).toMatchObject({ modal: { ok: true }, images: { ok: true } });
+  expect(checks).not.toHaveProperty("daytona");
+});
+
+test("image preparation waits for every provider and reports each result", async () => {
+  await gateway().deploy(options);
+  const inner = fake.fetch;
+  const failed = { id: null, status: "failed", message: "no such tag" };
+  let calls = 0;
+  fake.fetch = async (input, init) => {
+    if (!String(input).endsWith("/prepare")) return inner(input, init);
+    const modal = calls++ ? { id: "im-1", status: "ready" } : { id: null, status: "pending" };
+    return Response.json({ images: { node22: modal }, providers: { daytona: { node22: failed }, modal: { node22: modal } } });
+  };
+  const lines: string[] = [];
+  expect(await gateway().prepareImages((line) => lines.push(line))).toEqual({
+    ready: false, providers: { daytona: { node22: failed as any }, modal: { node22: { id: "im-1", status: "ready" } } },
+  });
+  expect(lines).toEqual(["Still preparing: node22 on Modal"]);
+});
+
+test("a gateway from before Modal keeps working, and Modal asks for an update", async () => {
+  fake.old = true;
+  await gateway().deploy(options);
+  await gateway().addProvider("daytona", "k".repeat(32));
+  await gateway().pushConfig({ ...mixed, jobs: { a: jobOn("daytona") } });
+  fake.images = { daytona: { node22: "img" } };
+  expect(await checksOf()).toMatchObject({ daytona: { ok: true }, images: { ok: true }, cleanup: { ok: true } });
+  fake.active = 1;
+  expect((await failure(gateway().addProvider("daytona", "k".repeat(32)))).message).toContain("active jobs");
+  for (const attempt of [gateway().addProvider("modal", MODAL_KEY), gateway().pushConfig(mixed)])
+    expect(await failure(attempt)).toMatchObject({ code: "UNAVAILABLE", message: expect.stringContaining("Run farcast gateway deploy to update it") });
+  expect(fake.secrets.MODAL_TOKEN).toBeUndefined();
+  expect(fake.config.jobs).not.toHaveProperty("b");
 });

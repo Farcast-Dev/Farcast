@@ -2,10 +2,10 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { GatewayJob, GatewayLogsResponse, GatewayStatus } from "../../core/src/gateway-protocol.ts";
+import type { GatewayJob, GatewayLogsResponse, GatewayPrepareResponse, GatewayStatus } from "../../core/src/gateway-protocol.ts";
 import { Gateway } from "../src/index.ts";
 import { type Method, FakeProvider } from "./fake-provider.ts";
-import { ADMIN_TOKEN, HOUR, Harness, MINUTE, PROVIDER_KEY, sha256, testConfig } from "./fake-harness.ts";
+import { ADMIN_TOKEN, HOUR, Harness, MINUTE, MODAL_KEY, PROVIDER_KEY, mixedConfig, sha256, testConfig } from "./fake-harness.ts";
 
 const COMMANDS = ["install", "build", "check"];
 const DAY = 24 * HOUR;
@@ -760,6 +760,10 @@ describe("access", () => {
     const gateway = new Gateway(h.disk.connect().state, { ...h.env, DAYTONA_API_KEY: "bad key" });
     const response = await gateway.fetch(new Request("https://x/admin/status", { headers: { Authorization: `Bearer ${ADMIN_TOKEN}` } }));
     expect(await response.json()).toMatchObject({ providers: { daytona: false } });
+    const check = await gateway.fetch(new Request("https://x/admin/providers/check", { method: "POST", headers: { Authorization: `Bearer ${ADMIN_TOKEN}` } }));
+    const answer = await check.text();
+    expect(JSON.parse(answer).providers).toEqual({ daytona: { keyId: sha256("bad key").slice(0, 16), ok: false, message: expect.stringContaining("malformed") } });
+    expect(answer).not.toContain("bad key");
   });
 });
 
@@ -770,9 +774,11 @@ describe("admin", () => {
     expect(await status()).toEqual({
       version: "test",
       configured: true,
-      providers: { daytona: true },
-      images: { node22: "img-node:22-bookworm", extra: "img-node:20-bookworm" },
+      providers: { daytona: true, modal: false },
+      images: { node22: "img-node:22-bookworm" },
+      preparedImages: { daytona: { node22: "img-node:22-bookworm" }, modal: {} },
       activeJobs: 0,
+      activeJobsByProvider: { daytona: 0, modal: 0 },
       unconfirmedCleanups: [],
     });
     const fresh = new Harness();
@@ -780,10 +786,10 @@ describe("admin", () => {
   });
 
   test("a passing outage while preparing images keeps the ready image", async () => {
-    h.provider.fail("prepareImage", { times: 2 });
+    h.provider.fail("prepareImage");
     expect(await (await h.admin("POST", "/admin/images/prepare")).json()).toMatchObject({ images: { node22: { status: "pending" } } });
     expect((await status()).images.node22).toBeDefined();
-    h.provider.images.extra = { status: "failed", id: null, message: `no such image ${PROVIDER_KEY}` };
+    h.provider.images.node22 = { status: "failed", id: null, message: `no such image ${PROVIDER_KEY}` };
     const reply = await (await h.admin("POST", "/admin/images/prepare")).text();
     expect(reply).toContain("failed");
     expect(reply).not.toContain(PROVIDER_KEY);
@@ -885,4 +891,139 @@ test("the provider key never reaches a response, the database or an error log", 
   for (const table of ["jobs", "logs", "meta"]) expect(JSON.stringify(h.disk.db.query(`SELECT * FROM ${table}`).all())).not.toContain(PROVIDER_KEY);
   expect(JSON.stringify(errors.mock.calls)).not.toContain(PROVIDER_KEY);
   expect(h.provider).toBeInstanceOf(FakeProvider);
+});
+
+describe("two providers", () => {
+  const checks = async () => ((await (await h.admin("POST", "/admin/providers/check")).json()) as { providers: Record<string, unknown> }).providers;
+  const prepare = async () => (await (await h.admin("POST", "/admin/images/prepare")).json()) as GatewayPrepareResponse;
+  const keyId = (key: string) => sha256(key).slice(0, 16);
+
+  beforeEach(async () => {
+    h = await Harness.mixed();
+  });
+
+  test("each job runs on its own provider with that provider's image and key", async () => {
+    const daytona = await h.submit("test");
+    const modal = await h.submit("modal", { commands: ["x"] });
+    expect(h.row(daytona)).toMatchObject({ provider: "daytona", image_id: "img-node:22-bookworm", provider_key: keyId(PROVIDER_KEY) });
+    expect(h.row(modal)).toMatchObject({ provider: "modal", image_id: "im-modal", provider_key: keyId(MODAL_KEY) });
+    expect((await status()).activeJobsByProvider).toEqual({ daytona: 1, modal: 1 });
+    await h.done(daytona);
+    await h.done(modal);
+    expect([(await h.job(daytona)).state, (await h.job(modal)).state]).toEqual(["passed", "passed"]);
+    expect(h.provider.ran).toEqual(COMMANDS);
+    expect(h.modal.ran).toEqual(["x"]);
+    expect([h.provider.sandboxes.length, h.modal.sandboxes.length]).toEqual([1, 1]);
+  });
+
+  for (const [change, key] of [["replacing", "ak-newkey:as-newkey"], ["removing", undefined]] as const) {
+    test(`${change} one provider's key leaves the other provider's jobs alone`, async () => {
+      const daytona = await h.submit("test");
+      const modal = await h.submit("modal", { commands: ["x"] });
+      await h.until(modal, (row) => row.phase === "start");
+      h.env.MODAL_TOKEN = key;
+      h.restart();
+      await h.done(daytona);
+      expect(await h.job(daytona)).toMatchObject({ state: "passed", cleanup: "confirmed" });
+      await h.until(modal, (row) => row.cleanup === "unconfirmed");
+      expect(await h.job(modal)).toMatchObject({ state: "unknown", reason: expect.stringContaining("key changed") });
+      expect((await status()).unconfirmedCleanups).toEqual([{ jobId: modal, provider: "modal", sandboxId: "sbx-1" }]);
+    });
+  }
+
+  test("replacing the Daytona key leaves Modal jobs alone", async () => {
+    const modal = await h.submit("modal", { commands: ["x"] });
+    await h.until(modal, (row) => row.phase === "start");
+    h.env.DAYTONA_API_KEY = "another-daytona-key";
+    h.restart();
+    await h.done(modal);
+    expect(await h.job(modal)).toMatchObject({ state: "passed", cleanup: "confirmed" });
+  });
+
+  test("without a Modal key, Daytona keeps working and only Modal jobs are refused", async () => {
+    delete h.env.MODAL_TOKEN;
+    h.restart();
+    expect((await prepare()).providers).toEqual({
+      daytona: { node22: { status: "ready", id: "img-node:22-bookworm" } },
+      modal: { node22: { status: "failed", id: null, message: "The gateway has no usable key for Modal." } },
+    });
+    const daytona = await h.submit("test");
+    const refused = await h.post({ job: "modal", source: sha256("source"), commands: ["x"] });
+    expect(refused.status).toBe(503);
+    expect(await refused.text()).toContain("Modal");
+    await h.done(daytona);
+    expect((await h.job(daytona)).state).toBe("passed");
+    expect(await checks()).toMatchObject({ daytona: { ok: true }, modal: { keyId: null, ok: false } });
+    // Older CLIs report every listed provider, so a gateway without Modal jobs must not list it.
+    await h.admin("PUT", "/admin/config", testConfig());
+    expect(Object.keys(await checks())).toEqual(["daytona"]);
+    expect(Object.keys((await prepare()).providers)).toEqual(["daytona"]);
+  });
+
+  test("a malformed Modal key leaves Daytona working", async () => {
+    const gateway = new Gateway(h.disk.connect().state, { ...h.env, DAYTONA_API_KEY: "dtn-0123456789abcdef", MODAL_TOKEN: "ak-only-the-id" });
+    const headers = { Authorization: `Bearer ${ADMIN_TOKEN}` };
+    const answer = (await (await gateway.fetch(new Request("https://x/admin/status", { headers }))).json()) as GatewayStatus;
+    expect(answer.providers).toEqual({ daytona: true, modal: false });
+  });
+
+  test("each provider prepares only the images its jobs use, and no result hides another", async () => {
+    const config = mixedConfig();
+    config.jobs.hidden!.image = "extra";
+    await h.admin("PUT", "/admin/config", config);
+    h.modal.images.node22 = { status: "failed", id: null, message: "no such tag" };
+    let answer = await prepare();
+    expect(answer.providers).toEqual({
+      daytona: { node22: { status: "ready", id: "img-node:22-bookworm" }, extra: { status: "ready", id: "img-node:20-bookworm" } },
+      modal: { node22: { status: "failed", id: null, message: "no such tag" } },
+    });
+    expect(answer.images).toMatchObject({ node22: { status: "failed", message: "Modal: no such tag" }, extra: { status: "ready" } });
+    // An older CLI must not call the alias ready while one provider lacks it.
+    expect(await status()).toMatchObject({ images: { extra: "img-node:20-bookworm" }, preparedImages: { daytona: { node22: "img-node:22-bookworm" }, modal: {} } });
+    expect((await status()).images).not.toHaveProperty("node22");
+    h.provider.images.node22 = { status: "pending", id: null };
+    answer = await prepare();
+    expect(answer.images.node22?.status).toBe("pending");
+    expect([answer.providers.daytona?.node22?.status, answer.providers.modal?.node22?.status]).toEqual(["pending", "failed"]);
+  });
+
+  test("the Modal key and each half are redacted everywhere", async () => {
+    // Shapes that the general patterns do not know, so only the stored value can mask them.
+    for (const key of [MODAL_KEY, "ak-short1:as-short2"]) {
+      h = await Harness.mixed();
+      h.env.MODAL_TOKEN = key;
+      h.restart();
+      const parts = [key, ...key.split(":")];
+      const text = parts.map((part) => `<${part}>\n`).join("");
+      h.modal.scripts.x = { exitCode: 1, pages: [{ text }] };
+      h.modal.fail("verify", { kind: "auth", message: text });
+      const answer = JSON.stringify(await checks());
+      const id = await h.submit("modal", { commands: ["x"] });
+      await h.done(id);
+      h.modal.fail("create", { kind: "rejected", message: text });
+      const refused = await h.submit("modal", { commands: ["x"] });
+      await h.done(refused);
+      expect((await h.job(refused)).reason).toContain("refused the sandbox");
+      const seen = answer + (await h.logText(id)) + JSON.stringify([h.row(id), h.row(refused), errors.mock.calls]);
+      expect(await h.logText(id)).toContain("<[REDACTED");
+      for (const part of parts) expect(seen).not.toContain(part);
+    }
+  });
+});
+
+test("jobs and images stored before there was a second provider stay valid after the upgrade", async () => {
+  const active = await h.submit("test");
+  await h.until(active, (row) => row.phase === "watch");
+  const old = h.row(active);
+  // What the first version stored: the start of the key's own hash, without the provider's name.
+  expect(old.provider_key).toBe(sha256(PROVIDER_KEY).slice(0, 16));
+  expect(h.disk.db.query("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({ value: "1" });
+  h.env.MODAL_TOKEN = MODAL_KEY;
+  h.restart();
+  expect((await status()).images).toEqual({ node22: "img-node:22-bookworm" });
+  await expectCleanPass(active);
+  // The stored config and image still admit a job without another push or prepare.
+  const next = await h.submit("test");
+  await h.done(next);
+  expect((await h.job(next)).state).toBe("passed");
 });

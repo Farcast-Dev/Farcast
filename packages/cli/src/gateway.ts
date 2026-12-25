@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import type { GatewayApi, GatewayConnectResult } from "../../core/src/gateway.ts";
-import type { GatewayJob, GatewayTokenInfo } from "../../core/src/gateway-protocol.ts";
+import { GATEWAY_PROVIDERS, GATEWAY_PROVIDER_NAMES, type GatewayJob, type GatewayTokenInfo } from "../../core/src/gateway-protocol.ts";
 import { EXIT_CODE, FarcastError, type ExitCode } from "../../core/src/types.ts";
 import type { FarcastServiceApi } from "../../core/src/service-api.ts";
 import { CLI_VERSION, type GatewayCommand } from "./args.ts";
@@ -92,8 +92,8 @@ function formatTokens(tokens: GatewayTokenInfo[]): string {
 
 function formatJobs(jobs: GatewayJob[]): string {
   if (!jobs.length) return "No jobs.";
-  return formatTable(["ID", "JOB", "TOKEN", "STATE", "CLEANUP", "CREATED (UTC)", "REASON"], jobs.map((job) =>
-    [job.id, job.job, job.tokenLabel, job.state, job.cleanup, time(job.createdAt), job.reason ?? "-"]));
+  return formatTable(["ID", "JOB", "PROVIDER", "TOKEN", "STATE", "CLEANUP", "CREATED (UTC)", "REASON"], jobs.map((job) =>
+    [job.id, job.job, job.provider, job.tokenLabel, job.state, job.cleanup, time(job.createdAt), job.reason ?? "-"]));
 }
 
 /** Reads one line without echoing it, or all of stdin when it is not a terminal. */
@@ -169,7 +169,7 @@ export async function runGateway(command: GatewayCommand, json: boolean, deps: G
         `${result.redeployed ? "Redeployed" : "Deployed"} ${result.name} at ${result.url}`,
         ...(result.redeployed ? [] : [
           "Next:",
-          "  farcast gateway provider add daytona",
+          `  farcast gateway provider add ${GATEWAY_PROVIDER_NAMES.join("   (or: provider add ")})`,
           "  farcast gateway config push <file>",
           "  farcast gateway image prepare",
           "  farcast gateway connect claude   (or: connect codex)",
@@ -177,10 +177,11 @@ export async function runGateway(command: GatewayCommand, json: boolean, deps: G
       ].join("\n"));
     }
     case "provider-add": {
-      const key = cleanSecret(await (deps.readSecret ?? readSecret)(`${command.provider} API key (hidden): `));
+      const { title, keyFormat } = GATEWAY_PROVIDERS[command.provider];
+      const key = cleanSecret(await (deps.readSecret ?? readSecret)(`${title} key, ${keyFormat} (hidden): `));
       if (!key) throw new FarcastError("USAGE_ERROR", "No key was given. Type it at the prompt or pipe it on stdin.");
       const result = await gateway.addProvider(command.provider, key, deps.log);
-      return done(`Stored the ${command.provider} key`, result, `Stored the ${command.provider} key as a Worker secret.`);
+      return done(`Stored the ${title} key`, result, `Stored the ${title} key as a Worker secret.`);
     }
     case "config-push": {
       const result = await gateway.pushConfig(readJobFile(command.file));
@@ -189,9 +190,10 @@ export async function runGateway(command: GatewayCommand, json: boolean, deps: G
     }
     case "image-prepare": {
       const result = await gateway.prepareImages(deps.log);
-      const rows = Object.entries(result.images).map(([alias, image]) => [alias, image.status, image.message ?? image.id ?? "-"]);
+      const rows = Object.entries(result.providers).flatMap(([provider, images]) =>
+        Object.entries(images).map(([alias, image]) => [alias, provider, image.status, image.message ?? image.id ?? "-"]));
       return done(result.ready ? "Images ready" : "Some images failed", result,
-        rows.length ? formatTable(["IMAGE", "STATUS", "DETAIL"], rows) : "The job file has no images.", result.ready);
+        rows.length ? formatTable(["IMAGE", "PROVIDER", "STATUS", "DETAIL"], rows) : "No job in the job file uses an image.", result.ready);
     }
     case "connect": {
       const client = await assets.client();

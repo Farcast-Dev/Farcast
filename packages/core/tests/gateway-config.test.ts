@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { validateGatewayConfig } from "../src/gateway-config.ts";
+import { gatewayImageUses, validateGatewayConfig } from "../src/gateway-config.ts";
 import { FarcastError } from "../src/types.ts";
 
 const job = {
@@ -32,6 +32,15 @@ test("accepts a valid config and normalizes hosts", () => {
   expect(validateGatewayConfig(JSON.parse(JSON.stringify(validateGatewayConfig(base))))).toEqual(validateGatewayConfig(base));
 });
 
+test("one config can mix providers and share an image between them", () => {
+  const config = validateGatewayConfig({
+    ...base, images: { ...base.images, unused: "node:20" },
+    jobs: { ...base.jobs, modal: { ...job, provider: "modal" } },
+  });
+  expect(config.jobs.modal?.provider).toBe("modal");
+  expect(gatewayImageUses(config)).toEqual([{ provider: "daytona", alias: "node22" }, { provider: "modal", alias: "node22" }]);
+});
+
 describe("names the path of each problem", () => {
   test.each([
     [null, "root"],
@@ -42,7 +51,8 @@ describe("names the path of each problem", () => {
     [{ ...base, images: { constructor: "node:22" } }, "images: entry 1"],
     [{ ...base, images: { node22: "user:pass@registry.example.com/x" } }, "images.node22"],
     [withJob({ secrets: {} }), "jobs.test"],
-    [withJob({ provider: "sail" }), "jobs.test.provider"],
+    [withJob({ provider: "sail" }), 'jobs.test.provider: expected "daytona" or "modal"'],
+    [withJob({ provider: "toString" }), "jobs.test.provider"],
     [withJob({ image: "missing" }), "jobs.test.image"],
     [withJob({ image: "toString" }), "jobs.test.image"],
     [withJob({ cpu: 0 }), "jobs.test.cpu"],
@@ -59,6 +69,8 @@ describe("names the path of each problem", () => {
     [withJob({ network: "any" }), "jobs.test.network"],
     [withJob({ env: { PATH: "/x" } }), "jobs.test.env"],
     [withJob({ env: { DAYTONA_API_KEY: "x" } }), "jobs.test.env"],
+    [withJob({ env: { MODAL_TOKEN: "x" } }), "jobs.test.env"],
+    [withJob({ provider: "modal", env: { modal_anything: "x" } }), "jobs.test.env"],
     [withJob({ env: { A: 1 } }), "jobs.test.env"],
     [withJob({ commands: [] }), "jobs.test.commands"],
     [withJob({ commands: ["ok", "  "] }), "jobs.test.commands[1]"],
@@ -79,7 +91,7 @@ test("rejects credentials everywhere without repeating them", () => {
   const secrets = [
     "ghp_" + "a1B2".repeat(9), "dtn_" + "0f".repeat(20), "sk-" + "ant-" + "x9".repeat(15),
     "sk_" + "live_" + "Ab3".repeat(8), "AKIA" + "ABCDEFGH12345678", "npm_" + "z8".repeat(18),
-    "fgw_" + "k7".repeat(16),
+    "fgw_" + "k7".repeat(16), "ak-" + "m3".repeat(12), "as-" + "n4".repeat(12),
   ];
   for (const secret of secrets) {
     for (const input of [

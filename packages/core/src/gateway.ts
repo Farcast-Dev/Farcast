@@ -5,9 +5,21 @@ import path from "node:path";
 import type { FetchLike } from "./artifacts.ts";
 import { saveGatewayDeployment, type FarcastConfig, type GatewayDeployment } from "./config.ts";
 import type { CommandResult, CommandRunner } from "./exec.ts";
-import { GatewayAdminClient, type GatewayImageState } from "./gateway-client.ts";
-import { validateGatewayConfig } from "./gateway-config.ts";
-import type { GatewayConfig, GatewayJob, GatewayProviderCheck, GatewayProviderName, GatewayStatus, GatewayTokenInfo } from "./gateway-protocol.ts";
+import { GatewayAdminClient } from "./gateway-client.ts";
+import { gatewayImageUses, validateGatewayConfig } from "./gateway-config.ts";
+import {
+  GATEWAY_PROVIDERS,
+  GATEWAY_PROVIDER_NAMES,
+  gatewayKeySecrets,
+  isGatewayProvider,
+  type GatewayConfig,
+  type GatewayImageStates,
+  type GatewayJob,
+  type GatewayProviderCheck,
+  type GatewayProviderName,
+  type GatewayStatus,
+  type GatewayTokenInfo,
+} from "./gateway-protocol.ts";
 import { SECRET_KEYS, type SecretStore } from "./keyring.ts";
 import { redactSecrets } from "./redact.ts";
 import { FarcastError } from "./types.ts";
@@ -20,7 +32,6 @@ const VERIFY_INTERVAL_MS = 3_000;
 const PREPARE_ATTEMPTS = 90;
 const PREPARE_INTERVAL_MS = 10_000;
 const PREPARE_MAX_FAILURES = 3;
-const PROVIDER_SECRETS: Record<GatewayProviderName, string> = { daytona: "DAYTONA_API_KEY" };
 
 type Log = (line: string) => void;
 
@@ -68,7 +79,7 @@ export interface GatewayApi {
   deploy(options: GatewayDeployOptions, log?: Log): Promise<GatewayDeployResult>;
   addProvider(provider: GatewayProviderName, key: string, log?: Log): Promise<{ provider: GatewayProviderName }>;
   pushConfig(input: unknown): Promise<{ images: number; jobs: number; tokens: number }>;
-  prepareImages(log?: Log): Promise<{ ready: boolean; images: Record<string, GatewayImageState> }>;
+  prepareImages(log?: Log): Promise<{ ready: boolean; providers: GatewayImageStates }>;
   connect(label: string, log?: Log): Promise<GatewayConnectResult>;
   tokens(): Promise<GatewayTokenInfo[]>;
   revokeToken(label: string): Promise<{ label: string }>;
@@ -95,6 +106,17 @@ const outputOf = (result: CommandResult) =>
   Bun.stripANSI(`${result.stderr}\n${result.stdout}`).trim();
 const workerMissing = (result: CommandResult) => hasCode(result, 10007) || hasCode(result, 10090);
 const hasCode = (result: CommandResult, code: number) => new RegExp(`\\bcode"?: ?${code}\\b`).test(outputOf(result));
+
+/** A newer gateway can name a provider that this CLI does not know. */
+const titleOf = (provider: string) => isGatewayProvider(provider) ? GATEWAY_PROVIDERS[provider].title : provider;
+
+const leftover = ({ jobId, provider, sandboxId }: GatewayStatus["unconfirmedCleanups"][number]) =>
+  `${titleOf(provider)} sandbox ${sandboxId ?? "unknown"} (job ${jobId}): delete it in the ${titleOf(provider)} dashboard, then run farcast gateway jobs resolve ${jobId}`;
+
+function assertSupported(status: GatewayStatus, provider: GatewayProviderName): void {
+  if (!Object.hasOwn(status.providers, provider))
+    fail("UNAVAILABLE", `The deployed gateway is version ${status.version} and does not support ${titleOf(provider)}. Run farcast gateway deploy to update it.`);
+}
 
 function checkName(value: string, what: string, pattern: RegExp): string {
   if (!pattern.test(value) || redactSecrets(value) !== value) fail("USAGE_ERROR", `Invalid ${what}`);
@@ -282,31 +304,37 @@ export class GatewayOperator implements GatewayApi {
   }
 
   async addProvider(provider: GatewayProviderName, key: string, log: Log = () => {}): Promise<{ provider: GatewayProviderName }> {
-    if (!/^[\x21-\x7e]{16,512}$/.test(key))
-      fail("USAGE_ERROR", "That does not look like an API key. Expected 16-512 characters without spaces.");
+    const { title, secret, keyPattern, keyFormat } = GATEWAY_PROVIDERS[provider];
+    if (!keyPattern.test(key)) fail("USAGE_ERROR", `That does not look like a ${title} key. Expected ${keyFormat}.`);
+    const secrets = gatewayKeySecrets(key);
     const { name, accountId } = this.record();
     // wrangler creates a new, empty Worker when the name is missing, so check first that ours answers.
     const client = await this.client();
-    if ((await client.status()).activeJobs)
-      fail("UNAVAILABLE", "The gateway still has active jobs or unconfirmed cleanups, and a new key may not see their sandboxes. Wait or cancel them. If the old key no longer works, delete the sandboxes in the provider's dashboard and run farcast gateway jobs resolve <id>, then try again.");
+    const status = await client.status();
+    assertSupported(status, provider);
+    if (status.activeJobsByProvider[provider])
+      fail("UNAVAILABLE", `The gateway still has active jobs or unconfirmed cleanups on ${title}, and a new key may not see their sandboxes. Wait or cancel them. If the old key no longer works, delete the sandboxes in the ${title} dashboard and run farcast gateway jobs resolve <id>, then try again.`);
     await this.withWrangler(accountId, async (wrangler) => {
-      const result = await wrangler(["secret", "put", PROVIDER_SECRETS[provider], "--name", name], key);
-      if (result.exitCode) this.wranglerError(`store the ${provider} key`, result, [key]);
+      const result = await wrangler(["secret", "put", secret, "--name", name], key);
+      if (result.exitCode) this.wranglerError(`store the ${title} key`, result, secrets);
     });
     log("Waiting for the gateway to see the key");
     const keyId = crypto.createHash("sha256").update(key).digest("hex").slice(0, 16);
     let check: GatewayProviderCheck | undefined;
     await this.verify(async () => {
       check = (await client.checkProviders())[provider];
-      return check.keyId === keyId;
-    }, `The ${provider} key was stored, but the gateway does not see it yet. Check it with farcast gateway doctor.`);
-    if (!check?.ok) fail("AUTH_ERROR", `The key was stored, but it does not work: ${redactSecrets(check?.message ?? "no answer", [key])}`);
+      return check?.keyId === keyId;
+    }, `The ${title} key was stored, but the gateway does not see it yet. Check it with farcast gateway doctor.`);
+    if (!check?.ok) fail("AUTH_ERROR", `The key was stored, but it does not work: ${redactSecrets(check?.message ?? "no answer", secrets)}`);
     return { provider };
   }
 
   async pushConfig(input: unknown): Promise<{ images: number; jobs: number; tokens: number }> {
     const config = validateGatewayConfig(input);
-    await (await this.client()).putConfig(config);
+    const client = await this.client();
+    const status = await client.status();
+    for (const job of Object.values(config.jobs)) assertSupported(status, job.provider);
+    await client.putConfig(config);
     return {
       images: Object.keys(config.images).length,
       jobs: Object.keys(config.jobs).length,
@@ -314,22 +342,24 @@ export class GatewayOperator implements GatewayApi {
     };
   }
 
-  async prepareImages(log: Log = () => {}): Promise<{ ready: boolean; images: Record<string, GatewayImageState> }> {
+  async prepareImages(log: Log = () => {}): Promise<{ ready: boolean; providers: GatewayImageStates }> {
     const client = await this.client();
     let failures = 0;
     let shown = "";
     for (let attempt = 0; attempt < PREPARE_ATTEMPTS; attempt++) {
       if (attempt) await this.deps.sleep(PREPARE_INTERVAL_MS);
-      let images: Record<string, GatewayImageState>;
+      let providers: GatewayImageStates;
       try {
-        images = await client.prepareImages();
+        providers = await client.prepareImages();
         failures = 0;
       } catch (error) {
         if (!(error instanceof FarcastError) || error.code !== "UNAVAILABLE" || ++failures >= PREPARE_MAX_FAILURES) throw error;
         continue;
       }
-      const pending = Object.keys(images).filter((alias) => images[alias]?.status === "pending");
-      if (!pending.length) return { ready: Object.values(images).every((image) => image.status === "ready"), images };
+      const states = Object.entries(providers).flatMap(([provider, images]) =>
+        Object.entries(images).map(([alias, { status }]) => ({ name: `${alias} on ${titleOf(provider)}`, status })));
+      const pending = states.filter(({ status }) => status === "pending").map(({ name }) => name);
+      if (!pending.length) return { ready: states.every(({ status }) => status === "ready"), providers };
       const line = `Still preparing: ${pending.join(", ")}`;
       if (line !== shown) log(shown = line);
     }
@@ -382,12 +412,18 @@ export class GatewayOperator implements GatewayApi {
       add("version", status.version === version, status.version === version
         ? version
         : `gateway ${status.version}, CLI ${version}. Run farcast gateway deploy`);
-      for (const [provider, check] of Object.entries(await client.checkProviders()))
-        add(provider, check.ok, check.ok ? "key works" : `${check.message ?? "the key does not work"} Run farcast gateway provider add ${provider}`);
-      const [config, tokens] = await Promise.all([client.config(), client.tokens()]);
+      const [keys, config, tokens] = await Promise.all([client.checkProviders(), client.config(), client.tokens()]);
+      const uses = config ? gatewayImageUses(config) : [];
+      // A provider without a key is only a problem when a job needs it.
+      const relevant = Object.entries(keys).filter(([provider, check]) => check.keyId !== null || uses.some((use) => use.provider === provider));
+      for (const [provider, check] of relevant)
+        add(provider, check.ok, check.ok ? "key works" : `${check.message ?? "The key does not work."} Run farcast gateway provider add ${provider}`);
+      if (!relevant.length)
+        add("provider", false, `no key. Run farcast gateway ${GATEWAY_PROVIDER_NAMES.map((name) => `provider add ${name}`).join(" or ")}`);
       add("config", Boolean(config), config ? `${Object.keys(config.jobs).length} job(s)` : "missing. Run farcast gateway config push <file>");
       if (config) {
-        const missing = Object.keys(config.images).filter((alias) => !status.images[alias]);
+        const missing = uses.filter(({ provider, alias }) => !status.preparedImages[provider]?.[alias])
+          .map(({ provider, alias }) => `${alias} on ${titleOf(provider)}`);
         add("images", !missing.length, missing.length
           ? `not ready: ${missing.join(", ")}. Run farcast gateway image prepare`
           : "ready");
@@ -400,8 +436,7 @@ export class GatewayOperator implements GatewayApi {
       }
       const stuck = status.unconfirmedCleanups;
       add("cleanup", !stuck.length, stuck.length
-        ? stuck.map(({ jobId, sandboxId }) =>
-          `job ${jobId}, sandbox ${sandboxId ?? "unknown"}: delete it in the provider's dashboard, then run farcast gateway jobs resolve ${jobId}`).join("; ")
+        ? stuck.map(leftover).join("; ")
         : `no leftover sandboxes, ${status.activeJobs} active job(s)`);
     } catch (error) {
       if (!(error instanceof FarcastError)) throw error;
@@ -415,8 +450,7 @@ export class GatewayOperator implements GatewayApi {
     if (status.activeJobs)
       fail("UNAVAILABLE", `${status.activeJobs} gateway job(s) are active. Cancel them with farcast gateway jobs cancel <id>, or wait, then try again.`);
     if (status.unconfirmedCleanups.length)
-      fail("UNAVAILABLE", `The gateway cannot confirm that these sandboxes are gone: ${status.unconfirmedCleanups
-        .map(({ jobId, sandboxId }) => `${sandboxId ?? "unknown"} (job ${jobId})`).join(", ")}. Delete them in the provider's dashboard, then run farcast gateway jobs resolve <job>.`);
+      fail("UNAVAILABLE", `The gateway cannot confirm that these sandboxes are gone. ${status.unconfirmedCleanups.map(leftover).join("; ")}.`);
     // A finished job can still be deleting its sandbox.
     const cleaning = jobs.filter((job) => !job.finishedAt || job.cleanup === "pending" || job.cleanup === "unconfirmed");
     if (cleaning.length)

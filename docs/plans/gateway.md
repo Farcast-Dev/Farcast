@@ -8,8 +8,8 @@ One small service that you host. Your remote Claude and Codex sessions send it c
 
 ```
 Claude cloud ─┐                     ┌─ Daytona   (first)
-              ├─ HTTPS ─► Gateway ──┼─ Sail      (second)
-Codex cloud ──┘     Cloudflare      └─ Modal     (third, needs a launcher)
+              ├─ HTTPS ─► Gateway ──┼─ Sail      (later)
+Codex cloud ──┘     Cloudflare      └─ Modal     (direct gRPC)
                     Worker + one Durable Object + R2
 ```
 
@@ -24,8 +24,8 @@ The first release is done when a real Claude cloud session and a real Codex clou
 | How does code reach the gateway? | The agent uploads a compressed snapshot of its working tree | It works without a push and without a GitHub token. `farcast exec` also uses snapshots. |
 | Where does job state live? | One SQLite Durable Object for all jobs | Limits, idempotency keys and job state change in one transaction. |
 | Which provider is first? | Daytona v2 | Its REST API has every operation we need. See the comparison below. |
-| Which is second? | Sail | Farcast already supports it and it costs less, but it needs more work from a Worker. |
-| What about Modal? | Third, through a small Python launcher in your Modal account | Modal's SDK uses gRPC and does not run in a Worker. |
+| What about Sail? | After Modal | Farcast already supports it and it costs less, but it needs more work from a Worker. |
+| What about Modal? | Second, called directly over gRPC from the Worker | Modal's SDK does not run in a Worker, but since December 2026 Cloudflare converts gRPC-Web requests from a Worker to gRPC. |
 | How do agents call the gateway? | A small shell client that uses `git`, `tar` and `curl` | One client works for both agents. MCP would need OAuth for Codex and a different setup for Claude. |
 | Can agents run any command? | Only in jobs that have no secrets | An agent can edit `package.json`, so a fixed `pnpm test` is no safer than a free command. Secrets, network and spending limits are the real controls. |
 
@@ -243,9 +243,11 @@ Gate: a private package installs, and a build that prints its whole environment 
 
 ### 4. Modal
 
-Add the Python launcher. The Worker calls it over HTTPS with a Modal proxy token. The launcher starts a named sandbox and returns at once.
+The Worker calls Modal's gRPC API directly, with a small client in `packages/gateway/src/modal-rpc.ts`. Modal does not treat this API as public, so it can change without notice. `packages/gateway/live/modal-check.ts` runs the adapter in a throwaway Worker and finds such changes.
 
-Gate: the shared test suite passes, and restarting the launcher does not create a second sandbox.
+The Python launcher from the first version of this plan is the fallback if the API becomes unusable.
+
+Gate: `modal-check.ts` passes, and repeated or concurrent creates give one sandbox.
 
 ### Later, only if needed
 
@@ -269,6 +271,6 @@ One token using its full 120 minutes a day on 4 vCPU and 8 GiB costs about $0.66
 - Codex: [cloud environments](https://learn.chatgpt.com/docs/environments/cloud-environments), [Legacy environments](https://learn.chatgpt.com/docs/environments/cloud-environment)
 - Daytona: [sandboxes](https://www.daytona.com/docs/api/daytona/sandboxes.md), [processes](https://www.daytona.com/docs/api/toolbox/processes.md), [network](https://www.daytona.com/docs/network-limits.md), [files](https://www.daytona.com/docs/file-system-operations.md), [images](https://www.daytona.com/docs/images.md), [keys](https://www.daytona.com/docs/api-keys.md), [pricing](https://www.daytona.com/pricing)
 - Sail: [HTTP API](https://docs.sailresearch.com/sailboxes-http-api.md), [pricing](https://docs.sailresearch.com/sailboxes-pricing.md)
-- Modal: [Workers issue](https://github.com/modal-labs/modal-client/issues/4124), [proxy auth](https://modal.com/docs/guide/webhook-proxy-auth.md)
+- Modal: [Workers issue](https://github.com/modal-labs/modal-client/issues/4124), [gRPC from Workers](https://developers.cloudflare.com/workers/runtime-apis/grpc/), [proxy auth](https://modal.com/docs/guide/webhook-proxy-auth.md)
 - Cloudflare: [Worker limits](https://developers.cloudflare.com/workers/platform/limits/), [alarms](https://developers.cloudflare.com/durable-objects/api/alarms/), [R2 from Workers](https://developers.cloudflare.com/r2/api/workers/workers-api-reference/)
 - GitHub: [forks](https://docs.github.com/en/pull-requests/reference/forks)

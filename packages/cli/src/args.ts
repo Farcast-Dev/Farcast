@@ -21,6 +21,7 @@ import {
   type StopOptions,
   type WaitOptions,
 } from "../../core/src/types.ts";
+import { GATEWAY_PROVIDER_NAMES, isGatewayProvider, type GatewayProviderName } from "../../core/src/gateway-protocol.ts";
 import { redactSecrets } from "../../core/src/redact.ts";
 
 export const CLI_VERSION: string = typeof pkg.version === "string" ? pkg.version : "0.1.0";
@@ -82,7 +83,7 @@ type LocalCampaignAction =
 
 export type GatewayCommand =
   | { action: "deploy"; name?: string }
-  | { action: "provider-add"; provider: "daytona" }
+  | { action: "provider-add"; provider: GatewayProviderName }
   | { action: "config-push"; file: string }
   | { action: "image-prepare" | "token-list" | "jobs" | "doctor" }
   | { action: "connect"; agent: "claude" | "codex"; label: string }
@@ -245,7 +246,7 @@ Commands:
 
   gateway    Host a build gateway that remote Claude and Codex sessions can call
              farcast gateway deploy [--name NAME] (create or update it with your wrangler login)
-             farcast gateway provider add daytona (key from a hidden prompt or stdin, never an argument)
+             farcast gateway provider add ${GATEWAY_PROVIDER_NAMES.join("|")} (key from a hidden prompt or stdin, never an argument)
              farcast gateway config push <file> (check and upload images, jobs and token limits)
              farcast gateway image prepare
              farcast gateway connect claude|codex [--label NAME] (create a token and print the setup steps)
@@ -544,7 +545,7 @@ function parseGateway(rest: string[], json: boolean): ParsedCli {
   }
   switch (known) {
     case "provider add":
-      if (third !== "daytona") usageError("Use farcast gateway provider add daytona");
+      if (!isGatewayProvider(third)) usageError(`Use farcast gateway ${GATEWAY_PROVIDER_NAMES.map((name) => `provider add ${name}`).join(" or ")}`);
       return command({ action: "provider-add", provider: third }, 3);
     case "config push":
       return command({ action: "config-push", file: requireNonEmpty(third, "job file") }, 3);

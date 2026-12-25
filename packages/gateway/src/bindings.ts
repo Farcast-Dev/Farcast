@@ -1,3 +1,5 @@
+import type { GatewayProviderSecret } from "../../core/src/gateway-protocol.ts";
+
 // Structural subset of the Workers runtime, so this package needs no Workers types.
 
 export type SqlValue = string | number | null;
@@ -29,11 +31,10 @@ export interface GatewayNamespace {
   get(id: unknown): GatewayStub;
 }
 
-export interface Env {
+export interface Env extends Partial<Record<GatewayProviderSecret, string>> {
   GATEWAY: GatewayNamespace;
   SNAPSHOTS: SnapshotBucket;
   /** Lowercase hex SHA-256 of the admin token. */
   ADMIN_TOKEN_HASH: string;
-  DAYTONA_API_KEY?: string;
   GATEWAY_VERSION: string;
 }

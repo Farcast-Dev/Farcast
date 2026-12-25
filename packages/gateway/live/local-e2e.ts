@@ -211,8 +211,8 @@ class Instance {
         [label, { jobs: Object.keys(jobs), maxConcurrent: 20, minutesPerDay: 1000, uploadMBPerDay: 5000, ...policy }])),
     });
     const images = await until("the image", 10, async () => {
-      const images = await this.admin.prepareImages();
-      return images.node?.status === "ready" ? images : null;
+      const { daytona: images } = await this.admin.prepareImages();
+      return images?.node?.status === "ready" ? images : null;
     });
     assert(images.node?.id, "the image has no ID");
     const created: Record<string, string> = {};

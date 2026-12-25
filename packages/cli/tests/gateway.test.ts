@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { GatewayApi } from "../../core/src/gateway.ts";
+import type { GatewayProviderName } from "../../core/src/gateway-protocol.ts";
 import type { FarcastServiceApi } from "../../core/src/service-api.ts";
 import { FarcastError, type RecordInvocationInput } from "../../core/src/types.ts";
 import { buildCliReproducer, parseCliArgs } from "../src/args.ts";
@@ -18,7 +19,7 @@ let dir: string;
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), "farcast-gateway-cli-")); });
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-async function cli(argv: string[], api: Partial<GatewayApi> = {}, readSecret = async () => KEY) {
+async function cli(argv: string[], api: Partial<GatewayApi> = {}, readSecret: (prompt: string) => Promise<string> = async () => KEY) {
   const invocations: RecordInvocationInput[] = [];
   let out = "";
   let err = "";
@@ -43,6 +44,7 @@ test("parses every gateway command", () => {
   };
   expect(options("deploy", "--name", "mine")).toEqual({ action: "deploy", name: "mine" });
   expect(options("provider", "add", "daytona")).toEqual({ action: "provider-add", provider: "daytona" });
+  expect(options("provider", "add", "modal")).toEqual({ action: "provider-add", provider: "modal" });
   expect(options("config", "push", "jobs.jsonc")).toEqual({ action: "config-push", file: "jobs.jsonc" });
   expect(options("image", "prepare")).toEqual({ action: "image-prepare" });
   expect(options("connect", "codex")).toEqual({ action: "connect", agent: "codex", label: "codex" });
@@ -58,7 +60,7 @@ test("parses every gateway command", () => {
 
 test("usage errors exit with 2 and never repeat an extra argument", async () => {
   for (const argv of [
-    [], ["nope"], ["provider", "add"], ["provider", "add", "sail"], ["config", "push"], ["connect", "agy"],
+    [], ["nope"], ["provider", "add"], ["provider", "add", "sail"], ["provider", "add", "toString"], ["config", "push"], ["connect", "agy"],
     ["token", "revoke"], ["jobs", "cancel"], ["jobs", "nope"], ["deploy", "--yes"], ["image", "prepare", "--label", "x"],
     ["provider", "add", "daytona", KEY], ["provider", "add", KEY], ["provider", "add", "daytona", "--name", KEY], [KEY],
   ]) {
@@ -76,7 +78,7 @@ test("the reproducer records only the action", () => {
 
 test("provider add reads the key from the prompt and does not show or record it", async () => {
   let received = "";
-  const api = { addProvider: async (provider: "daytona", key: string) => { received = key; return { provider }; } };
+  const api = { addProvider: async (provider: GatewayProviderName, key: string) => { received = key; return { provider }; } };
   for (const typed of [`${KEY}\n`, `\u001b[200~${KEY}\u001b[201~`]) {
     const result = await cli(["gateway", "provider", "add", "daytona", "--json"], api, async () => typed);
     expect(result.exitCode).toBe(0);
@@ -85,6 +87,14 @@ test("provider add reads the key from the prompt and does not show or record it"
     expect(result.out + result.err + result.telemetry).not.toContain(KEY);
   }
   expect((await cli(["gateway", "provider", "add", "daytona"], api, async () => " \n")).exitCode).toBe(2);
+  const token = `ak-${"a1".repeat(12)}:as-${"b2".repeat(12)}`;
+  let prompt = "";
+  const modal = await cli(["gateway", "provider", "add", "modal"], api, async (text?: string) => { prompt = text ?? ""; return `${token}\n`; });
+  expect(modal.exitCode).toBe(0);
+  expect(received).toBe(token);
+  expect(prompt).toContain("ak-...:as-...");
+  expect(modal.out).toContain("Stored the Modal key");
+  for (const part of [token, ...token.split(":")]) expect(modal.out + modal.err + modal.telemetry).not.toContain(part);
 });
 
 test("a piped key reaches the command on stdin", async () => {
@@ -186,8 +196,12 @@ test("exit codes and JSON follow the outcome", async () => {
   expect(JSON.parse(failed.out).ok).toBe(false);
   expect(failed.invocations[0]).toMatchObject({ action: "gateway", status: "error", argsSummary: "farcast gateway doctor" });
 
-  const images = { prepareImages: async () => ({ ready: false, images: { a: { id: null, status: "failed" as const, message: "no such image" } } }) };
-  expect((await cli(["gateway", "image", "prepare"], images)).exitCode).toBe(1);
+  const images = { prepareImages: async () => ({ ready: false, providers: {
+    daytona: { a: { id: null, status: "failed" as const, message: "no such image" } }, modal: { a: { id: "im-1", status: "ready" as const } },
+  } }) };
+  const prepared = await cli(["gateway", "image", "prepare"], images);
+  expect(prepared.exitCode).toBe(1);
+  expect(prepared.out).toMatch(/a +daytona +failed +no such image\s+a +modal +ready +im-1/);
 
   const result = (dryRun: boolean, deleted: boolean) => ({ dryRun, worker: { name: "w", deleted: !dryRun }, bucket: { name: "b", deleted }, remaining: deleted ? null : "next step" });
   const preview = await cli(["gateway", "destroy"], { destroy: async ({ yes }) => result(!yes, false) });
@@ -211,7 +225,8 @@ test("deploy passes the Worker source and the CLI version", async () => {
   };
   const result = await cli(["gateway", "deploy"], { deploy });
   expect(options).toEqual({ worker: "worker source", version: expect.stringMatching(/^\d+\.\d+\.\d+/) });
-  expect(result.out).toContain("farcast gateway provider add daytona");
+  expect(result.out).toContain("farcast gateway provider add daytona   (or: provider add modal)");
+  expect((await cli(["gateway", "--help"])).out).toContain("provider add daytona|modal");
 });
 
 test("the client is embedded and a missing Worker build is explained", async () => {

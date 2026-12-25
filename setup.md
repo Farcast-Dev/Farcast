@@ -191,12 +191,14 @@ Set `compute.provider` to `"sail"` in `~/.farcast/config.json` to make Sail the 
 
 ### Build gateway
 
-The gateway runs builds for remote Claude and Codex sessions. Jobs run in Daytona sandboxes in your account, and a Cloudflare Worker in your account controls them.
+The gateway runs builds for remote Claude and Codex sessions. Jobs run in sandboxes in your Daytona or Modal account, and a Cloudflare Worker in your account controls them. Each job names its provider, and one job file can use both.
 
 1. Install wrangler 4 (`npm install -g wrangler`) and run `wrangler login`. If `CLOUDFLARE_API_TOKEN` is set, wrangler uses that token instead, and an Artifacts-only token cannot deploy a Worker.
 2. Open R2 in the Cloudflare dashboard and activate it. If your login can use several accounts, set `CLOUDFLARE_ACCOUNT_ID`.
 3. Run `farcast gateway deploy`. Farcast stores the admin token in your OS keyring and the gateway's name, address and bucket in `config.json`. If the deploy stops halfway, run it again.
-4. Create a [Daytona API key](https://www.daytona.com/docs/api-keys.md) that can manage sandboxes and images in one project, with an expiry date. Run `farcast gateway provider add daytona` and paste it at the prompt. The command checks that the key works. Farcast refuses a new key while jobs are active, because it may not see their sandboxes.
+4. Add a key for each provider that your jobs use. Paste it at the prompt or pipe it on stdin. The command checks that the key works.
+   - **Daytona.** Create an [API key](https://www.daytona.com/docs/api-keys.md) that can manage sandboxes and images in one project, with an expiry date. Run `farcast gateway provider add daytona`.
+   - **Modal.** Create an API token in your Modal settings. Run `farcast gateway provider add modal` and enter the token ID and token secret joined by a colon, as in `ak-...:as-...`. Farcast does not read `~/.modal.toml`. This token is separate from the login that `farcast exec` uses.
 5. Write a job file and push it with `farcast gateway config push jobs.jsonc`.
 
 ```jsonc
@@ -224,14 +226,22 @@ The gateway runs builds for remote Claude and Codex sessions. Jobs run in Dayton
 }
 ```
 
+To run a job on Modal, set its `"provider"` to `"modal"`. Jobs on both providers can use the same image name.
+
 A job can use 1 to 64 vCPUs, 1 to 128 GiB of memory and 1 to 60 minutes. `network` takes exact hostnames, and an empty list means no network. `env` is for values that are not secret. Farcast rejects values that look like credentials. Each name under `tokens` is a token label. A token without an entry there cannot do anything.
 
-6. Run `farcast gateway image prepare`. Run it again after you change an image.
+6. Run `farcast gateway image prepare`. Each provider prepares only the images that its own jobs use. Run the command again after you change an image, move a job to another provider, or switch to a key from another provider account.
 7. Run `farcast gateway connect claude` or `connect codex` and follow the printed steps. For Claude, the token becomes a network secret for the gateway host. For Codex, it becomes the HTTP secret `FARCAST_GATEWAY_TOKEN` for the gateway domain, and you must publish the environment. Codex Cloud (Legacy) environments do not work. The command prints the token once and does not save it. To get another, run it again, which replaces the old token.
 
 Add the [agent instructions](packages/gateway/client/AGENTS-snippet.md) to your repo's `AGENTS.md`.
 
-After you update Farcast, run `farcast gateway deploy` again. `farcast gateway doctor` reports a version difference and any sandbox that needs your attention.
+**Modal can break without notice.** The gateway talks to Modal's gRPC API directly, because a Cloudflare Worker cannot run Modal's SDK. Modal does not treat that API as public and can change it at any time. If Modal jobs start to fail with provider errors, update Farcast and deploy again, or set those jobs to `"daytona"`.
+
+On Modal, `network` allows only HTTPS on port 443, so a plain `http://` package mirror fails even when you list it. The image needs a shell and basic Unix tools, so distroless images do not work. Use the Workers Paid plan. The Free plan allows 50 outgoing requests per run of the Worker, and one Modal job with a lot of output can use about 35.
+
+Replacing a key affects only that provider's jobs. Farcast refuses the new key while that provider has active jobs, because it may not see their sandboxes.
+
+After you update Farcast, run `farcast gateway deploy` again. A gateway from before Modal support keeps its Daytona key, job file, tokens and jobs. It rejects Modal keys and jobs until you deploy. `farcast gateway doctor` reports a version difference and any sandbox that needs your attention.
 
 `farcast gateway destroy --yes` deletes the Worker, then the bucket. R2 cannot delete a bucket that still holds snapshots. In that case the command exits with 1 and leaves the bucket. Snapshots expire about a day after upload, so run it again two days later, or empty the bucket in the dashboard first. Then remove the token and script from your agent environments.
 

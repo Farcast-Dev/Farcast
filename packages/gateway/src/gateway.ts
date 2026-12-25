@@ -1,9 +1,16 @@
-import { validateGatewayCommands, validateGatewayConfig } from "../../core/src/gateway-config.ts";
+import { gatewayImageUses, validateGatewayCommands, validateGatewayConfig } from "../../core/src/gateway-config.ts";
 import {
   GATEWAY_MAX_UPLOAD_BYTES,
+  GATEWAY_PROVIDERS,
+  GATEWAY_PROVIDER_NAMES,
   GATEWAY_SETUP_MINUTES,
+  gatewayKeySecrets,
   type GatewayConfig,
+  type GatewayImageState,
+  type GatewayImageStates,
+  type GatewayPrepareResponse,
   type GatewayProviderCheck,
+  type GatewayProviderName,
   type GatewayLogChunk,
   type GatewayLogsResponse,
   type GatewayStatus,
@@ -29,11 +36,15 @@ import {
   wantsText,
 } from "./http.ts";
 import { lastLines } from "./logs.ts";
-import { ProviderError } from "./provider.ts";
+import { createModalProvider } from "./modal.ts";
+import { ProviderError, type SandboxProvider } from "./provider.ts";
 import { LEASE_MS, type Providers, Runner, SOURCE_MARGIN } from "./runner.ts";
 import { type JobRow, RESULT_TTL_MS, SNAPSHOT_TTL_MS, Store, type TokenRow, type UploadRow, publicJob } from "./store.ts";
 
-const PROVIDER = "daytona";
+const CREATE_PROVIDER: Record<GatewayProviderName, (options: { apiKey: string }) => SandboxProvider> = {
+  daytona: createDaytonaProvider,
+  modal: createModalProvider,
+};
 const CALL_TIMEOUT_MS = 60_000;
 const UPLOAD_TTL_MS = 60 * 60_000;
 const MEGABYTE = 1024 * 1024;
@@ -61,25 +72,28 @@ export class Gateway {
   private readonly store: Store;
   private readonly runner: Runner;
   private readonly providers: Providers;
-  private savedKeyId?: Promise<string>;
+  private readonly savedKeyIds = new Map<GatewayProviderName, Promise<string>>();
 
   constructor(
     state: DurableState,
     private readonly env: Env,
     dependencies: GatewayDependencies = {},
   ) {
-    const apiKey = env.DAYTONA_API_KEY;
     this.providers = dependencies.providers ?? configuredProviders(env);
-    this.store = new Store(state.storage, dependencies.now ?? Date.now, [apiKey]);
+    this.store = new Store(state.storage, dependencies.now ?? Date.now,
+      GATEWAY_PROVIDER_NAMES.flatMap((name) => gatewayKeySecrets(providerKey(env, name))));
     this.runner = new Runner(this.store, this.providers, env.SNAPSHOTS, dependencies.callTimeoutMs ?? CALL_TIMEOUT_MS, {
-      keyId: () => this.keyId(),
+      keyId: (provider) => this.keyId(provider),
       waitUntil: (work) => state.waitUntil(work),
       leaseMs: dependencies.leaseMs ?? LEASE_MS,
     });
   }
 
-  private keyId(): Promise<string> {
-    return (this.savedKeyId ??= sha256Hex(this.env.DAYTONA_API_KEY ?? "").then((hash) => hash.slice(0, 16)));
+  /** Stored with each job, so the way it is derived must not change. */
+  private keyId(provider: GatewayProviderName): Promise<string> {
+    let id = this.savedKeyIds.get(provider);
+    if (!id) this.savedKeyIds.set(provider, id = sha256Hex(providerKey(this.env, provider)).then((hash) => hash.slice(0, 16)));
+    return id;
   }
 
   async alarm(): Promise<void> {
@@ -140,7 +154,7 @@ export class Gateway {
       case "GET status":
         return json(this.status());
       case "POST providers check":
-        return json({ providers: { [PROVIDER]: await this.checkProvider() } });
+        return json({ providers: await this.checkProviders() });
       case "GET config": {
         const config = this.config();
         if (!config) throw new GatewayError("not_found", "No config has been pushed yet.");
@@ -206,8 +220,10 @@ export class Gateway {
     const commands = body.commands === undefined ? null : checked(() => validateGatewayCommands(body.commands));
     const requestHash = await sha256Hex(JSON.stringify([name, source, commands]));
 
-    const providerKey = await this.keyId();
-    const job = this.store.transaction(() => this.admit({ tokenHash, key, requestHash, name, source, commands, providerKey }));
+    const keyIds = Object.fromEntries(await Promise.all(
+      GATEWAY_PROVIDER_NAMES.map(async (provider) => [provider, await this.keyId(provider)] as const),
+    )) as Record<GatewayProviderName, string>;
+    const job = this.store.transaction(() => this.admit({ tokenHash, key, requestHash, name, source, commands, keyIds }));
     await this.store.arm();
     return jobResponse(publicJob(job), request, 202);
   }
@@ -220,7 +236,7 @@ export class Gateway {
     name: string;
     source: string;
     commands: string[] | null;
-    providerKey: string;
+    keyIds: Record<GatewayProviderName, string>;
   }): JobRow {
     const { label, policy } = this.authenticate(input.tokenHash);
     const [existing] = this.store.rows<JobRow>("SELECT * FROM jobs WHERE label = ? AND idem_key = ?", label, input.key);
@@ -236,14 +252,14 @@ export class Gateway {
     if (definition.commands !== "any" && input.commands) throw new GatewayError("invalid", "This job has fixed commands.");
     const commands = definition.commands === "any" ? (input.commands ?? []) : definition.commands;
 
-    if (!this.providers[definition.provider]) throw new GatewayError("unavailable", `The gateway has no key for ${definition.provider}.`);
+    if (!this.providers[definition.provider]) throw new GatewayError("unavailable", noKey(definition.provider));
     const [image] = this.store.rows<{ image_id: string }>(
       "SELECT image_id FROM images WHERE provider = ? AND alias = ? AND reference = ? AND status = 'ready'",
       definition.provider,
       definition.image,
       config.images[definition.image] ?? "",
     );
-    if (!image) throw new GatewayError("unavailable", `Image "${definition.image}" is not prepared yet.`);
+    if (!image) throw new GatewayError("unavailable", `Image "${definition.image}" is not prepared on ${GATEWAY_PROVIDERS[definition.provider].title} yet.`);
 
     const now = this.store.now();
     const day = this.today();
@@ -283,7 +299,7 @@ export class Gateway {
       input.requestHash,
       input.name,
       definition.provider,
-      input.providerKey,
+      input.keyIds[definition.provider],
       JSON.stringify(definition),
       image.image_id,
       JSON.stringify(commands),
@@ -409,25 +425,45 @@ export class Gateway {
 
   private status(): GatewayStatus {
     const config = this.config();
-    const ready = this.store
-      .rows<{ alias: string; reference: string; image_id: string }>("SELECT alias, reference, image_id FROM images WHERE status = 'ready'")
-      .filter(({ alias, reference }) => config && Object.hasOwn(config.images, alias) && config.images[alias] === reference);
+    const preparedImages: Record<string, Record<string, string>> = {};
+    const active: Record<string, number> = {};
+    for (const provider of GATEWAY_PROVIDER_NAMES) {
+      preparedImages[provider] = Object.fromEntries(this.store
+        .rows<{ alias: string; reference: string; image_id: string }>(
+          "SELECT alias, reference, image_id FROM images WHERE provider = ? AND status = 'ready'", provider)
+        .filter(({ alias, reference }) => config && Object.hasOwn(config.images, alias) && config.images[alias] === reference)
+        .map(({ alias, image_id }) => [alias, image_id]));
+      active[provider] = this.count("SELECT COUNT(*) AS total FROM jobs WHERE phase != 'done' AND provider = ?", provider);
+    }
+    const missing = new Set((config ? gatewayImageUses(config) : [])
+      .filter(({ provider, alias }) => !preparedImages[provider]?.[alias]).map(({ alias }) => alias));
     return {
       version: this.env.GATEWAY_VERSION,
       configured: config !== null,
-      providers: { daytona: this.providers.daytona !== undefined },
-      images: Object.fromEntries(ready.map(({ alias, image_id }) => [alias, image_id])),
+      providers: Object.fromEntries(GATEWAY_PROVIDER_NAMES.map((name) => [name, this.providers[name] !== undefined])),
+      images: Object.fromEntries(Object.values(preparedImages).flatMap((images) => Object.entries(images)).filter(([alias]) => !missing.has(alias))),
+      preparedImages,
       activeJobs: this.count("SELECT COUNT(*) AS total FROM jobs WHERE phase != 'done'"),
+      activeJobsByProvider: active,
       unconfirmedCleanups: this.store
-        .rows<{ id: string; sandbox_id: string | null }>("SELECT id, sandbox_id FROM jobs WHERE cleanup = 'unconfirmed' ORDER BY created_at")
-        .map(({ id, sandbox_id }) => ({ jobId: id, sandboxId: sandbox_id })),
+        .rows<Pick<JobRow, "id" | "provider" | "sandbox_id">>(
+          "SELECT id, provider, sandbox_id FROM jobs WHERE cleanup = 'unconfirmed' ORDER BY created_at")
+        .map(({ id, provider, sandbox_id }) => ({ jobId: id, provider, sandboxId: sandbox_id })),
     };
   }
 
-  private async checkProvider(): Promise<GatewayProviderCheck> {
-    const provider = this.providers[PROVIDER];
-    if (!provider) return { keyId: null, ok: false, message: "No usable key is stored." };
-    const keyId = await this.keyId();
+  private async checkProviders(): Promise<Partial<Record<GatewayProviderName, GatewayProviderCheck>>> {
+    const used = new Set(Object.values(this.config()?.jobs ?? {}).map((job) => job.provider));
+    // Older CLIs reject an answer without Daytona, and report every other provider here as something to fix.
+    const names = GATEWAY_PROVIDER_NAMES.filter((name) => name === "daytona" || used.has(name) || providerKey(this.env, name));
+    return Object.fromEntries(await Promise.all(names.map(async (name) => [name, await this.checkProvider(name)] as const)));
+  }
+
+  private async checkProvider(name: GatewayProviderName): Promise<GatewayProviderCheck> {
+    if (!providerKey(this.env, name)) return { keyId: null, ok: false, message: "No key is stored." };
+    const provider = this.providers[name];
+    const keyId = await this.keyId(name);
+    if (!provider) return { keyId, ok: false, message: `The stored key is malformed. Expected ${GATEWAY_PROVIDERS[name].keyFormat}.` };
     try {
       await this.runner.call((signal) => provider.verify(signal));
       return { keyId, ok: true, message: null };
@@ -443,31 +479,36 @@ export class Gateway {
   }
 
   private async prepareImages(): Promise<Response> {
-    const provider = this.providers[PROVIDER];
-    if (!provider) throw new GatewayError("unavailable", `The gateway has no key for ${PROVIDER}.`);
-    const entries = await Promise.all(
-      Object.entries(this.config()?.images ?? {}).map(async ([alias, reference]) => {
-        try {
-          const image = await this.runner.call((signal) => provider.prepareImage(alias, reference, signal));
-          this.store.rows(
-            `INSERT INTO images (provider, alias, reference, image_id, status) VALUES (?, ?, ?, ?, ?)
-             ON CONFLICT (provider, alias, reference) DO UPDATE SET image_id = excluded.image_id, status = excluded.status`,
-            PROVIDER,
-            alias,
-            reference,
-            image.id,
-            image.status,
-          );
-          return [alias, image.status === "failed" ? { ...image, message: this.store.redact(image.message) } : image] as const;
-        } catch (error) {
-          // The saved status stays, because this says nothing about the image itself.
-          const refused = error instanceof ProviderError && error.kind !== "retryable";
-          const message = this.store.redact(error instanceof Error ? error.message : "Unexpected error.");
-          return [alias, { id: null, status: refused ? "failed" : "pending", message }] as const;
-        }
-      }),
-    );
-    return json({ images: Object.fromEntries(entries) });
+    const config = this.config();
+    const states = await Promise.all((config ? gatewayImageUses(config) : []).map(async ({ provider, alias }) =>
+      ({ provider, alias, state: await this.prepareImage(provider, alias, config?.images[alias] ?? "") })));
+    const providers: GatewayImageStates = {};
+    for (const { provider, alias, state } of states) (providers[provider] ??= {})[alias] = state;
+    const images = Object.fromEntries(states.map(({ alias }) => [alias, leastFinished(states.filter((entry) => entry.alias === alias))]));
+    return json({ images, providers } satisfies GatewayPrepareResponse);
+  }
+
+  private async prepareImage(name: GatewayProviderName, alias: string, reference: string): Promise<GatewayImageState> {
+    const provider = this.providers[name];
+    if (!provider) return { id: null, status: "failed", message: noKey(name) };
+    try {
+      const image = await this.runner.call((signal) => provider.prepareImage(alias, reference, signal));
+      this.store.rows(
+        `INSERT INTO images (provider, alias, reference, image_id, status) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (provider, alias, reference) DO UPDATE SET image_id = excluded.image_id, status = excluded.status`,
+        name,
+        alias,
+        reference,
+        image.id,
+        image.status,
+      );
+      return image.status === "failed" ? { ...image, message: this.store.redact(image.message) } : image;
+    } catch (error) {
+      // The saved status stays, because this says nothing about the image itself.
+      const refused = error instanceof ProviderError && error.kind !== "retryable";
+      const message = this.store.redact(error instanceof Error ? error.message : "Unexpected error.");
+      return { id: null, status: refused ? "failed" : "pending", message };
+    }
   }
 
   private async createToken(request: Request): Promise<Response> {
@@ -503,14 +544,37 @@ export class Gateway {
   }
 }
 
-/** A malformed key counts as a missing one, so status, cancel and logs keep working. */
+/** A malformed key counts as a missing one, so the other provider, status, cancel and logs keep working. */
 function configuredProviders(env: Env): Providers {
-  if (!env.DAYTONA_API_KEY) return {};
-  try {
-    return { daytona: createDaytonaProvider({ apiKey: env.DAYTONA_API_KEY }) };
-  } catch {
-    return {};
+  const providers: Providers = {};
+  for (const name of GATEWAY_PROVIDER_NAMES) {
+    const apiKey = providerKey(env, name);
+    if (!apiKey) continue;
+    try {
+      providers[name] = CREATE_PROVIDER[name]({ apiKey });
+    } catch {
+      // checkProvider reports it.
+    }
   }
+  return providers;
+}
+
+function providerKey(env: Env, provider: GatewayProviderName): string {
+  return env[GATEWAY_PROVIDERS[provider].secret] ?? "";
+}
+
+function noKey(provider: GatewayProviderName): string {
+  return `The gateway has no usable key for ${GATEWAY_PROVIDERS[provider].title}.`;
+}
+
+/** Pending wins, because older CLIs repeat the request until nothing is pending. Messages name their provider. */
+function leastFinished(entries: { provider: GatewayProviderName; state: GatewayImageState }[]): GatewayImageState {
+  const states = entries.map(({ state }) => state);
+  const worst = states.find(({ status }) => status === "pending") ?? states.find(({ status }) => status === "failed") ?? states[0];
+  const message = entries
+    .flatMap(({ provider, state }) => (state.message ? [`${GATEWAY_PROVIDERS[provider].title}: ${state.message}`] : []))
+    .join(" ");
+  return { id: worst?.id ?? null, status: worst?.status ?? "failed", ...(message ? { message } : {}) };
 }
 
 function checked<T>(validate: () => T): T {

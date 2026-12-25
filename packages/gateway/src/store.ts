@@ -64,7 +64,7 @@ export interface JobRow {
   request_hash: string;
   name: string;
   provider: GatewayProviderName;
-  /** Identifies the key this job began with. Another key may belong to a project that cannot see the sandbox. */
+  /** Identifies the key of `provider` that this job began with. Another key may belong to a project that cannot see the sandbox. */
   provider_key: string;
   definition: string;
   image_id: string;

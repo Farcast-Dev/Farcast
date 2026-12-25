@@ -109,13 +109,15 @@ CLI exit codes are 0 for success, 1 for failed steps, 2 for usage errors and 4 f
 
 ## Build gateway
 
-`farcast exec` runs builds from your machine. The gateway lets a remote Claude or Codex session run them itself, on changes it has not committed. The session uploads its working tree, the gateway runs a job from your job file in a [Daytona](https://www.daytona.com) sandbox, and the session gets the log and exit code. The session never sees the Daytona key.
+`farcast exec` runs builds from your machine. The gateway lets a remote Claude or Codex session run them itself, on changes it has not committed. The session uploads its working tree, the gateway runs a job from your job file in a [Daytona](https://www.daytona.com) or [Modal](https://modal.com) sandbox, and the session gets the log and exit code. The session never sees the provider key.
 
-The gateway is a Cloudflare Worker in your own account. You need [wrangler](https://developers.cloudflare.com/workers/wrangler/install-and-update/) 4 signed in, R2 activated, and a Daytona API key.
+The gateway is a Cloudflare Worker in your own account. You need [wrangler](https://developers.cloudflare.com/workers/wrangler/install-and-update/) 4 signed in, R2 activated, and a Daytona API key or a Modal token. Each job in the job file picks its provider with `"provider": "daytona"` or `"provider": "modal"`.
+
+For Modal, the gateway talks to Modal's gRPC API. Modal does not treat that API as public, so Modal jobs can break without notice.
 
 ```bash
 farcast gateway deploy
-farcast gateway provider add daytona      # asks for the key without showing it
+farcast gateway provider add daytona      # or: provider add modal. Asks for the key without showing it
 farcast gateway config push jobs.jsonc
 farcast gateway image prepare
 farcast gateway connect claude            # or: connect codex
@@ -127,14 +129,14 @@ farcast gateway doctor
 | Command | What it does |
 | --- | --- |
 | `deploy [--name NAME]` | Creates or updates the Worker and its R2 bucket. Repeating it keeps the admin token, jobs and agent tokens. |
-| `provider add daytona` | Stores the key as a Worker secret. Type it at the prompt or pipe it on stdin. |
+| `provider add daytona\|modal` | Stores the key as a Worker secret. Type it at the prompt or pipe it on stdin. For Modal, enter `<token ID>:<token secret>`. |
 | `config push <file>` | Checks the job file on your machine, then uploads it. Comments are allowed. |
-| `image prepare` | Prepares every image in the job file and waits until they are ready. |
+| `image prepare` | Prepares each image on the providers whose jobs use it, and waits until all are done. |
 | `connect claude\|codex [--label NAME]` | Creates an agent token. If the label exists, the new token replaces the old one, which stops working. |
 | `token list`, `token revoke <label>` | Lists or revokes agent tokens. |
 | `jobs`, `jobs cancel <id>` | Lists the latest 100 jobs, or cancels one. |
 | `jobs resolve <id>` | Confirms that you deleted a sandbox the gateway could not. This frees its slot. |
-| `doctor` | Checks the version, key, job file, images, tokens and leftover sandboxes. Exits with 1 if a check fails. |
+| `doctor` | Checks the version, keys, job file, images, tokens and leftover sandboxes. Exits with 1 if a check fails. |
 | `destroy [--yes]` | Lists what it deletes. With `--yes`, it deletes the Worker and bucket. It refuses while a job runs or a sandbox may still exist. |
 
 A gateway result tells the agent whether its build passed. It is not proof, and campaigns do not accept it as evidence.

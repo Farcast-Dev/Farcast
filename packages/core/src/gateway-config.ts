@@ -1,5 +1,13 @@
 import { parseEnv } from "./compute-policy.ts";
-import { GATEWAY_SETUP_MINUTES, type GatewayConfig, type GatewayJobDefinition, type GatewayTokenPolicy } from "./gateway-protocol.ts";
+import {
+  GATEWAY_PROVIDER_NAMES,
+  GATEWAY_SETUP_MINUTES,
+  isGatewayProvider,
+  type GatewayConfig,
+  type GatewayJobDefinition,
+  type GatewayProviderName,
+  type GatewayTokenPolicy,
+} from "./gateway-protocol.ts";
 import { redactSecrets } from "./redact.ts";
 import { FarcastError } from "./types.ts";
 
@@ -105,7 +113,8 @@ function env(value: unknown, path: string): Record<string, string> {
 function job(value: unknown, path: string, images: Record<string, string>): GatewayJobDefinition {
   const raw = object(value, path);
   keys(raw, path, ["provider", "image", "cpu", "memoryGiB", "timeoutMinutes", "network", "commands"], ["env"]);
-  if (raw.provider !== "daytona") fail(`${path}.provider`, 'expected "daytona"');
+  if (!isGatewayProvider(raw.provider))
+    fail(`${path}.provider`, `expected ${GATEWAY_PROVIDER_NAMES.map((name) => `"${name}"`).join(" or ")}`);
   if (typeof raw.image !== "string" || !Object.hasOwn(images, raw.image))
     fail(`${path}.image`, "unknown image. Use a name from \"images\"");
   const range = (key: "cpu" | "memoryGiB" | "timeoutMinutes") =>
@@ -115,7 +124,7 @@ function job(value: unknown, path: string, images: Record<string, string>): Gate
       ? host.toLowerCase()
       : fail(`${path}.network[${index}]`, "use an exact hostname, without a scheme, port, path, wildcard or IP address"));
   return {
-    provider: "daytona",
+    provider: raw.provider,
     image: raw.image,
     cpu: range("cpu"),
     memoryGiB: range("memoryGiB"),
@@ -144,6 +153,13 @@ function token(value: unknown, path: string, jobs: Record<string, GatewayJobDefi
     minutesPerDay,
     uploadMBPerDay: integer(raw.uploadMBPerDay, `${path}.uploadMBPerDay`),
   };
+}
+
+/** The images each provider has to prepare: only those that one of its jobs uses. */
+export function gatewayImageUses(config: GatewayConfig): { provider: GatewayProviderName; alias: string }[] {
+  const jobs = Object.values(config.jobs);
+  return GATEWAY_PROVIDER_NAMES.flatMap((provider) =>
+    [...new Set(jobs.filter((job) => job.provider === provider).map((job) => job.image))].map((alias) => ({ provider, alias })));
 }
 
 /** Throws a `USAGE_ERROR` that names the path of the problem and never repeats a suspected secret. */

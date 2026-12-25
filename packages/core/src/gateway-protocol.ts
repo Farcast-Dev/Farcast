@@ -9,7 +9,35 @@ export const GATEWAY_MAX_LOG_BYTES = 4 * 1024 * 1024;
 /** Unpacking may take this long outside the job's own limit, so every job reserves it as well. */
 export const GATEWAY_SETUP_MINUTES = 5;
 
-export type GatewayProviderName = "daytona";
+/** The only list of providers. `secret` is the name of the Worker secret that holds the key. */
+export const GATEWAY_PROVIDERS = {
+  daytona: {
+    title: "Daytona",
+    secret: "DAYTONA_API_KEY",
+    keyPattern: /^[\x21-\x7e]{16,512}$/,
+    keyFormat: "an API key of 16-512 characters without spaces",
+  },
+  modal: {
+    title: "Modal",
+    secret: "MODAL_TOKEN",
+    keyPattern: /^ak-[A-Za-z0-9_-]{6,250}:as-[A-Za-z0-9_-]{6,250}$/,
+    keyFormat: "the token ID and token secret joined by a colon, as in ak-...:as-...",
+  },
+} as const;
+
+export type GatewayProviderName = keyof typeof GATEWAY_PROVIDERS;
+export type GatewayProviderSecret = (typeof GATEWAY_PROVIDERS)[GatewayProviderName]["secret"];
+
+export const GATEWAY_PROVIDER_NAMES = Object.keys(GATEWAY_PROVIDERS) as GatewayProviderName[];
+
+export function isGatewayProvider(value: unknown): value is GatewayProviderName {
+  return typeof value === "string" && Object.hasOwn(GATEWAY_PROVIDERS, value);
+}
+
+/** Everything to mask for one stored key: the whole value and, for `id:secret` keys, each half. */
+export function gatewayKeySecrets(key: string): string[] {
+  return [key, ...key.split(":")];
+}
 
 export type GatewayJobState =
   | "queued"
@@ -128,12 +156,32 @@ export interface GatewayProviderCheck {
 export interface GatewayStatus {
   version: string;
   configured: boolean;
-  providers: Record<GatewayProviderName, boolean>;
-  /** Image alias to provider image ID. */
+  /** Whether a usable key is stored. A provider that this gateway version does not support is absent. */
+  providers: Partial<Record<GatewayProviderName, boolean>>;
+  /** For CLIs that know one provider: aliases that are ready on every provider that needs them, with one of the IDs. */
   images: Record<string, string>;
+  /** Image alias to image ID, for each provider. */
+  preparedImages: Partial<Record<GatewayProviderName, Record<string, string>>>;
   /** Includes finished jobs whose sandbox is not confirmed gone. */
   activeJobs: number;
-  unconfirmedCleanups: { jobId: string; sandboxId: string | null }[];
+  activeJobsByProvider: Partial<Record<GatewayProviderName, number>>;
+  unconfirmedCleanups: { jobId: string; provider: GatewayProviderName; sandboxId: string | null }[];
+}
+
+export interface GatewayImageState {
+  id: string | null;
+  status: "ready" | "pending" | "failed";
+  message?: string;
+}
+
+/** Image states by provider, then by alias. */
+export type GatewayImageStates = Partial<Record<GatewayProviderName, Record<string, GatewayImageState>>>;
+
+/** POST /admin/images/prepare */
+export interface GatewayPrepareResponse {
+  /** For CLIs that know one provider: the least finished state of each alias. */
+  images: Record<string, GatewayImageState>;
+  providers: GatewayImageStates;
 }
 
 /*
@@ -150,10 +198,11 @@ export interface GatewayStatus {
  *
  * Admin routes: Authorization: Bearer <admin token>, never accepted on agent routes and vice versa
  *   GET    /admin/status             -> GatewayStatus
- *   POST   /admin/providers/check    -> { providers: Record<GatewayProviderName, GatewayProviderCheck> }. Calls the provider.
+ *   POST   /admin/providers/check    -> { providers: Partial<Record<GatewayProviderName, GatewayProviderCheck>> }. Calls each provider.
+ *                                       Leaves out a provider that has no key and no job. Daytona is always there, because older CLIs need it.
  *   GET    /admin/config             -> GatewayConfig | 404
  *   PUT    /admin/config             -> 204. Body GatewayConfig.
- *   POST   /admin/images/prepare     -> { images: Record<alias, { id: string | null; status: "ready" | "pending" | "failed"; message?: string }> }
+ *   POST   /admin/images/prepare     -> GatewayPrepareResponse. Prepares each image on the providers whose jobs use it.
  *                                       Idempotent. Callers repeat it until nothing is pending.
  *   GET    /admin/tokens             -> { tokens: GatewayTokenInfo[] }
  *   POST   /admin/tokens             -> 201 { token: string; info: GatewayTokenInfo }. Body { label, expiresAt?: number }.

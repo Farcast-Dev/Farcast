@@ -19,7 +19,10 @@ export interface SandboxProvider {
    */
   create(spec: SandboxSpec, signal: AbortSignal): Promise<{ sandboxId: string }>;
 
-  /** `ready` only when the sandbox runs and the provider reports that the exact policy is applied. */
+  /**
+   * `ready` only when the sandbox runs with the exact policy. A provider that cannot report the policy must
+   * prove that the sandbox came from a create request that contained it.
+   */
   status(sandboxId: string, spec: SandboxSpec, signal: AbortSignal): Promise<SandboxStatus>;
 
   /** Sandboxes labelled with this job, for recovery when the create result is unclear. */
