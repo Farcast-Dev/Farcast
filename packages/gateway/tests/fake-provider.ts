@@ -91,7 +91,11 @@ export class FakeProvider implements SandboxProvider {
     return this.act("verify", () => {});
   }
 
-  prepareImage(alias: string, reference: string): Promise<ImageStatus> {
+  /** The images that the CLI handed over, for each call. */
+  readonly built: (string | undefined)[] = [];
+
+  prepareImage(alias: string, reference: string, _signal?: AbortSignal, built?: string): Promise<ImageStatus> {
+    this.built.push(built);
     return this.act("prepareImage", () => this.images[alias] ?? { status: "ready", id: `img-${reference}` });
   }
 

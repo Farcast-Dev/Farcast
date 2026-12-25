@@ -41,7 +41,7 @@ import {
   sameSha,
   toRepoSlug,
 } from "./git.ts";
-import { GatewayOperator } from "./gateway.ts";
+import { GatewayOperator, type GatewayDependencies } from "./gateway.ts";
 import { SECRET_KEYS, SystemKeyringStore, type SecretStore } from "./keyring.ts";
 import { buildAgentPrompt } from "./prompt.ts";
 import { redactSecrets } from "./redact.ts";
@@ -122,6 +122,7 @@ export const COMPARE_FILE_PATCH_MAX_BYTES = 64 * 1024;
 export interface FarcastServiceDependencies {
   compute?: ComputeProvider;
   computeProviders?: Partial<Record<ComputeProviderName, ComputeProvider>>;
+  gatewayImageBuilders?: GatewayDependencies["imageBuilders"];
   config?: Partial<FarcastConfig>;
   db?: FarcastDb;
   runner?: CommandRunner;
@@ -291,6 +292,7 @@ export class FarcastService implements FarcastServiceApi {
       fetch: this.fetchImpl,
       sleep: this.sleepImpl,
       now: this.nowImpl,
+      imageBuilders: deps.gatewayImageBuilders,
     });
   }
 

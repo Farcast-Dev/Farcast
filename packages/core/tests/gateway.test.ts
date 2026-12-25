@@ -6,6 +6,7 @@ import path from "node:path";
 import { getConfigFilePath, loadConfig } from "../src/config.ts";
 import type { CommandOptions, CommandResult, CommandRunner } from "../src/exec.ts";
 import { MemorySecretStore, SECRET_KEYS } from "../src/keyring.ts";
+import type { GatewayImageBuilder } from "../src/gateway.ts";
 import { FarcastService } from "../src/service.ts";
 import { FarcastError } from "../src/types.ts";
 
@@ -33,6 +34,7 @@ class Fake implements CommandRunner {
   /** Answers as a gateway from before Modal did. */
   old = false;
   activeModal = 0;
+  sail = false;
   /** Replaces the result of the first command that starts with this text. */
   override = new Map<string, CommandResult | (() => CommandResult)>();
 
@@ -98,7 +100,7 @@ class Fake implements CommandRunner {
       case "GET /admin/status":
         return Response.json({
           version: this.worker.config.vars.GATEWAY_VERSION, configured: Boolean(this.config),
-          providers: { daytona: Boolean(this.secrets.DAYTONA_API_KEY), ...(this.old ? {} : { modal: Boolean(this.secrets.MODAL_TOKEN) }) },
+          providers: { daytona: Boolean(this.secrets.DAYTONA_API_KEY), ...(this.old ? {} : { modal: Boolean(this.secrets.MODAL_TOKEN) }), ...(this.sail ? { sail: Boolean(this.secrets.SAIL_API_KEY) } : {}) },
           images: this.images.daytona ?? {},
           activeJobs: this.active + this.activeModal, unconfirmedCleanups: this.unconfirmed,
           ...(this.old ? {} : { preparedImages: this.images, activeJobsByProvider: { daytona: this.active, modal: this.activeModal } }),
@@ -111,6 +113,7 @@ class Fake implements CommandRunner {
         return Response.json({ providers: {
           daytona: check(this.secrets.DAYTONA_API_KEY),
           ...(!this.old && (this.secrets.MODAL_TOKEN || usesModal) ? { modal: check(this.secrets.MODAL_TOKEN) } : {}),
+          ...(this.sail && this.secrets.SAIL_API_KEY ? { sail: check(this.secrets.SAIL_API_KEY) } : {}),
         } });
       }
       case "GET /admin/config":
@@ -136,10 +139,11 @@ let services: FarcastService[];
 const options = { worker: "export default {}", version: "1.2.3" };
 
 /** A new service reads config.json again, like a new CLI process. */
-function gateway() {
+function gateway(sail?: GatewayImageBuilder) {
   const service = new FarcastService({
     config: { farcastHome: home, dbPath: ":memory:" },
     runner: fake, secretStore: secrets, fetch: fake.fetch, sleep: async () => {},
+    ...(sail ? { gatewayImageBuilders: { sail } } : {}),
   });
   services.push(service);
   return service.gateway;
@@ -529,4 +533,86 @@ test("a gateway from before Modal keeps working, and Modal asks for an update", 
     expect(await failure(attempt)).toMatchObject({ code: "UNAVAILABLE", message: expect.stringContaining("Run farcast gateway deploy to update it") });
   expect(fake.secrets.MODAL_TOKEN).toBeUndefined();
   expect(fake.config.jobs).not.toHaveProperty("b");
+});
+
+const SAIL_KEY = "sk_" + "Ab3x".repeat(5);
+const sailJob = { ...jobOn("sail"), memoryGiB: 2 };
+const three = { images: { node22: "node:22", other: "node:24" }, jobs: { ...mixed.jobs, c: sailJob, d: { ...jobOn("daytona"), image: "other" } }, tokens: {} };
+
+/** Answers preparation requests as a gateway that accepts every hand-over, and returns what it was sent. */
+function acceptImages(ready = false): { body?: any }[] {
+  const inner = fake.fetch;
+  const sent: { body?: any }[] = [];
+  fake.fetch = async (input, init) => {
+    if (!String(input).endsWith("/prepare")) return inner(input, init);
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    sent.push({ body });
+    const id = body?.built.sail?.node22?.id ?? (ready ? "earlier" : null);
+    const sail = { node22: id ? { id, status: "ready" } : { id, status: "failed", message: "not built" } };
+    return Response.json({ images: {}, providers: { daytona: { node22: { id: "img", status: "ready" } }, sail } });
+  };
+  return sent;
+}
+
+test("a Sail key goes to its own secret on stdin, and a malformed one is explained", async () => {
+  fake.sail = true;
+  await gateway().deploy(options);
+  await gateway().addProvider("sail", SAIL_KEY);
+  expect(fake.secrets).toMatchObject({ SAIL_API_KEY: SAIL_KEY });
+  expect(JSON.stringify(fake.calls.map(({ args, env }) => [args, env]))).not.toContain(SAIL_KEY);
+  const calls = fake.calls.length;
+  for (const value of ["Ab3x".repeat(6), `${SAIL_KEY} x`, MODAL_KEY]) {
+    const error = await failure(gateway().addProvider("sail", value));
+    expect([error.code, error.message.includes("sk_..."), error.message.includes(value)]).toEqual(["USAGE_ERROR", true, false]);
+  }
+  expect(fake.calls).toHaveLength(calls);
+});
+
+test("Sail images are built here, once per reference, only where a Sail job uses them, and handed over", async () => {
+  fake.sail = true;
+  await gateway().deploy(options);
+  await gateway().pushConfig({ ...three, images: { ...three.images, twin: "node:22" }, jobs: { ...three.jobs, e: { ...sailJob, image: "twin" } } });
+  const sent = acceptImages();
+  const built: string[] = [];
+  const result = await gateway(async (reference) => { built.push(reference); return `org_1:${reference}`; }).prepareImages();
+  expect(built).toEqual(["node:22"]);
+  const image = { reference: "node:22", id: "org_1:node:22" };
+  expect(sent).toEqual([{ body: { built: { sail: { node22: image, twin: image } } } }]);
+  expect(result).toMatchObject({ ready: true, providers: { sail: { node22: { status: "ready" } } } });
+});
+
+test("a gateway without Sail jobs never calls the builder and sends no body", async () => {
+  await gateway().deploy(options);
+  await gateway().pushConfig(mixed);
+  const sent = acceptImages(true);
+  await gateway(async () => { throw new Error("called"); }).prepareImages();
+  expect(sent).toEqual([{ body: undefined }]);
+});
+
+test("a build that fails here is reported for Sail alone, unless the gateway still has the image", async () => {
+  fake.sail = true;
+  await gateway().deploy(options);
+  await gateway().pushConfig(three);
+  acceptImages();
+  const failing: GatewayImageBuilder = async () => { throw new FarcastError("AUTH_ERROR", `Sail is not signed in ${SAIL_KEY}`); };
+  const lines: string[] = [];
+  const result = await gateway(failing).prepareImages((line) => lines.push(line));
+  expect(result).toMatchObject({ ready: false, providers: {
+    daytona: { node22: { status: "ready" } }, sail: { node22: { id: null, status: "failed", message: expect.stringContaining("not signed in") } },
+  } });
+  expect(JSON.stringify([result, lines])).not.toContain(SAIL_KEY);
+  // A service without a builder, such as the MCP server's.
+  expect((await gateway().prepareImages()).providers.sail?.node22?.message).toContain("cannot prepare images for Sail");
+
+  acceptImages(true);
+  expect(await gateway(failing).prepareImages((line) => lines.push(line))).toMatchObject({ ready: true, providers: { sail: { node22: { id: "earlier" } } } });
+  expect(lines.at(-1)).toContain("Could not build node22 for Sail");
+});
+
+test("a gateway from before Sail asks for an update and gets no Sail key or job", async () => {
+  await gateway().deploy(options);
+  for (const attempt of [gateway().addProvider("sail", SAIL_KEY), gateway().pushConfig(three)])
+    expect(await failure(attempt)).toMatchObject({ code: "UNAVAILABLE", message: expect.stringContaining("Run farcast gateway deploy to update it") });
+  expect(fake.secrets.SAIL_API_KEY).toBeUndefined();
+  expect(fake.config).toBeNull();
 });

@@ -2,6 +2,7 @@ import { redactSecrets } from "../../core/src/redact.ts";
 import { Code, Message, RpcError, call, concat, encode, float, frame, type FieldValue } from "./modal-rpc.ts";
 import {
   ProviderError,
+  networkHosts,
   type ImageStatus,
   type LogPage,
   type ProcessStatus,
@@ -9,6 +10,7 @@ import {
   type SandboxSpec,
   type SandboxStatus,
 } from "./provider.ts";
+import { LOG_PAGE_BYTES, READ_LOG, READ_RESULT, RUN, logOffset, logPage, processDirectory } from "./sandbox-script.ts";
 
 /**
  * Modal's gRPC API is not public and may change. Methods and field numbers come from the `modal` npm
@@ -28,10 +30,8 @@ const JOB_TAG = "farcast-job";
 const SPEC_TAG = "farcast-spec";
 
 const MAX_LIFETIME_SECONDS = 86_400;
-const MAX_NETWORK_ENTRIES = 128;
 const TOKEN_MARGIN = 5 * 60_000;
 const IMAGE_WAIT_SECONDS = 5;
-const LOG_PAGE_BYTES = 1024 * 1024;
 const UPLOAD_CHUNK_BYTES = 256 * 1024;
 const UPLOAD_SECONDS = 600;
 const READ_SECONDS = 60;
@@ -50,39 +50,12 @@ const REJECTED = new Set<number>([
 
 /**
  * Modal forgets a finished command and its output after 10 minutes, kills a command at its limit with an
- * ordinary exit code 137, and stalls after a log stream is cancelled. So this script keeps the output and
- * the result in files. The directory also makes a late duplicate start a no-op. The pipe is there because
- * a command that opens /dev/stdout again would truncate a plain file. The command runs in the foreground,
- * because a shell makes background jobs ignore SIGINT, and in its own session, so that its `kill 0`
- * does not reach this script. Without `setsid` in the image, only the second protection is missing. Its
- * input is empty, because Modal never closes the real one.
+ * ordinary exit code 137, stalls after a log stream is cancelled, and never closes a command's input. So
+ * the shared RUN script keeps the output and the result in files. It gets this much time beyond the command's
+ * own limit before Modal ends it.
  */
-const RUN = `d=$1
-mkdir -p "\${d%/*}" && mkdir "$d" && mkfifo "$d/pipe" || exit 125
-cat <"$d/pipe" >"$d/log" &
-reader=$!
-( sleep "$2" && : >"$d/timeout" && p=$(cat "$d/pid") && { kill -9 "-$p" || kill -9 "$p"; } ) &
-timer=$!
-session=setsid
-command -v setsid >/dev/null || session=
-$session /bin/sh -c 'echo $$ >"$1/pid"; cd "$2" && exec /bin/sh -c "$3"' sh "$d" "$3" "$4" </dev/null >"$d/pipe" 2>&1
-code=$?
-kill "$timer"
-trap : USR1
-( sleep 2; kill -USR1 $$ ) &
-grace=$!
-wait "$reader"
-kill "$grace"
-[ -e "$d/timeout" ] && code=timeout
-echo "$code" >"$d/result"`;
-/** The time the script gets beyond the command's own limit before Modal ends it. */
 const RUN_MARGIN_SECONDS = 60;
 
-const READ_RESULT = `if [ -s "$1/result" ]; then cat "$1/result"; elif [ -d "$1" ]; then echo none; else echo absent; fi`;
-const READ_LOG = `f=$1/log
-[ -f "$f" ] || { echo absent; exit; }
-wc -c <"$f"
-tail -c "+$2" "$f" | head -c "$3"`;
 const WRITE_FILE = `mkdir -p "\${1%/*}/" && cat >"$2" && [ "$(wc -c <"$2")" -eq "$3" ] && mv -f "$2" "$1" || { rm -f "$2"; exit 1; }`;
 
 interface Router {
@@ -428,26 +401,15 @@ export function createModalProvider(options: { apiKey: string; fetch?: typeof fe
 
     logs: (sandboxId, name, cursor, signal) => run("read the logs", async (): Promise<LogPage> => {
       const directory = processDirectory(name);
-      const offset = cursor === null ? 0 : /^\d{1,15}$/.test(cursor) ? Number(cursor) : -1;
-      if (offset < 0) throw new ProviderError("rejected", "The log position is not valid.");
+      const offset = logOffset(cursor);
       const { head, rest } = await capture(sandboxId, READ_LOG, [directory, String(offset + 1), String(LOG_PAGE_BYTES)], signal);
       if (head === "absent") {
         if (await poll(sandboxId, name, signal) === "absent") throw new ProviderError("rejected", "The process does not exist.");
         return { text: "", cursor: String(offset), more: false, gap: false };
       }
-      const size = /^\d+$/.test(head) ? Number(head) : -1;
-      if (size < 0 || rest.byteLength < Math.min(LOG_PAGE_BYTES, size - offset)) {
-        throw new RpcError(Code.UNAVAILABLE, "the page is incomplete");
-      }
-      // The cursor counts bytes and never points into a character, so any instance can continue from it.
-      const whole = rest.subarray(0, completeUtf8(rest));
-      const next = offset + whole.byteLength;
-      return {
-        text: new TextDecoder("utf-8", { ignoreBOM: true }).decode(whole),
-        cursor: String(next),
-        more: whole.byteLength > 0 && next < size,
-        gap: false,
-      };
+      const page = logPage(head, rest, offset);
+      if (!page) throw new RpcError(Code.UNAVAILABLE, "the page is incomplete");
+      return page;
     }),
 
     destroy: (sandboxId, signal) => run("delete the sandbox", async () => {
@@ -505,34 +467,6 @@ async function sandboxRequest(spec: SandboxSpec) {
   return { definition, environment, fingerprint };
 }
 
-function networkHosts(spec: SandboxSpec): string[] {
-  const hosts: unknown = spec.network;
-  if (!Array.isArray(hosts)) throw new ProviderError("rejected", "A sandbox needs a network policy.");
-  const found = new Set<string>();
-  for (const entry of hosts as unknown[]) {
-    const host = typeof entry === "string" ? entry.trim().toLowerCase().replace(/\.$/, "") : "";
-    const labels = host.split(".");
-    if (
-      labels.length < 2 ||
-      !labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) ||
-      /^\d+$/.test(labels.at(-1) ?? "")
-    ) {
-      throw new ProviderError("rejected", "The network policy accepts only exact hostnames.");
-    }
-    found.add(host);
-  }
-  if (found.size > MAX_NETWORK_ENTRIES) {
-    throw new ProviderError("rejected", `The network policy accepts at most ${MAX_NETWORK_ENTRIES} hosts.`);
-  }
-  return [...found].sort();
-}
-
-function processDirectory(name: string): string {
-  if (!/^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$/.test(name)) throw new ProviderError("rejected", "The process name is not valid.");
-  // Not in /tmp, which builds sometimes empty.
-  return `/var/lib/farcast/${name}`;
-}
-
 /** The messages of one TaskExecStdinWriteStream call: where to write, the data, then the end of the file. */
 function stdinStream(source: ReadableStreamDefaultReader<Uint8Array>, size: number, target: Uint8Array<ArrayBuffer>) {
   let sent = 0;
@@ -563,17 +497,6 @@ function stdinStream(source: ReadableStreamDefaultReader<Uint8Array>, size: numb
     },
   });
   return { body, problem: () => problem };
-}
-
-/** How many bytes remain when a character that is cut off at the end is left for the next page. */
-function completeUtf8(bytes: Uint8Array): number {
-  for (let back = 1; back <= Math.min(3, bytes.byteLength); back += 1) {
-    const byte = bytes[bytes.byteLength - back] ?? 0;
-    if ((byte & 0xc0) === 0x80) continue;
-    const length = byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : byte >= 0xc0 ? 2 : 1;
-    return length > back ? bytes.byteLength - back : bytes.byteLength;
-  }
-  return bytes.byteLength;
 }
 
 async function last(messages: AsyncGenerator<Message, void>): Promise<Message> {

@@ -1,6 +1,7 @@
 import { redactSecrets } from "../../core/src/redact.ts";
 import {
   ProviderError,
+  networkHosts,
   type ImageStatus,
   type LogPage,
   type ProcessStatus,
@@ -8,12 +9,12 @@ import {
   type SandboxSpec,
   type SandboxStatus,
 } from "./provider.ts";
+import { withKnownLength } from "./streams.ts";
 
 const API = "https://api.daytona.com";
 const JOB_LABEL = "farcast-job";
 const CREATE_TIMEOUT_SECONDS = 600;
 const MAX_LIFETIME_SECONDS = 86_400;
-const MAX_NETWORK_ENTRIES = 128;
 const LOG_PAGE_FRAMES = 500;
 const MAX_SEARCH_PAGES = 20;
 
@@ -248,7 +249,7 @@ export function createDaytonaProvider(options: { apiKey: string; fetch?: typeof 
     },
 
     async status(sandboxId, spec, signal): Promise<SandboxStatus> {
-      const allowed = networkPolicy(spec);
+      const allowed = networkHosts(spec);
       const sandbox = await getSandbox(sandboxId, signal);
       if (!sandbox) return { status: "gone", message: "The sandbox no longer exists." };
       if (ENDED.has(sandbox.status)) {
@@ -422,7 +423,7 @@ export function createDaytonaProvider(options: { apiKey: string; fetch?: typeof 
 }
 
 function createBody(spec: SandboxSpec): Json {
-  const domains = networkPolicy(spec);
+  const domains = networkHosts(spec);
   // 1 Daytona core is 2 vCPUs, in steps of half a core.
   const cores = spec.cpu / 2;
   const memoryMib = spec.memoryGiB * 1024;
@@ -459,28 +460,6 @@ function createBody(spec: SandboxSpec): Json {
       ...(domains.length > 0 ? { allow_domains: domains } : {}),
     },
   };
-}
-
-function networkPolicy(spec: SandboxSpec): string[] {
-  const hosts: unknown = spec.network;
-  if (!Array.isArray(hosts)) throw new ProviderError("rejected", "A sandbox needs a network policy.");
-  const domains = new Set<string>();
-  for (const host of hosts as unknown[]) {
-    const domain = typeof host === "string" ? normalizeHost(host) : "";
-    const labels = domain.split(".");
-    if (
-      labels.length < 2 ||
-      !labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) ||
-      /^\d+$/.test(labels.at(-1) ?? "")
-    ) {
-      throw new ProviderError("rejected", "The network policy accepts only exact hostnames.");
-    }
-    domains.add(domain);
-  }
-  if (domains.size > MAX_NETWORK_ENTRIES) {
-    throw new ProviderError("rejected", `The network policy accepts at most ${MAX_NETWORK_ENTRIES} hosts.`);
-  }
-  return [...domains].sort();
 }
 
 function normalizeHost(host: string): string {
@@ -596,21 +575,6 @@ function multipartFile(body: ReadableStream<Uint8Array>, size: number) {
     cancel: (reason) => reader.cancel(reason),
   });
   return { contentType: `multipart/form-data; boundary=${boundary}`, length, stream: withKnownLength(framed, length) };
-}
-
-/** Workers send Content-Length for a stream only when it comes from their FixedLengthStream. */
-function withKnownLength(stream: ReadableStream<Uint8Array>, length: number): ReadableStream<Uint8Array> {
-  const { FixedLengthStream } = globalThis as {
-    FixedLengthStream?: new (length: number) => {
-      readable: ReadableStream<Uint8Array>;
-      writable: WritableStream<Uint8Array>;
-    };
-  };
-  if (!FixedLengthStream) return stream;
-  const fixed = new FixedLengthStream(length);
-  // A failure also breaks the readable side, so the request itself reports it.
-  stream.pipeTo(fixed.writable).catch(() => {});
-  return fixed.readable;
 }
 
 async function shortHash(text: string): Promise<string> {

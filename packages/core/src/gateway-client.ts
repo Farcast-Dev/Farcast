@@ -4,6 +4,7 @@ import type {
   GatewayErrorCode,
   GatewayImageStates,
   GatewayJob,
+  GatewayPrepareRequest,
   GatewayProviderCheck,
   GatewayProviderName,
   GatewayStatus,
@@ -136,8 +137,8 @@ export class GatewayAdminClient {
     await this.request("PUT", "/admin/config", config);
   }
 
-  async prepareImages(): Promise<GatewayImageStates> {
-    const data = await this.request("POST", "/admin/images/prepare", undefined, 120_000);
+  async prepareImages(built?: GatewayPrepareRequest["built"]): Promise<GatewayImageStates> {
+    const data = await this.request("POST", "/admin/images/prepare", built && { built } satisfies GatewayPrepareRequest, 120_000);
     if (!isObject(data) || !isObject(data.images)) return this.malformed("image");
     return (isObject(data.providers) ? data.providers : { [FIRST_PROVIDER]: data.images }) as GatewayImageStates;
   }

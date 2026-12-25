@@ -169,7 +169,7 @@ export async function runGateway(command: GatewayCommand, json: boolean, deps: G
         `${result.redeployed ? "Redeployed" : "Deployed"} ${result.name} at ${result.url}`,
         ...(result.redeployed ? [] : [
           "Next:",
-          `  farcast gateway provider add ${GATEWAY_PROVIDER_NAMES.join("   (or: provider add ")})`,
+          `  farcast gateway provider add ${GATEWAY_PROVIDER_NAMES[0]}   (or: ${GATEWAY_PROVIDER_NAMES.slice(1).map((name) => `provider add ${name}`).join(", ")})`,
           "  farcast gateway config push <file>",
           "  farcast gateway image prepare",
           "  farcast gateway connect claude   (or: connect codex)",

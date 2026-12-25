@@ -45,6 +45,7 @@ test("parses every gateway command", () => {
   expect(options("deploy", "--name", "mine")).toEqual({ action: "deploy", name: "mine" });
   expect(options("provider", "add", "daytona")).toEqual({ action: "provider-add", provider: "daytona" });
   expect(options("provider", "add", "modal")).toEqual({ action: "provider-add", provider: "modal" });
+  expect(options("provider", "add", "sail")).toEqual({ action: "provider-add", provider: "sail" });
   expect(options("config", "push", "jobs.jsonc")).toEqual({ action: "config-push", file: "jobs.jsonc" });
   expect(options("image", "prepare")).toEqual({ action: "image-prepare" });
   expect(options("connect", "codex")).toEqual({ action: "connect", agent: "codex", label: "codex" });
@@ -60,7 +61,7 @@ test("parses every gateway command", () => {
 
 test("usage errors exit with 2 and never repeat an extra argument", async () => {
   for (const argv of [
-    [], ["nope"], ["provider", "add"], ["provider", "add", "sail"], ["provider", "add", "toString"], ["config", "push"], ["connect", "agy"],
+    [], ["nope"], ["provider", "add"], ["provider", "add", "e2b"], ["provider", "add", "toString"], ["config", "push"], ["connect", "agy"],
     ["token", "revoke"], ["jobs", "cancel"], ["jobs", "nope"], ["deploy", "--yes"], ["image", "prepare", "--label", "x"],
     ["provider", "add", "daytona", KEY], ["provider", "add", KEY], ["provider", "add", "daytona", "--name", KEY], [KEY],
   ]) {
@@ -225,8 +226,8 @@ test("deploy passes the Worker source and the CLI version", async () => {
   };
   const result = await cli(["gateway", "deploy"], { deploy });
   expect(options).toEqual({ worker: "worker source", version: expect.stringMatching(/^\d+\.\d+\.\d+/) });
-  expect(result.out).toContain("farcast gateway provider add daytona   (or: provider add modal)");
-  expect((await cli(["gateway", "--help"])).out).toContain("provider add daytona|modal");
+  expect(result.out).toContain("farcast gateway provider add daytona   (or: provider add modal, provider add sail)");
+  expect((await cli(["gateway", "--help"])).out).toContain("provider add daytona|modal|sail");
 });
 
 test("the client is embedded and a missing Worker build is explained", async () => {

@@ -2,6 +2,7 @@ import { parseEnv } from "./compute-policy.ts";
 import {
   GATEWAY_PROVIDER_NAMES,
   GATEWAY_SETUP_MINUTES,
+  gatewayProvider,
   isGatewayProvider,
   type GatewayConfig,
   type GatewayJobDefinition,
@@ -94,15 +95,18 @@ export function validateGatewayCommands(value: unknown, path = "commands"): stri
   return commands;
 }
 
-function env(value: unknown, path: string): Record<string, string> {
+function env(value: unknown, path: string, provider: GatewayProviderName): Record<string, string> {
   const raw: Record<string, string> = Object.create(null);
   Object.entries(object(value, path)).forEach(([key, item], index) => {
     if (suspicious(key)) fail(path, `entry ${index + 1}: suspected credential in a variable name`);
     if (typeof item !== "string") fail(path, `entry ${index + 1}: expected a string value`);
-    if (/^DAYTONA_/i.test(key)) fail(path, `reserved or sensitive environment variable is not allowed: ${key}`);
+    if (/^DAYTONA_/i.test(key) || (provider === "sail" && /^SAILBOX_/i.test(key))) fail(path, `reserved or sensitive environment variable is not allowed: ${key}`);
     if (suspicious(item)) fail(path, `entry ${index + 1}: suspected credential in the value`);
+    if (provider === "sail" && (item.length > 4096 || /[\x00-\x1f\x7f]/.test(item)))
+      fail(path, `entry ${index + 1}: Sail accepts values of at most 4096 characters without line breaks or other control characters`);
     raw[key] = item;
   });
+  if (provider === "sail" && Object.keys(raw).length > 100) fail(path, "Sail accepts at most 100 variables");
   try {
     return { ...parseEnv(raw) };
   } catch (error) {
@@ -114,11 +118,14 @@ function job(value: unknown, path: string, images: Record<string, string>): Gate
   const raw = object(value, path);
   keys(raw, path, ["provider", "image", "cpu", "memoryGiB", "timeoutMinutes", "network", "commands"], ["env"]);
   if (!isGatewayProvider(raw.provider))
-    fail(`${path}.provider`, `expected ${GATEWAY_PROVIDER_NAMES.map((name) => `"${name}"`).join(" or ")}`);
+    fail(`${path}.provider`, `expected one of ${GATEWAY_PROVIDER_NAMES.map((name) => `"${name}"`).join(", ")}`);
   if (typeof raw.image !== "string" || !Object.hasOwn(images, raw.image))
     fail(`${path}.image`, "unknown image. Use a name from \"images\"");
   const range = (key: "cpu" | "memoryGiB" | "timeoutMinutes") =>
     integer(raw[key], `${path}.${key}`, GATEWAY_LIMITS[key].min, GATEWAY_LIMITS[key].max);
+  const memoryGiB = range("memoryGiB");
+  const { title, minMemoryGiB = 0 } = gatewayProvider(raw.provider);
+  if (memoryGiB < minMemoryGiB) fail(`${path}.memoryGiB`, `${title} needs at least ${minMemoryGiB}`);
   const network = strings(raw.network, `${path}.network`, GATEWAY_LIMITS.hosts).map((host, index) =>
     HOST.test(host) && !suspicious(host)
       ? host.toLowerCase()
@@ -127,10 +134,10 @@ function job(value: unknown, path: string, images: Record<string, string>): Gate
     provider: raw.provider,
     image: raw.image,
     cpu: range("cpu"),
-    memoryGiB: range("memoryGiB"),
+    memoryGiB,
     timeoutMinutes: range("timeoutMinutes"),
     network: [...new Set(network)],
-    ...(raw.env !== undefined ? { env: env(raw.env, `${path}.env`) } : {}),
+    ...(raw.env !== undefined ? { env: env(raw.env, `${path}.env`, raw.provider) } : {}),
     commands: raw.commands === "any" ? "any" : validateGatewayCommands(raw.commands, `${path}.commands`),
   };
 }

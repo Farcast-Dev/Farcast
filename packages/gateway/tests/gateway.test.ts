@@ -2,10 +2,10 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { GatewayJob, GatewayLogsResponse, GatewayPrepareResponse, GatewayStatus } from "../../core/src/gateway-protocol.ts";
+import type { GatewayConfig, GatewayJob, GatewayLogsResponse, GatewayPrepareResponse, GatewayStatus } from "../../core/src/gateway-protocol.ts";
 import { Gateway } from "../src/index.ts";
 import { type Method, FakeProvider } from "./fake-provider.ts";
-import { ADMIN_TOKEN, HOUR, Harness, MINUTE, MODAL_KEY, PROVIDER_KEY, mixedConfig, sha256, testConfig } from "./fake-harness.ts";
+import { ADMIN_TOKEN, HOUR, Harness, MINUTE, MODAL_KEY, PROVIDER_KEY, SAIL_KEY, mixedConfig, sha256, testConfig } from "./fake-harness.ts";
 
 const COMMANDS = ["install", "build", "check"];
 const DAY = 24 * HOUR;
@@ -774,11 +774,11 @@ describe("admin", () => {
     expect(await status()).toEqual({
       version: "test",
       configured: true,
-      providers: { daytona: true, modal: false },
+      providers: { daytona: true, modal: false, sail: false },
       images: { node22: "img-node:22-bookworm" },
-      preparedImages: { daytona: { node22: "img-node:22-bookworm" }, modal: {} },
+      preparedImages: { daytona: { node22: "img-node:22-bookworm" }, modal: {}, sail: {} },
       activeJobs: 0,
-      activeJobsByProvider: { daytona: 0, modal: 0 },
+      activeJobsByProvider: { daytona: 0, modal: 0, sail: 0 },
       unconfirmedCleanups: [],
     });
     const fresh = new Harness();
@@ -907,7 +907,7 @@ describe("two providers", () => {
     const modal = await h.submit("modal", { commands: ["x"] });
     expect(h.row(daytona)).toMatchObject({ provider: "daytona", image_id: "img-node:22-bookworm", provider_key: keyId(PROVIDER_KEY) });
     expect(h.row(modal)).toMatchObject({ provider: "modal", image_id: "im-modal", provider_key: keyId(MODAL_KEY) });
-    expect((await status()).activeJobsByProvider).toEqual({ daytona: 1, modal: 1 });
+    expect((await status()).activeJobsByProvider).toEqual({ daytona: 1, modal: 1, sail: 0 });
     await h.done(daytona);
     await h.done(modal);
     expect([(await h.job(daytona)).state, (await h.job(modal)).state]).toEqual(["passed", "passed"]);
@@ -964,7 +964,7 @@ describe("two providers", () => {
     const gateway = new Gateway(h.disk.connect().state, { ...h.env, DAYTONA_API_KEY: "dtn-0123456789abcdef", MODAL_TOKEN: "ak-only-the-id" });
     const headers = { Authorization: `Bearer ${ADMIN_TOKEN}` };
     const answer = (await (await gateway.fetch(new Request("https://x/admin/status", { headers }))).json()) as GatewayStatus;
-    expect(answer.providers).toEqual({ daytona: true, modal: false });
+    expect(answer.providers).toEqual({ daytona: true, modal: false, sail: false });
   });
 
   test("each provider prepares only the images its jobs use, and no result hides another", async () => {
@@ -1026,4 +1026,102 @@ test("jobs and images stored before there was a second provider stay valid after
   const next = await h.submit("test");
   await h.done(next);
   expect((await h.job(next)).state).toBe("passed");
+});
+
+describe("an image that only the CLI can build", () => {
+  const ID = "org_1:docker.io/library/node@sha256:1";
+  const reference = "node:22-bookworm";
+  const put = async (change: (config: GatewayConfig) => void = () => {}) => {
+    const config = mixedConfig();
+    config.jobs.sail = { ...config.jobs.adhoc!, provider: "sail" };
+    config.tokens.claude!.jobs.push("sail");
+    change(config);
+    return h.admin("PUT", "/admin/config", config);
+  };
+  const prepare = async (built?: unknown) => {
+    const response = await h.admin("POST", "/admin/images/prepare", built === undefined ? undefined : { built });
+    return { status: response.status, body: (await response.json()) as GatewayPrepareResponse };
+  };
+  const stateOf = async (built?: unknown) => (await prepare(built)).body.providers.sail?.node22;
+
+  beforeEach(async () => {
+    h = await Harness.mixed();
+    h.env.SAIL_API_KEY = SAIL_KEY;
+    // As the real adapter answers.
+    h.sail.prepareImage = async (_alias, _reference, _signal, id) =>
+      id === undefined ? { status: "failed", id: null, message: "not built" }
+        : id.startsWith("org_1:") ? { status: "ready", id } : { status: "failed", id: null, message: "another Sail organization" };
+    h.restart();
+    await put();
+  });
+
+  test("is not ready until it is handed over, and then stays ready for a CLI that sends nothing", async () => {
+    // What a CLI from before Sail sends. The other providers do not suffer.
+    const old = (await prepare()).body;
+    expect(old.providers).toMatchObject({ daytona: { node22: { status: "ready" } }, modal: { node22: { status: "ready" } }, sail: { node22: { status: "failed", message: "not built" } } });
+    expect(old.images.node22?.status).toBe("failed");
+    expect((await h.post({ job: "sail", source: sha256("source"), commands: ["x"] })).status).toBe(503);
+
+    expect(await stateOf({ sail: { node22: { reference, id: ID } } })).toEqual({ status: "ready", id: ID });
+    expect(await stateOf()).toEqual({ status: "ready", id: ID });
+    // The Workers runtime turns a missing body into an empty stream.
+    const empty = new ReadableStream<Uint8Array>({ start: (controller) => controller.close() });
+    expect((await h.request("POST", "/admin/images/prepare", { token: ADMIN_TOKEN, body: empty })).status).toBe(200);
+    expect((await status()).preparedImages?.sail).toEqual({ node22: ID });
+  });
+
+  test("runs beside the other providers with its own image and key", async () => {
+    await prepare({ sail: { node22: { reference, id: ID } } });
+    const ids = [await h.submit("test"), await h.submit("sail", { commands: ["x"] })] as const;
+    expect(h.row(ids[1])).toMatchObject({ provider: "sail", image_id: ID, provider_key: sha256(SAIL_KEY).slice(0, 16) });
+    await h.until(ids[1], (row) => row.phase === "start");
+    // Another provider's key changes, so only that provider's jobs lose their sandbox.
+    h.env.MODAL_TOKEN = "ak-newkey:as-newkey";
+    h.restart();
+    for (const id of ids) await h.done(id);
+    for (const id of ids) expect(await h.job(id)).toMatchObject({ state: "passed", cleanup: "confirmed" });
+    expect([h.sail.ran, h.modal.ran]).toEqual([["x"], []]);
+  });
+
+  test("replacing its key leaves the other jobs alone", async () => {
+    await prepare({ sail: { node22: { reference, id: ID } } });
+    const daytona = await h.submit("test");
+    const sail = await h.submit("sail", { commands: ["x"] });
+    await h.until(sail, (row) => row.phase === "start");
+    h.env.SAIL_API_KEY = `${SAIL_KEY}new`;
+    h.restart();
+    await h.done(daytona);
+    expect((await h.job(daytona)).state).toBe("passed");
+    await h.until(sail, (row) => row.cleanup === "unconfirmed");
+    expect(await h.job(sail)).toMatchObject({ state: "unknown", reason: expect.stringContaining("key changed") });
+  });
+
+  test("a changed reference needs a new build", async () => {
+    await prepare({ sail: { node22: { reference, id: ID } } });
+    await put((config) => { config.images.node22 = "node:24"; });
+    expect((await stateOf())?.status).toBe("failed");
+    // Built before the job file changed.
+    expect(await stateOf({ sail: { node22: { reference, id: ID } } })).toMatchObject({ status: "failed", message: expect.stringContaining("another reference") });
+    expect((await h.post({ job: "sail", source: sha256("source"), commands: ["x"] })).status).toBe(503);
+    expect((await stateOf({ sail: { node22: { reference: "node:24", id: ID } } }))?.status).toBe("ready");
+  });
+
+  test("a refused one does not replace the stored one", async () => {
+    await prepare({ sail: { node22: { reference, id: ID } } });
+    expect(await stateOf({ sail: { node22: { reference, id: "org_2:x" } } })).toMatchObject({ status: "failed", message: "another Sail organization" });
+    h.sail.fail("prepareImage", { kind: "rejected" });
+    expect((await status()).preparedImages?.sail).toEqual({ node22: ID });
+  });
+
+  test("a hand-over of another shape is refused as a whole", async () => {
+    for (const built of [
+      null, [], "x", { sail: [] }, { sail: { node22: ID } }, { sail: { node22: { id: ID } } }, { sail: { node22: { reference, id: "" } } },
+      { sail: { node22: { reference, id: 1 } } }, { sail: { node22: { reference, id: "x".repeat(1025) } } }, { daytona: { node22: { reference, id: "x" } } },
+    ]) {
+      expect([built, (await prepare(built)).status]).toEqual([built, 400]);
+    }
+    expect((await status()).preparedImages?.sail).toEqual({});
+    // An alias that no Sail job uses is ignored.
+    expect((await prepare({ sail: { extra: { reference: "node:20-bookworm", id: ID } } })).body.providers.sail).not.toHaveProperty("extra");
+  });
 });

@@ -9,7 +9,18 @@ export const GATEWAY_MAX_LOG_BYTES = 4 * 1024 * 1024;
 /** Unpacking may take this long outside the job's own limit, so every job reserves it as well. */
 export const GATEWAY_SETUP_MINUTES = 5;
 
-/** The only list of providers. `secret` is the name of the Worker secret that holds the key. */
+export interface GatewayProviderInfo {
+  title: string;
+  /** The name of the Worker secret that holds the key. */
+  secret: string;
+  keyPattern: RegExp;
+  keyFormat: string;
+  minMemoryGiB?: number;
+  /** The provider builds images only through its SDK, so the CLI does it and hands the result to the Worker. */
+  localImages?: boolean;
+}
+
+/** The only list of providers. */
 export const GATEWAY_PROVIDERS = {
   daytona: {
     title: "Daytona",
@@ -23,7 +34,15 @@ export const GATEWAY_PROVIDERS = {
     keyPattern: /^ak-[A-Za-z0-9_-]{6,250}:as-[A-Za-z0-9_-]{6,250}$/,
     keyFormat: "the token ID and token secret joined by a colon, as in ak-...:as-...",
   },
-} as const;
+  sail: {
+    title: "Sail",
+    secret: "SAIL_API_KEY",
+    keyPattern: /^sk_[\x21-\x7e]{8,500}$/,
+    keyFormat: "an API key, as in sk_...",
+    minMemoryGiB: 2,
+    localImages: true,
+  },
+} as const satisfies Record<string, GatewayProviderInfo>;
 
 export type GatewayProviderName = keyof typeof GATEWAY_PROVIDERS;
 export type GatewayProviderSecret = (typeof GATEWAY_PROVIDERS)[GatewayProviderName]["secret"];
@@ -32,6 +51,10 @@ export const GATEWAY_PROVIDER_NAMES = Object.keys(GATEWAY_PROVIDERS) as GatewayP
 
 export function isGatewayProvider(value: unknown): value is GatewayProviderName {
   return typeof value === "string" && Object.hasOwn(GATEWAY_PROVIDERS, value);
+}
+
+export function gatewayProvider(name: GatewayProviderName): GatewayProviderInfo {
+  return GATEWAY_PROVIDERS[name];
 }
 
 /** Everything to mask for one stored key: the whole value and, for `id:secret` keys, each half. */
@@ -177,6 +200,18 @@ export interface GatewayImageState {
 /** Image states by provider, then by alias. */
 export type GatewayImageStates = Partial<Record<GatewayProviderName, Record<string, GatewayImageState>>>;
 
+/** An image that the CLI built. `reference` is the job file's, and only the provider's adapter reads `id`. */
+export interface GatewayBuiltImage {
+  reference: string;
+  id: string;
+}
+
+/** POST /admin/images/prepare. The body is optional, and gateways from before Sail ignore it. */
+export interface GatewayPrepareRequest {
+  /** By provider, then by alias. */
+  built: Partial<Record<GatewayProviderName, Record<string, GatewayBuiltImage>>>;
+}
+
 /** POST /admin/images/prepare */
 export interface GatewayPrepareResponse {
   /** For CLIs that know one provider: the least finished state of each alias. */
@@ -203,7 +238,9 @@ export interface GatewayPrepareResponse {
  *   GET    /admin/config             -> GatewayConfig | 404
  *   PUT    /admin/config             -> 204. Body GatewayConfig.
  *   POST   /admin/images/prepare     -> GatewayPrepareResponse. Prepares each image on the providers whose jobs use it.
- *                                       Idempotent. Callers repeat it until nothing is pending.
+ *                                       Idempotent. Callers repeat it until nothing is pending. The optional body is a
+ *                                       GatewayPrepareRequest with the images that only the CLI can build. Without one of
+ *                                       those, the state is failed unless an earlier request gave it for the same reference.
  *   GET    /admin/tokens             -> { tokens: GatewayTokenInfo[] }
  *   POST   /admin/tokens             -> 201 { token: string; info: GatewayTokenInfo }. Body { label, expiresAt?: number }.
  *                                       The token is shown once. Creating an existing label rotates it.

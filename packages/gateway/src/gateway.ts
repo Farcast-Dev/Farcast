@@ -5,9 +5,12 @@ import {
   GATEWAY_PROVIDER_NAMES,
   GATEWAY_SETUP_MINUTES,
   gatewayKeySecrets,
+  gatewayProvider,
+  type GatewayBuiltImage,
   type GatewayConfig,
   type GatewayImageState,
   type GatewayImageStates,
+  type GatewayPrepareRequest,
   type GatewayPrepareResponse,
   type GatewayProviderCheck,
   type GatewayProviderName,
@@ -39,17 +42,20 @@ import { lastLines } from "./logs.ts";
 import { createModalProvider } from "./modal.ts";
 import { ProviderError, type SandboxProvider } from "./provider.ts";
 import { LEASE_MS, type Providers, Runner, SOURCE_MARGIN } from "./runner.ts";
+import { createSailProvider } from "./sail.ts";
 import { type JobRow, RESULT_TTL_MS, SNAPSHOT_TTL_MS, Store, type TokenRow, type UploadRow, publicJob } from "./store.ts";
 
 const CREATE_PROVIDER: Record<GatewayProviderName, (options: { apiKey: string }) => SandboxProvider> = {
   daytona: createDaytonaProvider,
   modal: createModalProvider,
+  sail: createSailProvider,
 };
 const CALL_TIMEOUT_MS = 60_000;
 const UPLOAD_TTL_MS = 60 * 60_000;
 const MEGABYTE = 1024 * 1024;
 const MAX_JOB_BODY = 512 * 1024;
 const MAX_CONFIG_BODY = 1024 * 1024;
+const MAX_IMAGE_ID = 1024;
 const MAX_TOKEN_BODY = 4 * 1024;
 const MAX_TAIL = 10_000;
 const LABEL = /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/;
@@ -163,7 +169,7 @@ export class Gateway {
       case "PUT config":
         return this.putConfig(request);
       case "POST images prepare":
-        return this.prepareImages();
+        return this.prepareImages(builtImages(await readJson(request, MAX_CONFIG_BODY, {})));
       case "GET tokens":
         return json({ tokens: this.store.rows<TokenRow>("SELECT * FROM tokens ORDER BY label").map(tokenInfo) });
       case "POST tokens":
@@ -253,12 +259,7 @@ export class Gateway {
     const commands = definition.commands === "any" ? (input.commands ?? []) : definition.commands;
 
     if (!this.providers[definition.provider]) throw new GatewayError("unavailable", noKey(definition.provider));
-    const [image] = this.store.rows<{ image_id: string }>(
-      "SELECT image_id FROM images WHERE provider = ? AND alias = ? AND reference = ? AND status = 'ready'",
-      definition.provider,
-      definition.image,
-      config.images[definition.image] ?? "",
-    );
+    const image = this.readyImage(definition.provider, definition.image, config.images[definition.image] ?? "");
     if (!image) throw new GatewayError("unavailable", `Image "${definition.image}" is not prepared on ${GATEWAY_PROVIDERS[definition.provider].title} yet.`);
 
     const now = this.store.now();
@@ -301,7 +302,7 @@ export class Gateway {
       definition.provider,
       input.keyIds[definition.provider],
       JSON.stringify(definition),
-      image.image_id,
+      image,
       JSON.stringify(commands),
       source.sha,
       source.object_key,
@@ -478,21 +479,26 @@ export class Gateway {
     return empty();
   }
 
-  private async prepareImages(): Promise<Response> {
+  private async prepareImages(built: GatewayPrepareRequest["built"]): Promise<Response> {
     const config = this.config();
     const states = await Promise.all((config ? gatewayImageUses(config) : []).map(async ({ provider, alias }) =>
-      ({ provider, alias, state: await this.prepareImage(provider, alias, config?.images[alias] ?? "") })));
+      ({ provider, alias, state: await this.prepareImage(provider, alias, config?.images[alias] ?? "", built[provider]?.[alias]) })));
     const providers: GatewayImageStates = {};
     for (const { provider, alias, state } of states) (providers[provider] ??= {})[alias] = state;
     const images = Object.fromEntries(states.map(({ alias }) => [alias, leastFinished(states.filter((entry) => entry.alias === alias))]));
     return json({ images, providers } satisfies GatewayPrepareResponse);
   }
 
-  private async prepareImage(name: GatewayProviderName, alias: string, reference: string): Promise<GatewayImageState> {
+  private async prepareImage(name: GatewayProviderName, alias: string, reference: string, given?: GatewayBuiltImage): Promise<GatewayImageState> {
     const provider = this.providers[name];
     if (!provider) return { id: null, status: "failed", message: noKey(name) };
+    if (given && given.reference !== reference)
+      return { id: null, status: "failed", message: `The job file now has another reference for "${alias}". Run farcast gateway image prepare again.` };
     try {
-      const image = await this.runner.call((signal) => provider.prepareImage(alias, reference, signal));
+      const built = gatewayProvider(name).localImages ? given?.id ?? this.readyImage(name, alias, reference) : undefined;
+      const image = await this.runner.call((signal) => provider.prepareImage(alias, reference, signal, built));
+      // A refused hand-over says nothing about the image that is already stored.
+      if (given && image.status === "failed") return { ...image, message: this.store.redact(image.message) };
       this.store.rows(
         `INSERT INTO images (provider, alias, reference, image_id, status) VALUES (?, ?, ?, ?, ?)
          ON CONFLICT (provider, alias, reference) DO UPDATE SET image_id = excluded.image_id, status = excluded.status`,
@@ -509,6 +515,11 @@ export class Gateway {
       const message = this.store.redact(error instanceof Error ? error.message : "Unexpected error.");
       return { id: null, status: refused ? "failed" : "pending", message };
     }
+  }
+
+  private readyImage(provider: GatewayProviderName, alias: string, reference: string): string | undefined {
+    return this.store.rows<{ image_id: string }>(
+      "SELECT image_id FROM images WHERE provider = ? AND alias = ? AND reference = ? AND status = 'ready'", provider, alias, reference)[0]?.image_id;
   }
 
   private async createToken(request: Request): Promise<Response> {
@@ -575,6 +586,24 @@ function leastFinished(entries: { provider: GatewayProviderName; state: GatewayI
     .flatMap(({ provider, state }) => (state.message ? [`${GATEWAY_PROVIDERS[provider].title}: ${state.message}`] : []))
     .join(" ");
   return { id: worst?.id ?? null, status: worst?.status ?? "failed", ...(message ? { message } : {}) };
+}
+
+/** Checks the shape only. Each provider's adapter checks its own IDs. */
+function builtImages(body: unknown): GatewayPrepareRequest["built"] {
+  const result: GatewayPrepareRequest["built"] = {};
+  const { built = {} } = record(body);
+  for (const name of GATEWAY_PROVIDER_NAMES) {
+    const images = Object.entries(record(record(built)[name] ?? {}));
+    if (!images.length) continue;
+    if (!gatewayProvider(name).localImages) throw new GatewayError("invalid", `${GATEWAY_PROVIDERS[name].title} images are not built by the CLI.`);
+    result[name] = Object.fromEntries(images.map(([alias, image]) => {
+      const { reference, id } = record(image);
+      if (typeof reference !== "string" || typeof id !== "string" || !id || id.length > MAX_IMAGE_ID)
+        throw new GatewayError("invalid", "A built image needs a reference and an ID.");
+      return [alias, { reference, id }];
+    }));
+  }
+  return result;
 }
 
 function checked<T>(validate: () => T): T {

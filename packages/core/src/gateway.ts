@@ -11,10 +11,12 @@ import {
   GATEWAY_PROVIDERS,
   GATEWAY_PROVIDER_NAMES,
   gatewayKeySecrets,
+  gatewayProvider,
   isGatewayProvider,
   type GatewayConfig,
   type GatewayImageStates,
   type GatewayJob,
+  type GatewayPrepareRequest,
   type GatewayProviderCheck,
   type GatewayProviderName,
   type GatewayStatus,
@@ -89,7 +91,12 @@ export interface GatewayApi {
   destroy(options: { yes?: boolean }, log?: Log): Promise<GatewayDestroyResult>;
 }
 
+/** Builds an image with the user's own login and returns the ID that the provider's adapter expects. */
+export type GatewayImageBuilder = (reference: string) => Promise<string>;
+
 export interface GatewayDependencies {
+  /** For providers whose images only an SDK can build. */
+  imageBuilders?: Partial<Record<GatewayProviderName, GatewayImageBuilder>>;
   config: FarcastConfig;
   runner: CommandRunner;
   secretStore: SecretStore;
@@ -342,20 +349,52 @@ export class GatewayOperator implements GatewayApi {
     };
   }
 
+  /** Builds the images that the gateway cannot. A failure here does not hold up the other providers. */
+  private async buildLocalImages(config: GatewayConfig | null, log: Log) {
+    const built: GatewayPrepareRequest["built"] = {};
+    const problems: GatewayImageStates = {};
+    const builds = new Map<string, Promise<string>>();
+    await Promise.all((config ? gatewayImageUses(config) : []).map(async ({ provider, alias }) => {
+      if (!config || !gatewayProvider(provider).localImages) return;
+      const reference = config.images[alias] ?? "";
+      const build = this.deps.imageBuilders?.[provider];
+      const key = `${provider} ${reference}`;
+      try {
+        if (!build) fail("UNAVAILABLE", `This Farcast build cannot prepare images for ${titleOf(provider)}.`);
+        let work = builds.get(key);
+        if (!work) {
+          log(`Building ${alias} for ${titleOf(provider)} with your local login. The first build can take a few minutes`);
+          builds.set(key, work = build(reference));
+        }
+        (built[provider] ??= {})[alias] = { reference, id: await work };
+      } catch (error) {
+        const message = redactSecrets(error instanceof Error ? error.message : "Unexpected error.");
+        (problems[provider] ??= {})[alias] = { id: null, status: "failed", message };
+        log(`Could not build ${alias} for ${titleOf(provider)}: ${message}`);
+      }
+    }));
+    return { built, problems };
+  }
+
   async prepareImages(log: Log = () => {}): Promise<{ ready: boolean; providers: GatewayImageStates }> {
     const client = await this.client();
+    const { built, problems } = await this.buildLocalImages(await client.config(), log);
     let failures = 0;
     let shown = "";
     for (let attempt = 0; attempt < PREPARE_ATTEMPTS; attempt++) {
       if (attempt) await this.deps.sleep(PREPARE_INTERVAL_MS);
       let providers: GatewayImageStates;
       try {
-        providers = await client.prepareImages();
+        providers = await client.prepareImages(Object.keys(built).length ? built : undefined);
         failures = 0;
       } catch (error) {
         if (!(error instanceof FarcastError) || error.code !== "UNAVAILABLE" || ++failures >= PREPARE_MAX_FAILURES) throw error;
         continue;
       }
+      // An image that someone handed over earlier still counts. Otherwise the local problem says more.
+      for (const provider of GATEWAY_PROVIDER_NAMES)
+        for (const [alias, problem] of Object.entries(problems[provider] ?? {}))
+          if (providers[provider]?.[alias]?.status !== "ready") (providers[provider] ??= {})[alias] = problem;
       const states = Object.entries(providers).flatMap(([provider, images]) =>
         Object.entries(images).map(([alias, { status }]) => ({ name: `${alias} on ${titleOf(provider)}`, status })));
       const pending = states.filter(({ status }) => status === "pending").map(({ name }) => name);

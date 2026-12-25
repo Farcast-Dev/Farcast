@@ -9,11 +9,15 @@ export interface SandboxProvider {
   /** One cheap authenticated read. Throws `ProviderError("auth")` when the key does not work. */
   verify(signal: AbortSignal): Promise<void>;
 
-  /** Pull or build an image. Repeating it for the same alias and reference must not start a second one. */
-  prepareImage(alias: string, reference: string, signal: AbortSignal): Promise<ImageStatus>;
+  /**
+   * Pull or build an image. Repeating it for the same alias and reference must not start a second one.
+   * `built` is only for providers with `localImages`: the ID that the CLI handed over for this reference, now or
+   * earlier. It is untrusted input. Without it such a provider must not answer `ready`.
+   */
+  prepareImage(alias: string, reference: string, signal: AbortSignal, built?: string): Promise<ImageStatus>;
 
   /**
-   * Request a sandbox without waiting for it to boot. `jobId` is the idempotency key and a label.
+   * Request a sandbox without waiting for it to boot. `jobId` identifies the sandbox, so a job never gets two.
    * Must throw `ProviderError("rejected")` before any request when the network policy or maximum
    * lifetime is missing.
    */
@@ -106,4 +110,29 @@ export class ProviderError extends Error {
   ) {
     super(message);
   }
+}
+
+const MAX_NETWORK_ENTRIES = 128;
+
+/** The allowed hosts, normalized and sorted. Throws when the policy is missing or is more than exact hostnames. */
+export function networkHosts(spec: SandboxSpec): string[] {
+  const hosts: unknown = spec.network;
+  if (!Array.isArray(hosts)) throw new ProviderError("rejected", "A sandbox needs a network policy.");
+  const found = new Set<string>();
+  for (const entry of hosts as unknown[]) {
+    const host = typeof entry === "string" ? entry.trim().toLowerCase().replace(/\.$/, "") : "";
+    const labels = host.split(".");
+    if (
+      labels.length < 2 ||
+      !labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) ||
+      /^\d+$/.test(labels.at(-1) ?? "")
+    ) {
+      throw new ProviderError("rejected", "The network policy accepts only exact hostnames.");
+    }
+    found.add(host);
+  }
+  if (found.size > MAX_NETWORK_ENTRIES) {
+    throw new ProviderError("rejected", `The network policy accepts at most ${MAX_NETWORK_ENTRIES} hosts.`);
+  }
+  return [...found].sort();
 }

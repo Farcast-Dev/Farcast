@@ -8,7 +8,7 @@ One small service that you host. Your remote Claude and Codex sessions send it c
 
 ```
 Claude cloud ─┐                     ┌─ Daytona   (first)
-              ├─ HTTPS ─► Gateway ──┼─ Sail      (later)
+              ├─ HTTPS ─► Gateway ──┼─ Sail      (HTTPS)
 Codex cloud ──┘     Cloudflare      └─ Modal     (direct gRPC)
                     Worker + one Durable Object + R2
 ```
@@ -24,7 +24,7 @@ The first release is done when a real Claude cloud session and a real Codex clou
 | How does code reach the gateway? | The agent uploads a compressed snapshot of its working tree | It works without a push and without a GitHub token. `farcast exec` also uses snapshots. |
 | Where does job state live? | One SQLite Durable Object for all jobs | Limits, idempotency keys and job state change in one transaction. |
 | Which provider is first? | Daytona v2 | Its REST API has every operation we need. See the comparison below. |
-| What about Sail? | After Modal | Farcast already supports it and it costs less, but it needs more work from a Worker. |
+| What about Sail? | Third, over its HTTPS API | It costs less. Its images need the SDK, so the CLI builds them on your machine. |
 | What about Modal? | Second, called directly over gRPC from the Worker | Modal's SDK does not run in a Worker, but since December 2026 Cloudflare converts gRPC-Web requests from a Worker to gRPC. |
 | How do agents call the gateway? | A small shell client that uses `git`, `tar` and `curl` | One client works for both agents. MCP would need OAuth for Codex and a different setup for Claude. |
 | Can agents run any command? | Only in jobs that have no secrets | An agent can edit `package.json`, so a fixed `pnpm test` is no safer than a free command. Secrets, network and spending limits are the real controls. |
@@ -40,6 +40,8 @@ The first release is done when a real Claude cloud session and a real Codex clou
 | Prepare an image | Pull or build it through the API | Build it first with the SDK on your machine |
 | Limit the provider key | Per project and permission, with an expiry | Covers the whole organization |
 | Cost of 10 minutes on 4 vCPU and 8 GiB | About $0.055 | About $0.021 |
+
+This comparison is from before we wrote the Sail adapter. Step 2 says how it handles these points.
 
 Use only `api.daytona.com`. The older v0 API at `daytona.io` does not enforce per-sandbox network rules on its two lowest tiers.
 
@@ -143,7 +145,7 @@ An agent token can see only its own uploads and jobs. Every other lookup returns
 ## How a job runs
 
 1. **Admit.** In one transaction, check the token and limits, reserve the job's time limit plus 5 minutes for setup from the daily minutes, and save the job. The time the sandbox really existed replaces the reservation at the end. The same idempotency key with the same request returns the same job. A different request returns 409.
-2. **Create.** Save `creating`, then call the provider with the job ID as the idempotency key. The adapter refuses to send a request without a network policy and a maximum lifetime.
+2. **Create.** Save `creating`, then call the provider with the job ID, which the adapter uses to avoid a second sandbox. The adapter refuses to send a request without a network policy and a maximum lifetime.
 3. **Check the network.** Wait until the provider reports the policy as applied. If it does not match the job, delete the sandbox.
 4. **Upload.** Stream the snapshot from R2 into the sandbox, check its hash and unpack it. The sandbox never needs access to the gateway.
 5. **Run.** Start each command as a detached process named after the job and step. Take its exit code from the provider's process record.
@@ -231,9 +233,13 @@ Gate:
 
 ### 2. A second provider
 
-Add Sail behind the same adapter interface. It needs an `external_id` per job, a stream that reconnects with sequence numbers, and images built on your machine with the existing SDK. Mark gaps in the log.
+Modal came second. See step 4. Sail came third, in `packages/gateway/src/sail.ts`.
 
-Gate: one shared test suite passes on both providers, and a job moves between them by changing only `provider` and `image`.
+- **Create.** Each job sets its own `external_id`, and Sail allows one live sandbox per ID. Each attempt has a new idempotency key, because Sail would replay a stored error for a repeated one. Sail frees an `external_id` when its sandbox ends, so the adapter first looks for an earlier sandbox, including ended ones. Sail cancels a create when the connection closes. A boot longer than the gateway's 60-second call limit therefore starts again, and fails after 5 minutes. Boots took 2 to 5 seconds in our checks.
+- **Commands.** The adapter does not hold a stream open. It uses the same shell script as Modal, started with `setsid -f`, which keeps the output and exit code in files. Logs have no gaps.
+- **Images.** `farcast gateway image prepare` builds them on your machine with the Sail SDK and hands the digest to the gateway.
+
+Gate: `packages/gateway/live/sail-check.ts` passes. A job moves between providers by changing only `provider`, if its image is Debian or Ubuntu and it has at least 2 GiB of memory.
 
 ### 3. Build secrets and output files
 

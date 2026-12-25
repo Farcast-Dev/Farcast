@@ -69,7 +69,8 @@ export function jobResponse(job: GatewayJob, request: Request, status = 200): Re
   );
 }
 
-export async function readJson(request: Request, maxBytes: number): Promise<unknown> {
+/** `empty` stands for a missing body. The Workers runtime can give a request without one an empty stream. */
+export async function readJson(request: Request, maxBytes: number, empty?: unknown): Promise<unknown> {
   const tooLarge = () => new GatewayError("too_large", `The request body is over ${maxBytes} bytes.`);
   if (Number(request.headers.get("content-length") ?? 0) > maxBytes) throw tooLarge();
   const decoder = new TextDecoder();
@@ -83,6 +84,7 @@ export async function readJson(request: Request, maxBytes: number): Promise<unkn
       body += decoder.decode(chunk, { stream: true });
     }
   }
+  if (size === 0 && empty !== undefined) return empty;
   try {
     return JSON.parse(body + decoder.decode());
   } catch {

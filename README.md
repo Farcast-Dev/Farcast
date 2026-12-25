@@ -109,15 +109,17 @@ CLI exit codes are 0 for success, 1 for failed steps, 2 for usage errors and 4 f
 
 ## Build gateway
 
-`farcast exec` runs builds from your machine. The gateway lets a remote Claude or Codex session run them itself, on changes it has not committed. The session uploads its working tree, the gateway runs a job from your job file in a [Daytona](https://www.daytona.com) or [Modal](https://modal.com) sandbox, and the session gets the log and exit code. The session never sees the provider key.
+`farcast exec` runs builds from your machine. The gateway lets a remote Claude or Codex session run them itself, on changes it has not committed. The session uploads its working tree, the gateway runs a job from your job file in a [Daytona](https://www.daytona.com), [Modal](https://modal.com) or [Sail](https://www.sailresearch.com) sandbox, and the session gets the log and exit code. The session never sees the provider key.
 
-The gateway is a Cloudflare Worker in your own account. You need [wrangler](https://developers.cloudflare.com/workers/wrangler/install-and-update/) 4 signed in, R2 activated, and a Daytona API key or a Modal token. Each job in the job file picks its provider with `"provider": "daytona"` or `"provider": "modal"`.
+The gateway is a Cloudflare Worker in your own account. You need [wrangler](https://developers.cloudflare.com/workers/wrangler/install-and-update/) 4 signed in, R2 activated, and a Daytona API key, a Modal token or a Sail API key. Each job in the job file picks its provider with `"provider": "daytona"`, `"modal"` or `"sail"`.
 
 For Modal, the gateway talks to Modal's gRPC API. Modal does not treat that API as public, so Modal jobs can break without notice.
 
+For Sail, `image prepare` builds images with the Sail login on your machine. Only Debian and Ubuntu images work. See [Sail jobs](setup.md#sail-jobs).
+
 ```bash
 farcast gateway deploy
-farcast gateway provider add daytona      # or: provider add modal. Asks for the key without showing it
+farcast gateway provider add daytona      # or: modal, sail. Asks for the key without showing it
 farcast gateway config push jobs.jsonc
 farcast gateway image prepare
 farcast gateway connect claude            # or: connect codex
@@ -129,9 +131,9 @@ farcast gateway doctor
 | Command | What it does |
 | --- | --- |
 | `deploy [--name NAME]` | Creates or updates the Worker and its R2 bucket. Repeating it keeps the admin token, jobs and agent tokens. |
-| `provider add daytona\|modal` | Stores the key as a Worker secret. Type it at the prompt or pipe it on stdin. For Modal, enter `<token ID>:<token secret>`. |
+| `provider add daytona\|modal\|sail` | Stores the key as a Worker secret. Type it at the prompt or pipe it on stdin. For Modal, enter `<token ID>:<token secret>`. |
 | `config push <file>` | Checks the job file on your machine, then uploads it. Comments are allowed. |
-| `image prepare` | Prepares each image on the providers whose jobs use it, and waits until all are done. |
+| `image prepare` | Prepares each image on the providers whose jobs use it, and waits until all are done. Images for Sail jobs need a local Sail login. |
 | `connect claude\|codex [--label NAME]` | Creates an agent token. If the label exists, the new token replaces the old one, which stops working. |
 | `token list`, `token revoke <label>` | Lists or revokes agent tokens. |
 | `jobs`, `jobs cancel <id>` | Lists the latest 100 jobs, or cancels one. |
@@ -385,7 +387,7 @@ packages/
 ├── core/   # @farcast/core — config, SQLite DB (+ telemetry), keyring, Artifacts clients (HTTP API + `cf` CLI), git worktrees, adapters, service
 ├── cli/    # @farcast/cli  — arg parser, formatters and CLI commands (including `farcast ui`)
 ├── modal/  # @farcast/modal — Modal sandbox provider for `farcast exec` and verification
-├── sail/   # @farcast/sail — Sail Research provider for `farcast exec`
+├── sail/   # @farcast/sail — Sail Research provider for `farcast exec`, and image builds for gateway jobs on Sail
 ├── gateway/ # @farcast/gateway — Cloudflare Worker, sandbox providers and the `fcg` client for `farcast gateway`
 ├── runtime/ # @farcast/runtime — Effect v4 run workers and desktop delivery
 ├── mcp/    # @farcast/mcp  — stdio MCP server (33 tools + 4 resources + invocation telemetry)

@@ -59,10 +59,11 @@ describe("redactSecrets and token helpers", () => {
 
   test("redacts gateway provider keys, including each half of a Modal token", () => {
     const halves = ["ak-" + "Id0".repeat(8), "as-" + "Se1".repeat(8)];
-    for (const text of [halves.join(":"), ...halves, `MODAL_TOKEN=${halves.join(":")}`, "MODAL_TOKEN=ak-x1:as-x2", "DAYTONA_API_KEY=plainvalue"]) {
+    const sail = "sk_" + "Ab3x".repeat(5);
+    for (const text of [halves.join(":"), ...halves, `MODAL_TOKEN=${halves.join(":")}`, "MODAL_TOKEN=ak-x1:as-x2", "DAYTONA_API_KEY=plainvalue", `sail said ${sail}`, "SAIL_API_KEY=sk_short"]) {
       const output = redactSecrets(`key ${text} end`);
       expect(output).toContain("[REDACTED");
-      for (const secret of [...halves, "ak-x1", "as-x2", "plainvalue"]) expect(output).not.toContain(secret);
+      for (const secret of [...halves, "ak-x1", "as-x2", "plainvalue", sail, "sk_short"]) expect(output).not.toContain(secret);
     }
   });
 

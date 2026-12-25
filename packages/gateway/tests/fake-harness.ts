@@ -9,6 +9,7 @@ export const PROVIDER_KEY = "provider-key-0123456789";
 // Built at run time so that secret scanners do not flag this file.
 export const MODAL_HALVES = ["ak-" + "Id0".repeat(8), "as-" + "Se1".repeat(8)] as const;
 export const MODAL_KEY = MODAL_HALVES.join(":");
+export const SAIL_KEY = "sk_" + "Sa1l".repeat(5);
 export const ADMIN_TOKEN = "admin-token-for-tests";
 export const MINUTE = 60_000;
 export const HOUR = 60 * MINUTE;
@@ -45,6 +46,7 @@ export class Harness {
   readonly bucket = new FakeBucket();
   readonly provider = new FakeProvider(() => this.clock);
   readonly modal = new FakeProvider(() => this.clock);
+  readonly sail = new FakeProvider(() => this.clock);
   readonly tokens: Record<string, string> = {};
   hasProvider = true;
   callTimeoutMs = 1000;
@@ -72,6 +74,7 @@ export class Harness {
       providers: {
         ...(this.hasProvider ? { daytona: this.provider } : {}),
         ...(this.env.MODAL_TOKEN ? { modal: this.modal } : {}),
+        ...(this.env.SAIL_API_KEY ? { sail: this.sail } : {}),
       },
       now: () => this.clock,
       callTimeoutMs: this.callTimeoutMs,
