@@ -5,6 +5,8 @@ import { CHECK_OUTPUT, OutputReadError, type ComputePlan as Plan, type ComputePr
 import { redactSecrets } from "../../core/src/redact.ts";
 import { FarcastError } from "../../core/src/types.ts";
 
+export { buildGatewayImage } from "./gateway-image.ts";
+
 const CLEANUP_SECONDS = 30;
 type Box = {
   readonly expiresAt?: Date;

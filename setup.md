@@ -136,7 +136,7 @@ farcast compare abc123
 
 ## Optional setup
 
-[Modal](#modal) · [Sail Research](#sail-research) · [Verification profiles](#verification-profiles) · [Antigravity (experimental)](#experimental-antigravity) · [Kiro](#kiro) · [Installation options](#installation-options) · [Configuration](#configuration) · [MCP clients](#mcp-clients) · [Cloudflare Artifacts (experimental)](#experimental-cloudflare-artifacts)
+[Modal](#modal) · [Sail Research](#sail-research) · [Build gateway](#build-gateway) · [Verification profiles](#verification-profiles) · [Antigravity (experimental)](#experimental-antigravity) · [Kiro](#kiro) · [Installation options](#installation-options) · [Configuration](#configuration) · [MCP clients](#mcp-clients) · [Cloudflare Artifacts (experimental)](#experimental-cloudflare-artifacts)
 
 ### Modal
 
@@ -188,6 +188,71 @@ Sail uses the upper limits from the compute configuration (16 vCPUs and 32 GiB b
 Image preparation has its own timeout. Once Sail creates the box, capacity waits, source upload and commands share the `--timeout` budget. A command timeout returns exit code 124 in the step result. Farcast reserves 30 extra seconds of box lifetime for cleanup. During setup, Ctrl+C waits for the pending SDK call to return so Farcast can terminate a newly created box.
 
 Set `compute.provider` to `"sail"` in `~/.farcast/config.json` to make Sail the default for manual checks. `--provider modal` overrides it for one run. Campaign verification still uses Modal.
+
+### Build gateway
+
+The gateway runs builds for remote Claude and Codex sessions. Jobs run in sandboxes in your Daytona, Modal or Sail account, and a Cloudflare Worker in your account controls them. Each job names its provider, and one job file can use all three.
+
+1. Install wrangler 4 (`npm install -g wrangler`) and run `wrangler login`. If `CLOUDFLARE_API_TOKEN` is set, wrangler uses that token instead, and an Artifacts-only token cannot deploy a Worker.
+2. Open R2 in the Cloudflare dashboard and activate it. If your login can use several accounts, set `CLOUDFLARE_ACCOUNT_ID`.
+3. Run `farcast gateway deploy`. Farcast stores the admin token in your OS keyring and the gateway's name, address and bucket in `config.json`. If the deploy stops halfway, run it again.
+4. Add a key for each provider that your jobs use. Paste it at the prompt or pipe it on stdin. The command checks that the key works.
+   - **Daytona.** Create an [API key](https://www.daytona.com/docs/api-keys.md) that can manage sandboxes and images in one project, with an expiry date. Run `farcast gateway provider add daytona`.
+   - **Modal.** Create an API token in your Modal settings. Run `farcast gateway provider add modal` and enter the token ID and token secret joined by a colon, as in `ak-...:as-...`. Farcast does not read `~/.modal.toml`. This token is separate from the login that `farcast exec` uses.
+   - **Sail.** Create an API key in Sail's dashboard. Run `farcast gateway provider add sail` and enter the key, as in `sk_...`. The key covers your whole Sail organization, because Sail has no narrower one. Preparing images also needs a local Sail login. See [Sail jobs](#sail-jobs).
+5. Write a job file and push it with `farcast gateway config push jobs.jsonc`.
+
+```jsonc
+{
+  "images": { "node22": "node:22-bookworm" },
+  "jobs": {
+    "test": {
+      "provider": "daytona", "image": "node22",
+      "cpu": 4, "memoryGiB": 8, "timeoutMinutes": 20,
+      "network": ["registry.npmjs.org"],
+      "env": { "NODE_ENV": "test" },
+      "commands": ["corepack enable", "pnpm install --frozen-lockfile", "pnpm test"]
+    },
+    // The agent supplies the commands for this one.
+    "adhoc": {
+      "provider": "daytona", "image": "node22",
+      "cpu": 4, "memoryGiB": 8, "timeoutMinutes": 10,
+      "network": ["registry.npmjs.org"],
+      "commands": "any"
+    }
+  },
+  "tokens": {
+    "claude": { "jobs": ["test", "adhoc"], "maxConcurrent": 2, "minutesPerDay": 120, "uploadMBPerDay": 2000 }
+  }
+}
+```
+
+To run a job on Modal or Sail, set its `"provider"` to `"modal"` or `"sail"`. Jobs on different providers can use the same image name.
+
+A job can use 1 to 64 vCPUs, 1 to 128 GiB of memory and 1 to 60 minutes. Sail needs at least 2 GiB. `network` takes exact hostnames, and an empty list means no network. `env` is for values that are not secret. Farcast rejects values that look like credentials. Each name under `tokens` is a token label. A token without an entry there cannot do anything.
+
+6. Run `farcast gateway image prepare`. Each provider prepares only the images that its own jobs use. Run the command again after you change an image, move a job to another provider, or switch to a key from another provider account.
+7. Run `farcast gateway connect claude` or `connect codex` and follow the printed steps. For Claude, the token becomes a network secret for the gateway host. For Codex, it becomes the HTTP secret `FARCAST_GATEWAY_TOKEN` for the gateway domain, and you must publish the environment. Codex Cloud (Legacy) environments do not work. The command prints the token once and does not save it. To get another, run it again, which replaces the old token.
+
+Add the [agent instructions](packages/gateway/client/AGENTS-snippet.md) to your repo's `AGENTS.md`.
+
+**Modal can break without notice.** The gateway talks to Modal's gRPC API directly, because a Cloudflare Worker cannot run Modal's SDK. Modal does not treat that API as public and can change it at any time. If Modal jobs start to fail with provider errors, update Farcast and deploy again, or set those jobs to `"daytona"`.
+
+On Modal, `network` allows only HTTPS on port 443, so a plain `http://` package mirror fails even when you list it. The image needs a shell and basic Unix tools, so distroless images do not work. Use the Workers Paid plan. The Free plan allows 50 outgoing requests per run of the Worker, and one Modal job with a lot of output can use about 35.
+
+<a id="sail-jobs"></a>
+
+**Sail images are built from your machine.** Sail offers image builds only through its SDK, which does not run in a Worker. `farcast gateway image prepare` starts the build with your local Sail login (`sail auth login` or `SAIL_API_KEY`), then gives the gateway the name and digest of the image. It does not send your key. Farcast includes that SDK for macOS and for Linux with glibc, and loads it only when a job uses Sail. The local login and the gateway's key must belong to the same Sail organization. If they do not, the command says so.
+
+Sail accepts Debian and Ubuntu images only, so an Alpine image fails. Sail also remembers which digest a tag had when your organization first built it. To use a newer version of a moving tag such as `node:22-bookworm`, put its digest in the job file, as in `node@sha256:...`.
+
+With at least one host in `network`, a Sail job can also reach Sail's own API. An empty list blocks that too. Inside the sandbox, `nproc` reports more CPUs than the job has, so set the number of parallel workers in your build yourself.
+
+Replacing a key affects only that provider's jobs. Farcast refuses the new key while that provider has active jobs, because it may not see their sandboxes.
+
+After you update Farcast, run `farcast gateway deploy` again. An older gateway keeps its keys, job file, tokens and jobs. It rejects keys and jobs for a provider that it does not know until you deploy. An older CLI cannot prepare Sail images, so update Farcast on the machine where you run `image prepare`. `farcast gateway doctor` reports a version difference and any sandbox that needs your attention.
+
+`farcast gateway destroy --yes` deletes the Worker, then the bucket. R2 cannot delete a bucket that still holds snapshots. In that case the command exits with 1 and leaves the bucket. Snapshots expire about a day after upload, so run it again two days later, or empty the bucket in the dashboard first. Then remove the token and script from your agent environments.
 
 ### Verification profiles
 
@@ -351,6 +416,7 @@ Supported environment overrides:
 | `FARCAST_AGY_MODEL` | — | Default agy model (`--agy-model`), an ID from `agy models` such as `gemini-4-neon-low`. The effort level is part of the ID; Farcast does not pass agy’s separate `--effort` flag. Unset uses agy's own default |
 | `FARCAST_CLAUDE_ROUTINE` | — | Claude Code scheduled task (`trig_...`) with an API trigger; Farcast fires it to start Claude attempts automatically |
 | `FARCAST_CLAUDE_ROUTINE_TOKEN` | — | That task's API trigger token (prefer the OS keyring account `claude_routine_token`) |
+| `FARCAST_GATEWAY_ADMIN_TOKEN` | — | Admin token of the build gateway (prefer the OS keyring account `gateway_admin_token`, which `farcast gateway deploy` fills in) |
 
 ### MCP clients
 

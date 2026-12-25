@@ -1,0 +1,611 @@
+#!/bin/sh
+# fcg: run a configured build on this working tree through the Farcast Gateway.
+# Needs git, curl, gzip and GNU tar, coreutils, findutils, grep and sed.
+set +x
+set -u
+umask 077
+DEFAULT_URL='__FARCAST_GATEWAY_URL__'
+
+LC_ALL=C
+export LC_ALL
+unset TAR_OPTIONS GZIP GREP_OPTIONS fcg_token
+fcg_token=${FARCAST_GATEWAY_TOKEN:-}
+unset FARCAST_GATEWAY_TOKEN
+
+max_bytes=99614720
+tail_lines=200
+work=
+child=
+state_dir=
+state_file=
+status=000
+
+# Same names as SENSITIVE_NAME in packages/core/src/compute-policy.ts, applied to each path component.
+sensitive='\.env[^/]*|[^/]*\.env|\.dev\.vars[^/]*|[^/]*\.(pem|key|p12|pfx|jks|keystore|crt|secret|secrets|tfvars|tfstate[^/]*|sqlite3?|db)|id_(rsa|ed25519|ecdsa|dsa)[^/]*|\.npmrc|\.yarnrc[^/]*|\.pypirc|\.netrc|\.pgpass|\.?credentials[^/]*|[^/]*service[-_]?account[^/]*\.json|\.?secrets?\.[^/]*|auth\.json|\.git-credentials|settings\.local\.json|oauth[^/]*\.json|tokens?\.json|hosts\.yml|\.modal\.toml|\.sail|\.git|\.ssh|\.aws|\.gnupg|\.config|\.kube|\.docker|\.claude|\.codex|\.farcast|\.gcloud|\.azure'
+
+usage() {
+  cat <<'EOF'
+Usage:
+  fcg run <job>                      Run a configured job on the current working tree
+  fcg run <job> -- "cmd" ["cmd" ...] Run your own commands, in jobs that allow them
+  fcg wait <id>                      Keep waiting for a job
+  fcg logs <id>                      Print the whole log
+  fcg cancel <id>                    Cancel a job
+  fcg help
+
+Exit codes:
+  0 passed          1 the build failed     2 wrong usage
+  3 still running   4 gateway or provider fault, or unknown result
+  5 timed out       6 cancelled
+
+Commands run from the repository root. FCG_WAIT_SECONDS (default 90) sets how
+long run and wait poll before they exit with 3.
+EOF
+}
+
+say() { printf '%s\n' "$*" >&2; }
+
+die() {
+  die_code=$1
+  shift
+  printf 'fcg: %s\n' "$*" | clean >&2
+  exit "$die_code"
+}
+
+cleanup() {
+  [ -z "$child" ] || kill "$child" 2>/dev/null
+  [ -z "$work" ] || rm -rf -- "$work"
+}
+
+# Remove colour codes, terminal controls (C0 except tab and newline, DEL, C1) and the token.
+clean() {
+  sed 's/\x1b\[[0-9;:?]*[@-~]//g' | tr -d '\000-\010\013-\037\177' |
+    sed ':a;s/\xc2[\x80-\x9f]//g;ta' |
+    FCG_REDACT=$fcg_token awk '
+      BEGIN { t = ENVIRON["FCG_REDACT"]; n = length(t) }
+      {
+        out = ""; s = $0
+        while (n && (i = index(s, t))) { out = out substr(s, 1, i - 1) "[redacted]"; s = substr(s, i + n) }
+        print out s
+      }'
+}
+
+is_uint() {
+  case $1 in '' | *[!0-9]* | ???????????????*) return 1 ;; esac
+}
+
+is_id() {
+  case $1 in '' | -* | *[!A-Za-z0-9_-]*) return 1 ;; esac
+  [ "${#1}" -le 128 ]
+}
+
+is_seconds() {
+  case $1 in '' | . | *[!0-9.]* | *.*.*) return 1 ;; esac
+}
+
+pause() {
+  sleep "$@" &
+  child=$!
+  wait "$child"
+  child=
+}
+
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum <"$1"; else shasum -a 256 <"$1"; fi | cut -d ' ' -f 1
+}
+
+setup() {
+  wait_seconds=${FCG_WAIT_SECONDS:-90}
+  poll_seconds=${FCG_POLL_SECONDS:-5}
+  retry_seconds=${FCG_RETRY_SECONDS:-1}
+  is_uint "$wait_seconds" || die 2 "FCG_WAIT_SECONDS must be a whole number of seconds."
+  is_seconds "$poll_seconds" || die 2 "FCG_POLL_SECONDS must be a number of seconds."
+  is_seconds "$retry_seconds" || die 2 "FCG_RETRY_SECONDS must be a number of seconds."
+
+  base=${FARCAST_GATEWAY_URL:-}
+  if [ -z "$base" ]; then
+    # Match a prefix only: the installer replaces the full placeholder everywhere it appears.
+    case $DEFAULT_URL in
+      '' | __FARCAST_*) die 2 "No gateway URL. Set FARCAST_GATEWAY_URL or reinstall fcg." ;;
+    esac
+    base=$DEFAULT_URL
+  fi
+  while [ "${base%/}" != "$base" ]; do base=${base%/}; done
+  case $base in
+    *[!A-Za-z0-9.:/_-]*) die 2 "The gateway URL contains unsupported characters." ;;
+    https://?*) proto='=https' ;;
+    http://*)
+      proto='=http'
+      url_host=${base#http://}
+      url_host=${url_host%%/*}
+      case $url_host in
+        127.0.0.1 | localhost) ;;
+        127.0.0.1:* | localhost:*)
+          is_uint "${url_host#*:}" || die 2 "The gateway URL has an invalid port."
+          ;;
+        *) die 2 "The gateway URL must use https." ;;
+      esac
+      ;;
+    *) die 2 "The gateway URL must use https." ;;
+  esac
+  case $fcg_token in
+    *[!!-~]*) die 2 "FARCAST_GATEWAY_TOKEN contains a space, newline or other invalid character." ;;
+  esac
+  for tool in curl awk sed tr; do
+    command -v "$tool" >/dev/null 2>&1 || die 2 "$tool is required."
+  done
+
+  trap cleanup EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  work=$(mktemp -d "${TMPDIR:-/tmp}/fcg.XXXXXX") || die 4 "Cannot create a temporary directory."
+}
+
+option() {
+  printf '%s = "' "$1"
+  printf '%s' "$2" | sed 's/[\\"]/\\&/g'
+  printf '"\n'
+}
+
+# api METHOD PATH [MAX_TIME]. Reads $work/extra for more curl options, sets $status.
+# The curl config goes through stdin so the token never appears in a process list.
+api() {
+  rm -f "$work/body" "$work/headers"
+  : >"$work/body"
+  : >"$work/headers"
+  {
+    printf 'silent\nshow-error\ngloboff\nconnect-timeout = 15\nmax-filesize = 16777216\n'
+    printf 'max-time = %s\n' "${3:-20}"
+    option proto "$proto"
+    option url "$base$2"
+    option request "$1"
+    option header "Accept: text/plain"
+    option output "$work/body"
+    option dump-header "$work/headers"
+    option write-out '%{http_code}'
+    [ -z "$fcg_token" ] || option header "Authorization: Bearer $fcg_token"
+    [ ! -f "$work/extra" ] || cat "$work/extra"
+  } | curl -q -K - >"$work/status" 2>"$work/curl-error" &
+  child=$!
+  wait "$child"
+  api_rc=$?
+  child=
+  status=$(cat "$work/status")
+  case $status in [1-9][0-9][0-9]) ;; *) status=000 ;; esac
+  # An early rejection can break the upload, so trust an error status even if curl failed.
+  if [ "$api_rc" -ne 0 ] && [ "$status" -lt 400 ]; then status=000; fi
+}
+
+is_transient() {
+  case $1 in 000 | 408 | 5??) return 0 ;; esac
+  return 1
+}
+
+api_retry() {
+  retry_left=3
+  retry_delay=$retry_seconds
+  while :; do
+    api "$@"
+    is_transient "$status" || return 0
+    [ "$retry_left" -gt 0 ] || return 0
+    say "fcg: $(problem). Retrying."
+    # shellcheck disable=SC2086
+    pause $retry_delay
+    retry_delay="$retry_delay $retry_delay"
+    retry_left=$((retry_left - 1))
+  done
+}
+
+field() {
+  sed -n "s/^$1=//p" "$work/body" | sed -n 1p | clean | cut -c 1-500
+}
+
+problem() {
+  if [ "$status" = 000 ]; then
+    problem_text=$(sed -n 1p "$work/curl-error" | clean | cut -c 1-300)
+    printf 'Cannot reach the gateway (%s)' "${problem_text:-incomplete response}"
+  else
+    printf 'The gateway returned HTTP %s' "$status"
+  fi
+}
+
+# Explain an unsuccessful response and exit.
+reject() {
+  reject_message=$(field message)
+  reject_code=$(field code)
+  reject_detail=${reject_message:+" Gateway message: $reject_message"}
+  case $status in
+    400 | 404)
+      if [ -n "$reject_code" ]; then die 2 "$1: the gateway rejected the request (HTTP $status).$reject_detail"; fi
+      die 4 "$1: unexpected HTTP $status. Check the gateway URL."
+      ;;
+    401 | 403) die 4 "$1: the gateway did not accept the token (HTTP $status). Check the token in this environment's settings. Do not change code because of this.$reject_detail" ;;
+    409) die 4 "$1: the request conflicts with an earlier one (HTTP 409).$reject_detail" ;;
+    413) die 4 "$1: the snapshot is too large for the gateway (HTTP 413).$reject_detail" ;;
+    429) die 4 "$1: a gateway limit was reached (HTTP 429). Wait for other jobs to finish or ask the operator to raise it.$reject_detail" ;;
+    503) die 4 "$1: the gateway is unavailable or not configured (HTTP 503). Try again later.$reject_detail" ;;
+    *) die 4 "$1: $(problem).$reject_detail" ;;
+  esac
+}
+
+git_safe() { git -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"; }
+
+count() { tr -cd '\000' <"$1" | wc -c | tr -d ' '; }
+
+report_names() {
+  names_total=$(count "$2")
+  [ "$names_total" -gt 0 ] || return 0
+  say "$1 ($names_total):"
+  tr '\n\000' '?\n' <"$2" | sed -n '1,20s/^/  /p' | clean >&2
+  [ "$names_total" -le 20 ] || say "  ... and $((names_total - 20)) more"
+}
+
+split_failed() { die 4 "Cannot list the files to upload. fcg needs GNU grep, sed, findutils and coreutils."; }
+
+# Write the archive to $work/source.tgz and its hash to $source.
+snapshot() {
+  git_safe ls-files -co --exclude-standard -z >"$work/listed" || die 4 "git ls-files failed."
+  sort -zu <"$work/listed" >"$work/all" || split_failed
+
+  grep -zaiE "(^|/)($sensitive)(/|\$)" <"$work/all" >"$work/excluded"
+  [ $? -le 1 ] || split_failed
+  comm -z -23 "$work/all" "$work/excluded" >"$work/allowed" || split_failed
+
+  # Deleted files make find fail, so its exit code says nothing useful.
+  sed -z 's|^|./|' <"$work/allowed" |
+    xargs -0 -r sh -c 'find "$@" -maxdepth 0 \( -type f -printf "f%p\0" -o -printf "o%p\0" \)' sh \
+      >"$work/typed" 2>/dev/null
+  sed -zn 's|^f\./||p' <"$work/typed" | sort -z >"$work/regular" || split_failed
+  sed -zn 's|^o\./||p' <"$work/typed" | sort -z >"$work/skipped" || split_failed
+
+  # A file behind a symlinked directory never resolves to its own name.
+  xargs -0 -r realpath -z --relative-to=. -- <"$work/regular" 2>/dev/null | sort -z >"$work/resolved"
+  comm -z -12 "$work/regular" "$work/resolved" >"$work/files" || split_failed
+  comm -z -23 "$work/regular" "$work/resolved" >>"$work/skipped" || split_failed
+
+  report_names "Left out because the name looks sensitive" "$work/excluded"
+  report_names "Left out because they are symlinks, submodules or not regular files" "$work/skipped"
+  [ -s "$work/files" ] || die 2 "There are no files to upload."
+
+  # The cap keeps a huge tree from filling the disk.
+  {
+    tar -cf - --format=gnu --no-recursion --hard-dereference --mtime=@946684800 \
+      --owner=0 --group=0 --numeric-owner --mode='u=rwX,go=rX' \
+      --null --no-unquote --verbatim-files-from -T "$work/files" 2>"$work/tar-error"
+    printf '%s' "$?" >"$work/tar-status"
+  } | gzip -n 2>/dev/null | head -c "$((max_bytes + 1))" >"$work/source.tgz"
+  source_bytes=$(wc -c <"$work/source.tgz" | tr -d ' ')
+  [ "$source_bytes" -le "$max_bytes" ] ||
+    die 4 "The compressed snapshot is over the 95 MiB limit. Add large files to .gitignore or remove them, then try again."
+  [ "$(cat "$work/tar-status")" = 0 ] ||
+    die 4 "Cannot pack the working tree. If files were changing, run the command again. $(sed -n 1p "$work/tar-error")"
+  gzip -t "$work/source.tgz" 2>/dev/null || die 4 "Cannot compress the snapshot. Check free disk space."
+  source=$(sha256 "$work/source.tgz")
+  [ "${#source}" -eq 64 ] || die 4 "Cannot hash the snapshot."
+}
+
+json_string() {
+  printf '%s\n' "$1" | awk '
+    BEGIN {
+      for (i = 1; i < 32; i++) map[sprintf("%c", i)] = sprintf("\\u%04x", i)
+      map["\t"] = "\\t"; map["\r"] = "\\r"; map["\""] = "\\\""; map["\\"] = "\\\\"
+      printf "\""
+    }
+    {
+      if (NR > 1) printf "\\n"
+      n = length($0)
+      for (i = 1; i <= n; i++) { c = substr($0, i, 1); printf "%s", (c in map) ? map[c] : c }
+    }
+    END { printf "\"" }'
+}
+
+locate_state() {
+  state_dir=$(git rev-parse --absolute-git-dir 2>/dev/null) || { state_dir=; return 1; }
+  state_dir=$state_dir/farcast-gateway
+}
+
+read_state() {
+  state_key=
+  state_id=
+  [ -f "$1" ] || return 0
+  { read -r state_key && read -r state_id; } <"$1"
+  case $state_key in *[!0-9a-f]*) state_key= ;; esac
+  [ "${#state_key}" -eq 32 ] || state_key=
+  is_id "$state_id" || state_id=
+}
+
+write_state() {
+  state_tmp=$(mktemp "$state_dir/tmp.XXXXXX") && printf '%s\n%s\n' "$state_key" "$1" >"$state_tmp"
+}
+
+# Give one unfinished request one key, even when two clients start together.
+claim_key() {
+  read_state "$state_file"
+  [ -z "$state_key" ] || return 0
+  rm -f -- "$state_file"
+  state_key=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+  [ "${#state_key}" -eq 32 ] || die 4 "Cannot create an idempotency key."
+  write_state "" || die 4 "Cannot save state in $state_dir, so no job was started."
+  ln "$state_tmp" "$state_file" 2>/dev/null || [ -f "$state_file" ] || cp "$state_tmp" "$state_file"
+  rm -f -- "$state_tmp"
+  read_state "$state_file"
+  [ -n "$state_key" ] || die 4 "Cannot save state in $state_dir, so no job was started."
+}
+
+# Once a job is reported, the same command must start a new one.
+forget() {
+  [ -n "$state_dir" ] || return 0
+  for forget_file in "$state_dir"/job-*; do
+    [ -f "$forget_file" ] || continue
+    read_state "$forget_file"
+    [ "$state_id" != "$1" ] || rm -f -- "$forget_file"
+  done
+}
+
+upload() {
+  say "Uploading snapshot: $(count "$work/files") files, $(((source_bytes + 1023) / 1024)) KiB"
+  {
+    option upload-file "$work/source.tgz"
+    option header "Content-Type: application/gzip"
+    printf 'speed-limit = 1024\nspeed-time = 60\n'
+  } >"$work/extra"
+  api_retry PUT "/v1/uploads/$source" 300
+  rm -f "$work/extra"
+  case $status in
+    200) say "The gateway already had this snapshot." ;;
+    201) ;;
+    *) reject "Upload failed" ;;
+  esac
+  : >"$upload_mark"
+}
+
+create_job() {
+  {
+    option header "Content-Type: application/json"
+    option header "Idempotency-Key: $state_key"
+    option data-binary "@$work/request"
+  } >"$work/extra"
+  api_retry POST /v1/jobs 30
+  rm -f "$work/extra"
+}
+
+finish() {
+  finish_id=$1
+  finish_state=$2
+  finish_step=$(field step)
+  finish_steps=$(field steps)
+  finish_exit=$(field exit_code)
+  finish_reason=$(field reason)
+  finish_cleanup=$(field cleanup)
+
+  api_retry GET "/v1/jobs/$finish_id/logs?tail=$tail_lines"
+  if [ "$status" = 200 ]; then
+    printf -- '--- job %s: last %s log lines ---\n' "$finish_id" "$tail_lines"
+    clean <"$work/body" | tail -n "$tail_lines"
+    printf -- '--- end of log ---\n'
+  else
+    say "fcg: Cannot read the log: $(problem). Try: fcg logs $finish_id"
+  fi
+
+  case $finish_state in
+    passed) finish_code=0 finish_text=passed ;;
+    failed) finish_code=1 finish_text=failed ;;
+    timed_out) finish_code=5 finish_text='timed out' ;;
+    cancelled) finish_code=6 finish_text='was cancelled' ;;
+    provider_error) finish_code=4 finish_text='hit a provider fault. This is not a build failure' ;;
+    *) finish_code=4 finish_text='has an unknown result. This is not a build failure' ;;
+  esac
+  finish_line="Job $finish_id $finish_text."
+  if [ "$finish_state" != passed ]; then
+    # In other states the exit code can belong to an earlier step that passed.
+    if [ "$finish_state" = failed ] && is_uint "$finish_exit"; then
+      finish_line="$finish_line Exit code $finish_exit."
+    fi
+    if is_uint "$finish_step" && is_uint "$finish_steps" && [ "$finish_step" -gt 0 ]; then
+      finish_line="$finish_line Stopped at step $finish_step of $finish_steps."
+    fi
+    [ -z "$finish_reason" ] || finish_line="$finish_line Reason: $finish_reason"
+  fi
+  [ "$finish_cleanup" != unconfirmed ] ||
+    say "fcg: The gateway could not confirm that the sandbox was deleted. Tell the operator."
+  printf '%s\n' "$finish_line"
+  forget "$finish_id"
+  exit "$finish_code"
+}
+
+# watch ID STATE. An empty STATE means it has not been read yet.
+watch() {
+  watch_id=$1
+  watch_state=$2
+  watch_until=$(($(date +%s) + wait_seconds))
+  watch_failures=0
+  while :; do
+    if [ -z "$watch_state" ] || [ "$watch_state" = pending ]; then
+      api GET "/v1/jobs/$watch_id"
+      if [ "$status" = 200 ]; then
+        watch_state=$(field state)
+        watch_failures=0
+      elif is_transient "$status" || [ "$status" = 429 ]; then
+        watch_failures=$((watch_failures + 1))
+      else
+        reject "Cannot read job $watch_id"
+      fi
+    fi
+    case $watch_state in
+      passed | failed | timed_out | cancelled | provider_error | unknown) finish "$watch_id" "$watch_state" ;;
+      queued | creating | running) watch_state=pending ;;
+      pending) ;;
+      *) [ "$watch_failures" -gt 0 ] || die 4 "Job $watch_id has an unrecognized state. Reinstall fcg or check the gateway URL." ;;
+    esac
+    if [ "$(date +%s)" -ge "$watch_until" ]; then
+      if [ "$watch_failures" -ge 3 ] || [ -z "$watch_state" ]; then
+        say "fcg: $(problem). The job may still be running. Try again later: fcg wait $watch_id"
+        exit 4
+      fi
+      printf 'Job %s is still running. To keep waiting, run:\nfcg wait %s\n' "$watch_id" "$watch_id"
+      exit 3
+    fi
+    pause "$poll_seconds"
+  done
+}
+
+cmd_run() {
+  [ $# -ge 1 ] || die 2 "Name a job: fcg run <job>"
+  job=$1
+  shift
+  case $job in '' | -*) die 2 "Name a job: fcg run <job>" ;; esac
+  has_commands=
+  if [ $# -gt 0 ]; then
+    [ "$1" = -- ] || die 2 "Put commands after --, for example: fcg run $job -- \"pnpm test\""
+    shift
+    [ $# -gt 0 ] || die 2 "Give at least one command after --"
+    has_commands=1
+    for command_text in "$@"; do
+      [ -n "$command_text" ] || die 2 "A command is empty."
+    done
+  fi
+  setup
+  for tool in git tar gzip sort comm find xargs realpath od; do
+    command -v "$tool" >/dev/null 2>&1 || die 2 "$tool is required."
+  done
+
+  # The trailing x keeps a newline at the end of the directory name.
+  root=$(git rev-parse --show-toplevel 2>"$work/git-error" && printf x) ||
+    die 2 "Run fcg inside a git working tree. $(sed -n 1p "$work/git-error")"
+  root=${root%?x}
+  locate_state || die 2 "Cannot find the git directory."
+  cd -P -- "$root" || die 4 "Cannot open the repository root."
+  case $(cd -P -- "$work" && pwd)/ in
+    "$(pwd)/.git/"*) ;;
+    "$(pwd)"/*) die 2 "TMPDIR is inside the repository. Set it to a directory outside." ;;
+  esac
+  if [ -L "$state_dir" ] || ! mkdir -p -- "$state_dir" || ! chmod 700 "$state_dir"; then
+    die 4 "Cannot write to $state_dir, so no job was started."
+  fi
+  # The gateway keeps results for 7 days.
+  find "$state_dir" -type f -mtime +7 -exec rm -f -- {} + 2>/dev/null
+
+  snapshot
+
+  {
+    printf '{"job":'
+    json_string "$job"
+    printf ',"source":"%s"' "$source"
+    if [ -n "$has_commands" ]; then
+      separator=
+      printf ',"commands":['
+      for command_text in "$@"; do
+        printf '%s' "$separator"
+        json_string "$command_text"
+        separator=,
+      done
+      printf ']'
+    fi
+    printf '}'
+  } >"$work/request"
+  { printf '%s\n' "$base"; cat "$work/request"; } >"$work/identity"
+  state_file=$state_dir/job-$(sha256 "$work/identity")
+  printf '%s\n%s\n' "$base" "$source" >"$work/identity"
+  upload_mark=$state_dir/upload-$(sha256 "$work/identity")
+
+  read_state "$state_file"
+  if [ -n "$state_id" ]; then
+    api_retry GET "/v1/jobs/$state_id"
+    case $status in
+      200)
+        say "Reconnected to unfinished job $state_id for the same code and command."
+        watch "$state_id" "$(field state)"
+        ;;
+      404) rm -f -- "$state_file" ;;
+      *) reject "Cannot read job $state_id" ;;
+    esac
+  fi
+
+  # Snapshots expire after 24 hours. Within that time the recorded reply is enough.
+  uploaded_now=
+  if [ -z "$(find "$upload_mark" -mmin -1380 2>/dev/null)" ]; then
+    upload
+    uploaded_now=1
+  fi
+  claim_key
+  create_job
+  if [ -z "$uploaded_now" ]; then
+    case $status in
+      400 | 404)
+        rm -f -- "$upload_mark"
+        upload
+        create_job
+        ;;
+    esac
+  fi
+  case $status in
+    200 | 201 | 202) ;;
+    409)
+      rm -f -- "$state_file"
+      reject "Cannot start the job"
+      ;;
+    *)
+      if is_transient "$status"; then
+        say "fcg: The job may have started. Run the same command again to reconnect to it."
+      fi
+      reject "Cannot start the job"
+      ;;
+  esac
+  job_id=$(field id)
+  is_id "$job_id" || die 4 "The gateway did not return a job ID. Run the same command again to reconnect."
+  if write_state "$job_id"; then mv -f -- "$state_tmp" "$state_file"; fi
+  say "Job $job_id started."
+  watch "$job_id" "$(field state)"
+}
+
+need_id() {
+  if [ "$2" -ne 1 ] || ! is_id "$3"; then die 2 "Give one job ID: fcg $1 <id>"; fi
+  setup
+  locate_state || :
+}
+
+cmd_logs() {
+  logs_after=0
+  : >"$work/log"
+  while :; do
+    api_retry GET "/v1/jobs/$1/logs?after=$logs_after"
+    [ "$status" = 200 ] || reject "Cannot read the log of job $1"
+    cat "$work/body" >>"$work/log"
+    logs_next=$(tr -d '\r' <"$work/headers" | awk -F ': *' 'tolower($1) == "x-farcast-next" { v = $2 } END { print v }')
+    is_uint "$logs_next" && [ "$logs_next" -gt "$logs_after" ] && [ -s "$work/body" ] || break
+    logs_after=$logs_next
+  done
+  clean <"$work/log"
+}
+
+cmd_cancel() {
+  api_retry POST "/v1/jobs/$1/cancel"
+  case $status in 200 | 202) ;; *) reject "Cannot cancel job $1" ;; esac
+  printf 'Job %s: cancel requested, state is %s.\n' "$1" "$(field state)"
+  forget "$1"
+}
+
+command_name=${1:-}
+[ $# -eq 0 ] || shift
+case $command_name in
+  run) cmd_run "$@" ;;
+  wait)
+    need_id wait $# "${1:-}"
+    watch "$1" ""
+    ;;
+  logs)
+    need_id logs $# "${1:-}"
+    cmd_logs "$1"
+    ;;
+  cancel)
+    need_id cancel $# "${1:-}"
+    cmd_cancel "$1"
+    ;;
+  help | -h | --help) usage ;;
+  '')
+    usage >&2
+    exit 2
+    ;;
+  *) die 2 "Unknown command: $command_name. Run fcg help." ;;
+esac

@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { modalProvider } from "@farcast/modal";
-import { SailComputeProvider } from "@farcast/sail";
+import { SailComputeProvider, buildGatewayImage } from "@farcast/sail";
 import { isWorker, workerMain } from "@farcast/runtime";
 import { createFarcastService } from "@farcast/core";
 import type { ExitCode } from "../../core/src/types.ts";
@@ -13,6 +13,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<Exit
       get service() {
         return service ??= createFarcastService({
           computeProviders: { modal: modalProvider, sail: new SailComputeProvider() },
+          gatewayImageBuilders: { sail: buildGatewayImage },
         });
       },
       stdout: (s) => process.stdout.write(s),
