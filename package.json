@@ -14,9 +14,10 @@
     "ui": "bun run packages/cli/src/index.ts ui",
     "ui:dev": "bun run --cwd packages/ui dev",
     "build:ui": "bun run --cwd packages/ui build",
+    "build:gateway": "bun packages/gateway/build.ts",
     "build:cli": "bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig packages/cli/src/index.ts --outfile dist/farcast",
     "build:mcp": "bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig packages/mcp/src/index.ts --outfile dist/farcast-mcp",
-    "build": "bun run build:ui && bun run build:cli && bun run build:mcp"
+    "build": "bun run build:ui && bun run build:gateway && bun run build:cli && bun run build:mcp"
   },
   "devDependencies": {
     "@types/bun": "latest",

@@ -1,16 +1,13 @@
 import { ModalClient, OutboundPolicy, OutboundRoute, type Sandbox } from "modal";
 import { CHECK_OUTPUT, OutputReadError, type ComputeProvider, type StepResult } from "../../core/src/compute.ts";
 import { posix } from "node:path";
+import { buildEnv } from "../../core/src/compute-policy.ts";
 import { FarcastError } from "../../core/src/types.ts";
 import { redactSecrets } from "../../core/src/redact.ts";
 
 const MAX_LINE_CHARS = 1024 * 1024;
 const TRUNCATED_LINE_CHARS = 64 * 1024;
 const TRUNCATED_LINE_SUFFIX = "... [truncated oversized line]";
-
-export function nodeHeapLimitMiB(memoryGiB: number): number {
-  return Math.max(256, Math.min(8192, Math.floor(memoryGiB * 1024 * 0.75)));
-}
 
 export async function streamLines(
   stream: ReadableStream<string>,
@@ -125,13 +122,7 @@ export function createModalProvider(createClient: () => ModalClient = () => new 
           runtime: "vm",
           env: {
             ...(env ?? {}),
-            CI: "true",
-            HUSKY: "0",
-            DO_NOT_TRACK: "1",
-            TURBO_TELEMETRY_DISABLED: "1",
-            NEXT_TELEMETRY_DISABLED: "1",
-            COREPACK_ENABLE_DOWNLOAD_PROMPT: "0",
-            NODE_OPTIONS: `--max-old-space-size=${nodeHeapLimitMiB(plan.memoryGiB.max)}`,
+            ...buildEnv(plan.memoryGiB.max),
           },
           cpu: plan.cpu.min / 2,
           cpuLimit: plan.cpu.max / 2,

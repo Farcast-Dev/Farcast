@@ -38,4 +38,7 @@ export {
   type AdapterRegistryOptions,
 } from "./adapters/index.ts";
 export * from "./service.ts";
+export * from "./gateway-protocol.ts";
+export * from "./gateway-config.ts";
+export * from "./gateway.ts";
 export * from "./campaign-types.ts";

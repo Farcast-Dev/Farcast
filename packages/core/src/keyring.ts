@@ -8,6 +8,8 @@ export const SECRET_KEYS = {
   GITHUB_TOKEN: "github_token",
   /** Fire token of one Claude Code scheduled task's API trigger; it can only start that task. */
   CLAUDE_ROUTINE_TOKEN: "claude_routine_token",
+  /** Admin token of the deployed Farcast Gateway. The gateway stores only its hash. */
+  GATEWAY_ADMIN_TOKEN: "gateway_admin_token",
 } as const;
 
 export interface SecretStore {
@@ -22,6 +24,7 @@ const KEY_TO_ENV_VARS: Record<string, readonly string[]> = {
   [SECRET_KEYS.CLOUDFLARE_ACCOUNT_ID]: ["CLOUDFLARE_ACCOUNT_ID", "CF_ACCOUNT_ID"],
   [SECRET_KEYS.GITHUB_TOKEN]: ["GITHUB_TOKEN", "GH_TOKEN"],
   [SECRET_KEYS.CLAUDE_ROUTINE_TOKEN]: ["FARCAST_CLAUDE_ROUTINE_TOKEN"],
+  [SECRET_KEYS.GATEWAY_ADMIN_TOKEN]: ["FARCAST_GATEWAY_ADMIN_TOKEN"],
 };
 
 export function getEnvVarNamesForKey(key: string): string[] {

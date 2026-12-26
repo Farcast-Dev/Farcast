@@ -28,6 +28,10 @@
       "name": "@farcast/core",
       "version": "0.2.7",
     },
+    "packages/gateway": {
+      "name": "@farcast/gateway",
+      "version": "0.2.7",
+    },
     "packages/mcp": {
       "name": "@farcast/mcp",
       "version": "0.2.7",
@@ -203,6 +207,8 @@
     "@farcast/cli": ["@farcast/cli@workspace:packages/cli"],
 
     "@farcast/core": ["@farcast/core@workspace:packages/core"],
+
+    "@farcast/gateway": ["@farcast/gateway@workspace:packages/gateway"],
 
     "@farcast/mcp": ["@farcast/mcp@workspace:packages/mcp"],
 

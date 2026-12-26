@@ -2,8 +2,11 @@ import { readFile } from "node:fs/promises";
 import { posix } from "node:path";
 import type { CreateSailboxOptions, ExecResult, RunOptions, SailboxFs } from "@sailresearch/sdk";
 import { CHECK_OUTPUT, OutputReadError, type ComputePlan as Plan, type ComputeProvider, type SaveOutput, type StepResult } from "../../core/src/compute.ts";
+import { buildEnv } from "../../core/src/compute-policy.ts";
 import { redactSecrets } from "../../core/src/redact.ts";
 import { FarcastError } from "../../core/src/types.ts";
+
+export { buildGatewayImage } from "./gateway-image.ts";
 
 const CLEANUP_SECONDS = 30;
 type Box = {
@@ -176,13 +179,7 @@ export class SailComputeProvider implements ComputeProvider {
           cwd,
           env: {
             ...env,
-            CI: "true",
-            HUSKY: "0",
-            DO_NOT_TRACK: "1",
-            TURBO_TELEMETRY_DISABLED: "1",
-            NEXT_TELEMETRY_DISABLED: "1",
-            COREPACK_ENABLE_DOWNLOAD_PROMPT: "0",
-            NODE_OPTIONS: "--max-old-space-size=8192",
+            ...buildEnv(plan.memoryGiB.max),
           },
         });
         steps.push({ exitCode: result.exitCode, durationMs: Math.round(performance.now() - start) });

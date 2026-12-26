@@ -61,6 +61,9 @@ jobs:
       - name: Build UI
         run: bun run build:ui
 
+      - name: Build gateway Worker
+        run: bun run build:gateway
+
       - name: Cross-compile binaries
         run: |
           set -euo pipefail
