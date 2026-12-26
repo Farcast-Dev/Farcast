@@ -8,7 +8,7 @@ Farcast runs on your machine. The agents you select run in their providers’ cl
 
 - **Cloud tasks.** Claude Code, Codex, Antigravity and Kiro use your own accounts. With `--agent all`, Anthropic and OpenAI receive the task. Antigravity and Kiro require explicit selection. Each campaign task uses one named provider. Each applies its own usage limits.
 - **Returning code.** By default, agents push commits to branches on GitHub. With `--handoff artifacts`, Farcast copies the base branch to Cloudflare and creates a separate repository for each attempt.
-- **Build checks.** The CLI can start [Modal sandboxes](#modal) through `exec`, `verify` or an explicitly configured campaign verification profile. A [build gateway](#modal) that you deploy can also start Daytona, Modal and [Sail](#sail-research) sandboxes when a remote agent asks. Preview inputs before granting access.
+- **Build checks.** The CLI can start [Modal sandboxes](#modal) through `exec`, `verify` or an explicitly configured campaign verification profile. A build gateway that you deploy can also start [Daytona](#daytona), [Modal](#modal) and [Sail](#sail-research) sandboxes when a remote agent asks. Preview inputs before granting access.
 - **Publishing.** `farcast ship` opens a GitHub pull request. Its default title and body can reveal your task. Review [what gets published](#github) before shipping.
 
 ## Principles Farcast follows
@@ -70,6 +70,10 @@ Run `farcast exec` locally to send builds, tests or other commands to a disposab
 The gateway calls Modal's gRPC API directly instead of using the Modal SDK. Modal does not treat that API as public, so it can change or stop working without notice. Check that this use fits your agreement with Modal. To avoid it, use another provider in the job file.
 
 A gateway result never counts as campaign evidence. `farcast exec` and campaign verification still use the Modal SDK with your local login.
+
+## Daytona
+
+Farcast uses Daytona only for a build gateway. If you run `farcast gateway provider add daytona`, Farcast sends the key you enter to Cloudflare, which stores it as a secret of your Worker. Anyone who can change Workers in that Cloudflare account can use it. Remote agents do not receive the key, but they can start Daytona jobs within the limits in your job file, and you pay for that compute. Each job sends the agent's working tree to your R2 bucket and to Daytona. The gateway uses Daytona's documented [HTTP API](https://www.daytona.com/docs/api/daytona/sandboxes.md). Read [Daytona's terms](https://www.daytona.com/terms-of-service) before you send private code.
 
 ## Sail Research
 

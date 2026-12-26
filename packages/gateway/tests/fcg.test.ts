@@ -39,7 +39,7 @@ class FakeGateway {
   fields = "cleanup=confirmed\nreason=\nexit_code=\nstep=\nsteps=1\n";
   log = "build output\n";
   logPages: string[] | undefined;
-  intercept: (request: Request, url: URL) => Response | undefined = () => undefined;
+  intercept: (request: Request, url: URL) => Response | undefined | Promise<undefined> = () => undefined;
   readonly url: string;
   private reads = 0;
 
@@ -66,7 +66,7 @@ class FakeGateway {
       key: request.headers.get("idempotency-key"),
     });
     const bytes = request.method === "GET" ? new Uint8Array() : new Uint8Array(await request.arrayBuffer());
-    const early = this.intercept(request, url);
+    const early = await this.intercept(request, url);
     if (early) return early;
     if (request.headers.get("accept") !== "text/plain") return error(400, "invalid", "wanted text/plain");
     const parts = url.pathname.split("/").slice(2);
@@ -85,7 +85,7 @@ class FakeGateway {
       let job = this.jobs.find((j) => j.key === key);
       if (job && job.body !== body) return error(409, "conflict", "different request");
       if (!job) {
-        if (!this.uploads.has(JSON.parse(body).source)) return error(404, "not_found", "no such upload");
+        if (!this.uploads.has(JSON.parse(body).source)) return error(404, "not_found", "The snapshot is missing or expired. Upload it again.");
         job = { id: `job_${this.jobs.length + 1}`, key, body, state: "queued" };
         this.jobs.push(job);
       }
@@ -394,6 +394,20 @@ describe("snapshot", () => {
     expect(fs.readFileSync(path.join(extracted, "back\\slash\\n"), "utf8")).toBe("text of back\\slash\\n");
   });
 
+  test.skipIf(process.getuid?.() === 0)("refuses to leave out tracked files that it cannot read", async () => {
+    const root = await repo({ "ok.txt": "ok", "tests/fails.txt": "x" });
+    await git(root, "add", "-A");
+    fs.chmodSync(path.join(root, "tests"), 0o000);
+    try {
+      const gateway = new FakeGateway();
+      const result = await fcg(gateway, root, ["run", "test"]);
+      expect([result.code, gateway.requests]).toEqual([4, []]);
+      expect(result.err).toContain("Permission denied");
+    } finally {
+      fs.chmodSync(path.join(root, "tests"), 0o700);
+    }
+  });
+
   test("uses the same sensitive-name expression as farcast exec", () => {
     const expected = sensitiveName().replace(/^\^\(\?:/, "").replace(/\)\$$/, "").replaceAll("(?:", "(").replaceAll(".*", "[^/]*");
     expect(fs.readFileSync(client, "utf8").match(/^sensitive='(.*)'$/m)?.[1]).toBe(expected);
@@ -502,6 +516,64 @@ describe("job", () => {
     expect(gateway.count("PUT", "/")).toBe(1);
   });
 
+  test.concurrent("a run whose upload outlasts an identical run shares its job", async () => {
+    const gateway = new FakeGateway();
+    const root = await repo();
+    const uploading = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<undefined>();
+    gateway.intercept = (request) => {
+      if (request.method !== "PUT" || gateway.count("PUT", "/") > 1) return;
+      uploading.resolve();
+      return release.promise;
+    };
+    const slow = fcg(gateway, root, ["run", "test"]);
+    await uploading.promise;
+    expect((await fcg(gateway, root, ["run", "test"])).code).toBe(0);
+    release.resolve(undefined);
+    const result = await slow;
+    expect([result.code, gateway.jobs.length]).toEqual([0, 1]);
+    expect(result.err).toContain("result of the earlier job job_1");
+  });
+
+  test.concurrent("a lock file that cannot be opened changes no result", async () => {
+    const gateway = new FakeGateway();
+    const root = await repo();
+    gateway.states = ["running"];
+    await fcg(gateway, root, ["run", "test"], { FCG_WAIT_SECONDS: "0" });
+    const lock = path.join(root, ".git/farcast-gateway/lock");
+    fs.rmSync(lock);
+    fs.mkdirSync(lock);
+    gateway.states = ["passed"];
+    expect((await fcg(gateway, root, ["wait", "job_1"])).code).toBe(0);
+    const refused = await fcg(gateway, root, ["run", "other"]);
+    expect([refused.code, gateway.jobs.length]).toEqual([4, 1]);
+    expect(refused.err).toContain("no job was started");
+  });
+
+  test.concurrent("a 404 from something else than the gateway does not forget the job", async () => {
+    const gateway = new FakeGateway();
+    const root = await repo();
+    gateway.states = ["running"];
+    await fcg(gateway, root, ["run", "test"], { FCG_WAIT_SECONDS: "0" });
+    gateway.intercept = (request) => request.method === "GET" ? new Response("<html>nothing here</html>", { status: 404 }) : undefined;
+    expect((await fcg(gateway, root, ["run", "test"])).code).toBe(4);
+    gateway.intercept = () => undefined;
+    gateway.states = ["passed"];
+    expect((await fcg(gateway, root, ["run", "test"])).code).toBe(0);
+    expect(gateway.jobs).toHaveLength(1);
+  });
+
+  test.concurrent("uploads again only when the snapshot is what is missing", async () => {
+    const gateway = new FakeGateway();
+    const root = await repo();
+    await fcg(gateway, root, ["run", "test"]);
+    for (const status of [400, 404]) {
+      gateway.intercept = (request) => request.method === "POST" ? error(status, "invalid", "This token has no job with that name.") : undefined;
+      expect((await fcg(gateway, root, ["run", "typo"])).code).toBe(2);
+    }
+    expect(gateway.count("PUT", "/")).toBe(1);
+  });
+
   test.concurrent("reuses the key after being killed before the response", async () => {
     const gateway = new FakeGateway();
     const root = await repo();
@@ -532,7 +604,9 @@ describe("job", () => {
     const root = await repo();
     await fcg(gateway, root, ["run", "test"], { FCG_WAIT_SECONDS: "0" });
     gateway.states = ["failed"];
-    expect((await fcg(gateway, root, ["run", "test"])).code).toBe(1);
+    const earlier = await fcg(gateway, root, ["run", "test"]);
+    expect(earlier.code).toBe(1);
+    expect(earlier.err).toContain("result of the earlier job job_1");
     expect(gateway.jobs).toHaveLength(1);
     await fcg(gateway, root, ["run", "other"], { FCG_WAIT_SECONDS: "0" });
     expect(gateway.jobs).toHaveLength(2);

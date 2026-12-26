@@ -32,7 +32,7 @@ const SECRET_PATTERNS: Array<{ pattern: RegExp; replacement: string }> = [
   // Farcast Gateway admin and agent tokens, and Daytona and Sail API keys
   { pattern: /\bfgw_[A-Za-z0-9_-]{20,}/g, replacement: "[REDACTED_GATEWAY_TOKEN]" },
   { pattern: /\bdtn_[A-Za-z0-9_-]{20,}/g, replacement: "[REDACTED_DAYTONA_KEY]" },
-  { pattern: /\bsk_[A-Za-z0-9]{20,}/g, replacement: "[REDACTED_SAIL_KEY]" },
+  { pattern: /\bsk_[A-Za-z0-9_-]{20,}/g, replacement: "[REDACTED_SAIL_KEY]" },
   // Common env assignments containing tokens or API keys
   {
     pattern:

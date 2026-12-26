@@ -64,8 +64,10 @@ async function storeSnapshot(request: Request, env: Env, sha256: string): Promis
 
   const committed = await internal(stub, `uploads/commit/${reservation.id}`);
   if (committed.ok) return stored(request, sha256, 201);
-  await env.SNAPSHOTS.delete(reservation.key);
-  throw new GatewayError("unavailable", "The upload took too long. Upload it again.");
+  // Only a conflict proves that the row will never point to this object. After any other failure the row
+  // may be stored, and otherwise the reservation's expiry deletes the object.
+  if (committed.status === 409) await env.SNAPSHOTS.delete(reservation.key);
+  throw new GatewayError("unavailable", "The upload was not confirmed. Upload it again.");
 }
 
 function stored(request: Request, sha256: string, status: number): Response {

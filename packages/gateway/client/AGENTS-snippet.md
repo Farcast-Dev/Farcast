@@ -12,7 +12,7 @@ fcg cancel <id>
 
 Job names come from the gateway configuration. Only some jobs accept your own commands after `--`. Commands run from the repository root.
 
-Give every `fcg run` and `fcg wait` command a 10 minute timeout, because the upload counts toward it. If your shell stops the command, run the same command again without changing any files. It reconnects to the same job.
+Give every `fcg run` and `fcg wait` command a 10 minute timeout, because the upload counts toward it. If your shell stops the command, run the same command again without changing any files. It reconnects to the same job. Run `fcg wait` inside the repository. Otherwise the next `fcg run` on the same code shows that result once more instead of starting a new build.
 
 | Exit code | Meaning | What to do |
 |---|---|---|

@@ -13,9 +13,6 @@ import type {
 import { redactSecrets } from "./redact.ts";
 import { FarcastError, type ErrorCode } from "./types.ts";
 
-/** Gateways deployed before there was a second provider do not name one in their answers. */
-const FIRST_PROVIDER = "daytona" satisfies GatewayProviderName;
-
 const ERROR_CODES: Record<GatewayErrorCode, ErrorCode> = {
   unauthorized: "AUTH_ERROR",
   not_found: "NOT_FOUND",
@@ -104,14 +101,9 @@ export class GatewayAdminClient {
     const data = await this.request("GET", "/admin/status");
     // destroy relies on these two fields, so a partial answer must not read as "nothing is running".
     if (!isObject(data) || typeof data.version !== "string" || !Number.isSafeInteger(data.activeJobs) ||
-      !Array.isArray(data.unconfirmedCleanups) || !isObject(data.providers) || !isObject(data.images))
+      !Array.isArray(data.unconfirmedCleanups) || !isObject(data.providers) || !isObject(data.preparedImages))
       return this.malformed("status");
-    return {
-      ...data,
-      preparedImages: isObject(data.preparedImages) ? data.preparedImages : { [FIRST_PROVIDER]: data.images },
-      activeJobsByProvider: isObject(data.activeJobsByProvider) ? data.activeJobsByProvider : { [FIRST_PROVIDER]: data.activeJobs },
-      unconfirmedCleanups: data.unconfirmedCleanups.map((cleanup: object) => ({ provider: FIRST_PROVIDER, ...cleanup })),
-    } as unknown as GatewayStatus;
+    return data as unknown as GatewayStatus;
   }
 
   async checkProviders(): Promise<Partial<Record<GatewayProviderName, GatewayProviderCheck>>> {
@@ -119,6 +111,12 @@ export class GatewayAdminClient {
     return isObject(data) && isObject(data.providers) && Object.values(data.providers).every(isObject)
       ? data.providers as Partial<Record<GatewayProviderName, GatewayProviderCheck>>
       : this.malformed("provider");
+  }
+
+  /** Returns the number of active jobs that the new key could strand. When it is 0, none starts until the key changes. */
+  async pauseProvider(provider: GatewayProviderName, keyId: string): Promise<number> {
+    const data = await this.request("POST", "/admin/providers/pause", { provider, keyId });
+    return isObject(data) && typeof data.activeJobs === "number" ? data.activeJobs : this.malformed("provider");
   }
 
   async config(): Promise<GatewayConfig | null> {
@@ -139,8 +137,8 @@ export class GatewayAdminClient {
 
   async prepareImages(built?: GatewayPrepareRequest["built"]): Promise<GatewayImageStates> {
     const data = await this.request("POST", "/admin/images/prepare", built && { built } satisfies GatewayPrepareRequest, 120_000);
-    if (!isObject(data) || !isObject(data.images)) return this.malformed("image");
-    return (isObject(data.providers) ? data.providers : { [FIRST_PROVIDER]: data.images }) as GatewayImageStates;
+    if (!isObject(data) || !isObject(data.providers)) return this.malformed("image");
+    return data.providers as GatewayImageStates;
   }
 
   async tokens(): Promise<GatewayTokenInfo[]> {

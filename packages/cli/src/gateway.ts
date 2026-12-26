@@ -86,8 +86,8 @@ const time = (value: number | null) => value === null ? "-" : new Date(value).to
 
 function formatTokens(tokens: GatewayTokenInfo[]): string {
   if (!tokens.length) return "No tokens. Create one with farcast gateway connect claude or connect codex.";
-  return formatTable(["LABEL", "CREATED (UTC)", "EXPIRES", "STATE"], tokens.map((token) =>
-    [token.label, time(token.createdAt), time(token.expiresAt), token.revokedAt === null ? "active" : "revoked"]));
+  return formatTable(["LABEL", "CREATED (UTC)", "STATE"], tokens.map((token) =>
+    [token.label, time(token.createdAt), token.revokedAt === null ? "active" : "revoked"]));
 }
 
 function formatJobs(jobs: GatewayJob[]): string {
@@ -181,7 +181,7 @@ export async function runGateway(command: GatewayCommand, json: boolean, deps: G
       const key = cleanSecret(await (deps.readSecret ?? readSecret)(`${title} key, ${keyFormat} (hidden): `));
       if (!key) throw new FarcastError("USAGE_ERROR", "No key was given. Type it at the prompt or pipe it on stdin.");
       const result = await gateway.addProvider(command.provider, key, deps.log);
-      return done(`Stored the ${title} key`, result, `Stored the ${title} key as a Worker secret.`);
+      return done(`Stored the ${title} key`, result, `Stored the ${title} key as a Worker secret. Images belong to a key, so run farcast gateway image prepare.`);
     }
     case "config-push": {
       const result = await gateway.pushConfig(readJobFile(command.file));
@@ -241,10 +241,13 @@ export async function runGateway(command: GatewayCommand, json: boolean, deps: G
     }
     case "destroy": {
       const result = await gateway.destroy({ yes: command.yes }, deps.log);
-      const complete = result.worker.deleted && result.bucket.deleted;
+      const { foreign } = result.worker;
+      const complete = (foreign || result.worker.deleted) && result.bucket.deleted;
       const state = (deleted: boolean) => deleted ? "deleted" : result.dryRun ? "will be deleted" : "not deleted";
-      return done(result.dryRun ? "Previewed gateway deletion" : complete ? "Deleted the gateway" : "Deleted the gateway Worker; the bucket remains", result, [
-        `Worker ${result.worker.name} with its jobs, tokens and provider keys: ${state(result.worker.deleted)}`,
+      return done(result.dryRun ? "Previewed gateway deletion" : complete ? "Deleted the gateway" : foreign ? "The gateway bucket remains" : "Deleted the gateway Worker; the bucket remains", result, [
+        foreign
+          ? `Worker ${result.worker.name}: not created by Farcast, so it stays`
+          : `Worker ${result.worker.name} with its jobs, tokens and provider keys: ${state(result.worker.deleted)}`,
         `R2 bucket ${result.bucket.name} with uploaded snapshots: ${state(result.bucket.deleted)}`,
         ...(result.remaining ? [result.remaining] : []),
         ...(complete ? ["Remove the token and setup script from your Claude and Codex environments."] : []),

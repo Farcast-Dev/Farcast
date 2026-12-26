@@ -6,6 +6,7 @@ import {
   GATEWAY_SETUP_MINUTES,
   gatewayKeySecrets,
   gatewayProvider,
+  isGatewayProvider,
   type GatewayBuiltImage,
   type GatewayConfig,
   type GatewayImageState,
@@ -52,6 +53,8 @@ const CREATE_PROVIDER: Record<GatewayProviderName, (options: { apiKey: string })
 };
 const CALL_TIMEOUT_MS = 60_000;
 const UPLOAD_TTL_MS = 60 * 60_000;
+/** Longer than wrangler may take to store a key. */
+const KEY_CHANGE_MS = 6 * 60_000;
 const MEGABYTE = 1024 * 1024;
 const MAX_JOB_BODY = 512 * 1024;
 const MAX_CONFIG_BODY = 1024 * 1024;
@@ -65,6 +68,13 @@ const SHA256 = /^[0-9a-f]{64}$/;
 export interface UploadReservation {
   id: string;
   key: string;
+}
+
+/** While `keyId` is still the key in use, no job of its provider starts before `until`. */
+interface KeyChange {
+  keyId: string;
+  nextKeyId: string;
+  until: number;
 }
 
 export interface GatewayDependencies {
@@ -158,9 +168,11 @@ export class Gateway {
     if (rest.length) throw notFound();
     switch ([request.method, area, id === undefined ? "" : area === "images" || area === "providers" ? id : ":id", action].filter(Boolean).join(" ")) {
       case "GET status":
-        return json(this.status());
+        return json(await this.status());
       case "POST providers check":
         return json({ providers: await this.checkProviders() });
+      case "POST providers pause":
+        return this.pauseProvider(request);
       case "GET config": {
         const config = this.config();
         if (!config) throw new GatewayError("not_found", "No config has been pushed yet.");
@@ -194,7 +206,7 @@ export class Gateway {
   private authenticate(hash: string): { label: string; policy: GatewayTokenPolicy } {
     let match: TokenRow | undefined;
     for (const token of this.store.rows<TokenRow>("SELECT * FROM tokens")) if (sameHash(hash, token.hash)) match = token;
-    const live = match && match.revoked_at === null && (match.expires_at === null || match.expires_at > this.store.now());
+    const live = match && match.revoked_at === null;
     const policies = this.config()?.tokens ?? {};
     const policy = match && Object.hasOwn(policies, match.label) ? policies[match.label] : undefined;
     if (!match || !live || !policy) throw unauthorized();
@@ -259,7 +271,11 @@ export class Gateway {
     const commands = definition.commands === "any" ? (input.commands ?? []) : definition.commands;
 
     if (!this.providers[definition.provider]) throw new GatewayError("unavailable", noKey(definition.provider));
-    const image = this.readyImage(definition.provider, definition.image, config.images[definition.image] ?? "");
+    const providerKeyId = input.keyIds[definition.provider];
+    const paused = this.keyChange(definition.provider);
+    if (paused?.keyId === providerKeyId && this.store.now() < paused.until)
+      throw new GatewayError("unavailable", `The operator is replacing the ${GATEWAY_PROVIDERS[definition.provider].title} key. Try again in a few minutes.`);
+    const image = this.readyImage(definition.provider, providerKeyId, definition.image, config.images[definition.image] ?? "");
     if (!image) throw new GatewayError("unavailable", `Image "${definition.image}" is not prepared on ${GATEWAY_PROVIDERS[definition.provider].title} yet.`);
 
     const now = this.store.now();
@@ -300,7 +316,7 @@ export class Gateway {
       input.requestHash,
       input.name,
       definition.provider,
-      input.keyIds[definition.provider],
+      providerKeyId,
       JSON.stringify(definition),
       image,
       JSON.stringify(commands),
@@ -424,28 +440,23 @@ export class Gateway {
     return empty();
   }
 
-  private status(): GatewayStatus {
+  private async status(): Promise<GatewayStatus> {
     const config = this.config();
     const preparedImages: Record<string, Record<string, string>> = {};
-    const active: Record<string, number> = {};
     for (const provider of GATEWAY_PROVIDER_NAMES) {
       preparedImages[provider] = Object.fromEntries(this.store
         .rows<{ alias: string; reference: string; image_id: string }>(
-          "SELECT alias, reference, image_id FROM images WHERE provider = ? AND status = 'ready'", provider)
+          "SELECT alias, reference, image_id FROM images WHERE provider = ? AND provider_key = ? AND status = 'ready'",
+          provider, await this.keyId(provider))
         .filter(({ alias, reference }) => config && Object.hasOwn(config.images, alias) && config.images[alias] === reference)
         .map(({ alias, image_id }) => [alias, image_id]));
-      active[provider] = this.count("SELECT COUNT(*) AS total FROM jobs WHERE phase != 'done' AND provider = ?", provider);
     }
-    const missing = new Set((config ? gatewayImageUses(config) : [])
-      .filter(({ provider, alias }) => !preparedImages[provider]?.[alias]).map(({ alias }) => alias));
     return {
       version: this.env.GATEWAY_VERSION,
       configured: config !== null,
       providers: Object.fromEntries(GATEWAY_PROVIDER_NAMES.map((name) => [name, this.providers[name] !== undefined])),
-      images: Object.fromEntries(Object.values(preparedImages).flatMap((images) => Object.entries(images)).filter(([alias]) => !missing.has(alias))),
       preparedImages,
       activeJobs: this.count("SELECT COUNT(*) AS total FROM jobs WHERE phase != 'done'"),
-      activeJobsByProvider: active,
       unconfirmedCleanups: this.store
         .rows<Pick<JobRow, "id" | "provider" | "sandbox_id">>(
           "SELECT id, provider, sandbox_id FROM jobs WHERE cleanup = 'unconfirmed' ORDER BY created_at")
@@ -455,9 +466,30 @@ export class Gateway {
 
   private async checkProviders(): Promise<Partial<Record<GatewayProviderName, GatewayProviderCheck>>> {
     const used = new Set(Object.values(this.config()?.jobs ?? {}).map((job) => job.provider));
-    // Older CLIs reject an answer without Daytona, and report every other provider here as something to fix.
-    const names = GATEWAY_PROVIDER_NAMES.filter((name) => name === "daytona" || used.has(name) || providerKey(this.env, name));
+    const names = GATEWAY_PROVIDER_NAMES.filter((name) => used.has(name) || providerKey(this.env, name));
     return Object.fromEntries(await Promise.all(names.map(async (name) => [name, await this.checkProvider(name)] as const)));
+  }
+
+  private keyChange(provider: GatewayProviderName): KeyChange | null {
+    return JSON.parse(this.store.meta(`paused:${provider}`) ?? "null") as KeyChange | null;
+  }
+
+  /** Refuses new jobs until another key arrives, so none can start between this check and the change. */
+  private async pauseProvider(request: Request): Promise<Response> {
+    const { provider, keyId: nextKeyId } = record(await readJson(request, MAX_TOKEN_BODY));
+    if (!isGatewayProvider(provider)) throw new GatewayError("invalid", '"provider" is unknown.');
+    if (typeof nextKeyId !== "string" || !/^[0-9a-f]{16}$/.test(nextKeyId)) throw new GatewayError("invalid", '"keyId" must name the new key.');
+    const keyId = await this.keyId(provider);
+    const now = this.store.now();
+    const current = this.keyChange(provider);
+    if (current?.keyId === keyId && now < current.until && current.nextKeyId !== nextKeyId)
+      throw new GatewayError("conflict", `Another ${GATEWAY_PROVIDERS[provider].title} key is being stored. Try again in a few minutes.`);
+    // The same key again changes nothing for running or new jobs.
+    if (keyId === nextKeyId) return json({ activeJobs: 0 });
+    const change: KeyChange = { keyId, nextKeyId, until: now + KEY_CHANGE_MS };
+    const activeJobs = this.count("SELECT COUNT(*) AS total FROM jobs WHERE phase != 'done' AND provider = ?", provider);
+    if (!activeJobs) this.store.setMeta(`paused:${provider}`, JSON.stringify(change));
+    return json({ activeJobs });
   }
 
   private async checkProvider(name: GatewayProviderName): Promise<GatewayProviderCheck> {
@@ -485,8 +517,7 @@ export class Gateway {
       ({ provider, alias, state: await this.prepareImage(provider, alias, config?.images[alias] ?? "", built[provider]?.[alias]) })));
     const providers: GatewayImageStates = {};
     for (const { provider, alias, state } of states) (providers[provider] ??= {})[alias] = state;
-    const images = Object.fromEntries(states.map(({ alias }) => [alias, leastFinished(states.filter((entry) => entry.alias === alias))]));
-    return json({ images, providers } satisfies GatewayPrepareResponse);
+    return json({ providers } satisfies GatewayPrepareResponse);
   }
 
   private async prepareImage(name: GatewayProviderName, alias: string, reference: string, given?: GatewayBuiltImage): Promise<GatewayImageState> {
@@ -494,15 +525,17 @@ export class Gateway {
     if (!provider) return { id: null, status: "failed", message: noKey(name) };
     if (given && given.reference !== reference)
       return { id: null, status: "failed", message: `The job file now has another reference for "${alias}". Run farcast gateway image prepare again.` };
+    const keyId = await this.keyId(name);
     try {
-      const built = gatewayProvider(name).localImages ? given?.id ?? this.readyImage(name, alias, reference) : undefined;
+      const built = gatewayProvider(name).localImages ? given?.id ?? this.readyImage(name, keyId, alias, reference) : undefined;
       const image = await this.runner.call((signal) => provider.prepareImage(alias, reference, signal, built));
       // A refused hand-over says nothing about the image that is already stored.
       if (given && image.status === "failed") return { ...image, message: this.store.redact(image.message) };
       this.store.rows(
-        `INSERT INTO images (provider, alias, reference, image_id, status) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT (provider, alias, reference) DO UPDATE SET image_id = excluded.image_id, status = excluded.status`,
+        `INSERT INTO images (provider, provider_key, alias, reference, image_id, status) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (provider, provider_key, alias, reference) DO UPDATE SET image_id = excluded.image_id, status = excluded.status`,
         name,
+        keyId,
         alias,
         reference,
         image.id,
@@ -517,28 +550,26 @@ export class Gateway {
     }
   }
 
-  private readyImage(provider: GatewayProviderName, alias: string, reference: string): string | undefined {
+  /** An image belongs to the account of the key that prepared it. */
+  private readyImage(provider: GatewayProviderName, keyId: string, alias: string, reference: string): string | undefined {
     return this.store.rows<{ image_id: string }>(
-      "SELECT image_id FROM images WHERE provider = ? AND alias = ? AND reference = ? AND status = 'ready'", provider, alias, reference)[0]?.image_id;
+      "SELECT image_id FROM images WHERE provider = ? AND provider_key = ? AND alias = ? AND reference = ? AND status = 'ready'",
+      provider, keyId, alias, reference)[0]?.image_id;
   }
 
   private async createToken(request: Request): Promise<Response> {
-    const { label, expiresAt = null } = record(await readJson(request, MAX_TOKEN_BODY));
+    const { label } = record(await readJson(request, MAX_TOKEN_BODY));
     if (typeof label !== "string" || !LABEL.test(label))
       throw new GatewayError("invalid", '"label" must have 1 to 63 letters, digits, "-" or "_".');
-    if (expiresAt !== null && !(typeof expiresAt === "number" && Number.isSafeInteger(expiresAt) && expiresAt > this.store.now()))
-      throw new GatewayError("invalid", '"expiresAt" must be a future time in milliseconds.');
     const bytes = crypto.getRandomValues(new Uint8Array(32));
     const token = `fgw_${btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "")}`;
     const hash = await sha256Hex(token);
     const [row] = this.store.rows<TokenRow>(
-      `INSERT INTO tokens (label, hash, created_at, expires_at, revoked_at) VALUES (?, ?, ?, ?, NULL)
-       ON CONFLICT (label) DO UPDATE SET hash = excluded.hash, created_at = excluded.created_at,
-         expires_at = excluded.expires_at, revoked_at = NULL RETURNING *`,
+      `INSERT INTO tokens (label, hash, created_at, revoked_at) VALUES (?, ?, ?, NULL)
+       ON CONFLICT (label) DO UPDATE SET hash = excluded.hash, created_at = excluded.created_at, revoked_at = NULL RETURNING *`,
       label,
       hash,
       this.store.now(),
-      expiresAt,
     );
     if (!row) throw new Error("The token was not saved.");
     return json({ token, info: tokenInfo(row) }, 201);
@@ -578,16 +609,6 @@ function noKey(provider: GatewayProviderName): string {
   return `The gateway has no usable key for ${GATEWAY_PROVIDERS[provider].title}.`;
 }
 
-/** Pending wins, because older CLIs repeat the request until nothing is pending. Messages name their provider. */
-function leastFinished(entries: { provider: GatewayProviderName; state: GatewayImageState }[]): GatewayImageState {
-  const states = entries.map(({ state }) => state);
-  const worst = states.find(({ status }) => status === "pending") ?? states.find(({ status }) => status === "failed") ?? states[0];
-  const message = entries
-    .flatMap(({ provider, state }) => (state.message ? [`${GATEWAY_PROVIDERS[provider].title}: ${state.message}`] : []))
-    .join(" ");
-  return { id: worst?.id ?? null, status: worst?.status ?? "failed", ...(message ? { message } : {}) };
-}
-
 /** Checks the shape only. Each provider's adapter checks its own IDs. */
 function builtImages(body: unknown): GatewayPrepareRequest["built"] {
   const result: GatewayPrepareRequest["built"] = {};
@@ -615,5 +636,5 @@ function checked<T>(validate: () => T): T {
 }
 
 function tokenInfo(row: TokenRow): GatewayTokenInfo {
-  return { label: row.label, createdAt: row.created_at, expiresAt: row.expires_at, revokedAt: row.revoked_at };
+  return { label: row.label, createdAt: row.created_at, revokedAt: row.revoked_at };
 }

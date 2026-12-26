@@ -291,7 +291,6 @@ export class FarcastService implements FarcastServiceApi {
       secretStore: this.secretStore,
       fetch: this.fetchImpl,
       sleep: this.sleepImpl,
-      now: this.nowImpl,
       imageBuilders: deps.gatewayImageBuilders,
     });
   }

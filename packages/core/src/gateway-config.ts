@@ -1,4 +1,4 @@
-import { parseEnv } from "./compute-policy.ts";
+import { buildEnv, parseEnv } from "./compute-policy.ts";
 import {
   GATEWAY_PROVIDER_NAMES,
   GATEWAY_SETUP_MINUTES,
@@ -106,7 +106,8 @@ function env(value: unknown, path: string, provider: GatewayProviderName): Recor
       fail(path, `entry ${index + 1}: Sail accepts values of at most 4096 characters without line breaks or other control characters`);
     raw[key] = item;
   });
-  if (provider === "sail" && Object.keys(raw).length > 100) fail(path, "Sail accepts at most 100 variables");
+  const room = 100 - Object.keys(buildEnv(1)).length;
+  if (provider === "sail" && Object.keys(raw).length > room) fail(path, `Sail accepts at most ${room} variables next to the ones that Farcast sets`);
   try {
     return { ...parseEnv(raw) };
   } catch (error) {

@@ -1,6 +1,6 @@
 #!/bin/sh
 # fcg: run a configured build on this working tree through the Farcast Gateway.
-# Needs git, curl, gzip and GNU tar, coreutils, findutils, grep and sed.
+# Needs git, curl, gzip, flock and GNU tar, coreutils, findutils, grep and sed.
 set +x
 set -u
 umask 077
@@ -252,10 +252,12 @@ snapshot() {
   [ $? -le 1 ] || split_failed
   comm -z -23 "$work/all" "$work/excluded" >"$work/allowed" || split_failed
 
-  # Deleted files make find fail, so its exit code says nothing useful.
+  # Deleted files make find fail too, so only the messages tell them from files that it cannot read.
   sed -z 's|^|./|' <"$work/allowed" |
     xargs -0 -r sh -c 'find "$@" -maxdepth 0 \( -type f -printf "f%p\0" -o -printf "o%p\0" \)' sh \
-      >"$work/typed" 2>/dev/null
+      >"$work/typed" 2>"$work/find-error"
+  unreadable=$(grep -avE ': (No such file or directory|Not a directory)$' "$work/find-error" | sed -n 1p | clean | cut -c 1-300)
+  [ -z "$unreadable" ] || die 4 "Cannot read part of the working tree, so nothing was uploaded. $unreadable"
   sed -zn 's|^f\./||p' <"$work/typed" | sort -z >"$work/regular" || split_failed
   sed -zn 's|^o\./||p' <"$work/typed" | sort -z >"$work/skipped" || split_failed
 
@@ -319,18 +321,52 @@ write_state() {
   state_tmp=$(mktemp "$state_dir/tmp.XXXXXX") && printf '%s\n%s\n' "$state_key" "$1" >"$state_tmp"
 }
 
+# Clients change saved jobs one at a time, so none can remove or replace the key of another.
+# Without "command", a lock file that cannot be opened would end the shell with a misleading exit code.
+lock_state() { { command exec 9>"$state_dir/lock"; } 2>/dev/null && flock 9; }
+unlock_state() { exec 9>&-; }
+
+# Remove the state file $1 if it still holds the key $2.
+drop_state() {
+  lock_state || return 0
+  read_state "$1"
+  [ "$state_key" != "$2" ] || rm -f -- "$1"
+  unlock_state
+}
+
 # Give one unfinished request one key, even when two clients start together.
 claim_key() {
+  lock_state || die 4 "Cannot lock $state_dir, so no job was started."
   read_state "$state_file"
-  [ -z "$state_key" ] || return 0
-  rm -f -- "$state_file"
+  if [ -n "$state_key" ]; then
+    unlock_state
+    return 0
+  fi
   state_key=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
   [ "${#state_key}" -eq 32 ] || die 4 "Cannot create an idempotency key."
-  write_state "" || die 4 "Cannot save state in $state_dir, so no job was started."
-  ln "$state_tmp" "$state_file" 2>/dev/null || [ -f "$state_file" ] || cp "$state_tmp" "$state_file"
-  rm -f -- "$state_tmp"
+  if ! write_state "" || ! mv -f -- "$state_tmp" "$state_file"; then
+    die 4 "Cannot save state in $state_dir, so no job was started."
+  fi
+  unlock_state
+}
+
+# Save the job ID, unless another client already reported this job.
+save_job() {
+  saved_key=$state_key
+  lock_state || return 0
   read_state "$state_file"
-  [ -n "$state_key" ] || die 4 "Cannot save state in $state_dir, so no job was started."
+  if [ "$state_key" = "$saved_key" ] && write_state "$1"; then mv -f -- "$state_tmp" "$state_file"; fi
+  unlock_state
+}
+
+# announce ID STATE NEW. A saved key can lead to a job that has already ended.
+announce() {
+  case $2 in
+    passed | failed | timed_out | cancelled | provider_error | unknown)
+      say "This is the result of the earlier job $1 for the same code and command. Run the command again for a new build."
+      ;;
+    *) say "$3" ;;
+  esac
 }
 
 # Once a job is reported, the same command must start a new one.
@@ -339,7 +375,7 @@ forget() {
   for forget_file in "$state_dir"/job-*; do
     [ -f "$forget_file" ] || continue
     read_state "$forget_file"
-    [ "$state_id" != "$1" ] || rm -f -- "$forget_file"
+    [ "$state_id" != "$1" ] || drop_state "$forget_file" "$state_key"
   done
 }
 
@@ -466,7 +502,7 @@ cmd_run() {
     done
   fi
   setup
-  for tool in git tar gzip sort comm find xargs realpath od; do
+  for tool in git tar gzip sort comm find xargs realpath od flock; do
     command -v "$tool" >/dev/null 2>&1 || die 2 "$tool is required."
   done
 
@@ -484,7 +520,7 @@ cmd_run() {
     die 4 "Cannot write to $state_dir, so no job was started."
   fi
   # The gateway keeps results for 7 days.
-  find "$state_dir" -type f -mtime +7 -exec rm -f -- {} + 2>/dev/null
+  find "$state_dir" -type f ! -name lock -mtime +7 -exec rm -f -- {} + 2>/dev/null
 
   snapshot
 
@@ -512,15 +548,19 @@ cmd_run() {
   read_state "$state_file"
   if [ -n "$state_id" ]; then
     api_retry GET "/v1/jobs/$state_id"
-    case $status in
-      200)
-        say "Reconnected to unfinished job $state_id for the same code and command."
+    # A 404 that is not from the gateway says nothing about the job.
+    case $status:$(field code) in
+      200:*)
+        announce "$state_id" "$(field state)" "Reconnected to unfinished job $state_id for the same code and command."
         watch "$state_id" "$(field state)"
         ;;
-      404) rm -f -- "$state_file" ;;
+      404:not_found) drop_state "$state_file" "$state_key" ;;
       *) reject "Cannot read job $state_id" ;;
     esac
   fi
+
+  # Before the upload, so a client that finishes meanwhile does not make this one start a second job.
+  claim_key
 
   # Snapshots expire after 24 hours. Within that time the recorded reply is enough.
   uploaded_now=
@@ -528,11 +568,11 @@ cmd_run() {
     upload
     uploaded_now=1
   fi
-  claim_key
   create_job
   if [ -z "$uploaded_now" ]; then
-    case $status in
-      400 | 404)
+    # A job name that does not exist is also a 404, and then another upload would not help.
+    case $status:$(field message) in
+      404:*snapshot*)
         rm -f -- "$upload_mark"
         upload
         create_job
@@ -542,7 +582,7 @@ cmd_run() {
   case $status in
     200 | 201 | 202) ;;
     409)
-      rm -f -- "$state_file"
+      drop_state "$state_file" "$state_key"
       reject "Cannot start the job"
       ;;
     *)
@@ -554,8 +594,8 @@ cmd_run() {
   esac
   job_id=$(field id)
   is_id "$job_id" || die 4 "The gateway did not return a job ID. Run the same command again to reconnect."
-  if write_state "$job_id"; then mv -f -- "$state_tmp" "$state_file"; fi
-  say "Job $job_id started."
+  save_job "$job_id"
+  announce "$job_id" "$(field state)" "Job $job_id started."
   watch "$job_id" "$(field state)"
 }
 

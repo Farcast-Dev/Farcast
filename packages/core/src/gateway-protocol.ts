@@ -164,7 +164,6 @@ export type GatewayErrorCode =
 export interface GatewayTokenInfo {
   label: string;
   createdAt: number;
-  expiresAt: number | null;
   revokedAt: number | null;
 }
 
@@ -181,13 +180,10 @@ export interface GatewayStatus {
   configured: boolean;
   /** Whether a usable key is stored. A provider that this gateway version does not support is absent. */
   providers: Partial<Record<GatewayProviderName, boolean>>;
-  /** For CLIs that know one provider: aliases that are ready on every provider that needs them, with one of the IDs. */
-  images: Record<string, string>;
-  /** Image alias to image ID, for each provider. */
+  /** Image alias to image ID, for each provider and its current key. */
   preparedImages: Partial<Record<GatewayProviderName, Record<string, string>>>;
   /** Includes finished jobs whose sandbox is not confirmed gone. */
   activeJobs: number;
-  activeJobsByProvider: Partial<Record<GatewayProviderName, number>>;
   unconfirmedCleanups: { jobId: string; provider: GatewayProviderName; sandboxId: string | null }[];
 }
 
@@ -206,7 +202,7 @@ export interface GatewayBuiltImage {
   id: string;
 }
 
-/** POST /admin/images/prepare. The body is optional, and gateways from before Sail ignore it. */
+/** POST /admin/images/prepare. The body is optional. */
 export interface GatewayPrepareRequest {
   /** By provider, then by alias. */
   built: Partial<Record<GatewayProviderName, Record<string, GatewayBuiltImage>>>;
@@ -214,8 +210,6 @@ export interface GatewayPrepareRequest {
 
 /** POST /admin/images/prepare */
 export interface GatewayPrepareResponse {
-  /** For CLIs that know one provider: the least finished state of each alias. */
-  images: Record<string, GatewayImageState>;
   providers: GatewayImageStates;
 }
 
@@ -234,7 +228,10 @@ export interface GatewayPrepareResponse {
  * Admin routes: Authorization: Bearer <admin token>, never accepted on agent routes and vice versa
  *   GET    /admin/status             -> GatewayStatus
  *   POST   /admin/providers/check    -> { providers: Partial<Record<GatewayProviderName, GatewayProviderCheck>> }. Calls each provider.
- *                                       Leaves out a provider that has no key and no job. Daytona is always there, because older CLIs need it.
+ *                                       Leaves out a provider that has no key and no job.
+ *   POST   /admin/providers/pause    -> { activeJobs: number }. Body { provider, keyId } with the new key's ID. Without active
+ *                                       jobs, refuses new ones for that provider until its key changes or 6 minutes pass.
+ *                                       409 while a different new key is on its way. Otherwise does nothing for the current key.
  *   GET    /admin/config             -> GatewayConfig | 404
  *   PUT    /admin/config             -> 204. Body GatewayConfig.
  *   POST   /admin/images/prepare     -> GatewayPrepareResponse. Prepares each image on the providers whose jobs use it.
@@ -242,7 +239,7 @@ export interface GatewayPrepareResponse {
  *                                       GatewayPrepareRequest with the images that only the CLI can build. Without one of
  *                                       those, the state is failed unless an earlier request gave it for the same reference.
  *   GET    /admin/tokens             -> { tokens: GatewayTokenInfo[] }
- *   POST   /admin/tokens             -> 201 { token: string; info: GatewayTokenInfo }. Body { label, expiresAt?: number }.
+ *   POST   /admin/tokens             -> 201 { token: string; info: GatewayTokenInfo }. Body { label }.
  *                                       The token is shown once. Creating an existing label rotates it.
  *   DELETE /admin/tokens/<label>     -> 204
  *   GET    /admin/jobs               -> { jobs: GatewayJob[] }, newest first, at most 100

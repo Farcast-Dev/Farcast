@@ -27,7 +27,7 @@ const EXEC_SECONDS = 50;
 const LIFETIME_ROUNDING_MS = 2000;
 
 /** `<organization>:<reference with a digest>`, as packages/sail/src/gateway-image.ts builds it. */
-const IMAGE_ID = /^([A-Za-z0-9_-]{1,128}):([a-z0-9.-]+(?:\/[A-Za-z0-9._-]+)+)@(sha256:[0-9a-f]{64})$/;
+const IMAGE_ID = /^([A-Za-z0-9_-]{1,128}):([a-z0-9.-]+(?::\d+)?(?:\/[A-Za-z0-9._-]+)+)@(sha256:[0-9a-f]{64})$/;
 
 /**
  * Sail's own background mode reports no exit code, so the shared RUN script keeps the result and output in

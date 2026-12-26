@@ -5,6 +5,7 @@ import type { DurableState, DurableStorage, SnapshotBucket, SqlValue } from "../
 export class FakeDisk {
   readonly db = new Database(":memory:");
   alarmAt: number | null = null;
+  setAlarmError: Error | null = null;
   private readonly background = new Set<Promise<unknown>>();
 
   /** Waits for work that the alarm left running. */
@@ -33,6 +34,7 @@ export class FakeDisk {
       },
       setAlarm: async (time) => {
         check();
+        if (this.setAlarmError) throw this.setAlarmError;
         this.alarmAt = time;
       },
       deleteAlarm: async () => {

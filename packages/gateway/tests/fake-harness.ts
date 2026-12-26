@@ -107,8 +107,8 @@ export class Harness {
     return harness;
   }
 
-  async issue(label: string, expiresAt?: number): Promise<string> {
-    const response = await this.admin("POST", "/admin/tokens", { label, expiresAt });
+  async issue(label: string): Promise<string> {
+    const response = await this.admin("POST", "/admin/tokens", { label });
     return ((await response.json()) as { token: string }).token;
   }
 

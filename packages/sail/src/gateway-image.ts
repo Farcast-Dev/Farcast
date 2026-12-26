@@ -43,7 +43,7 @@ export async function buildGatewayImage(
 }
 
 async function organizationOf(url: string, apiKey: string, fetchImpl: (url: string, init: RequestInit) => Promise<Response>): Promise<string> {
-  const response = await fetchImpl(`${url}/v1/whoami`, {
+  const response = await fetchImpl(`${url.replace(/\/+$/, "")}/v1/whoami`, {
     headers: { Authorization: `Bearer ${apiKey}` }, redirect: "manual", signal: AbortSignal.timeout(30_000),
   });
   if (response.status === 401) throw new FarcastError("AUTH_ERROR", "Sail refused the local login. Run sail auth login, then try again.");

@@ -1,3 +1,4 @@
+import { buildEnv } from "../../core/src/compute-policy.ts";
 import { GATEWAY_SETUP_MINUTES, type GatewayProviderName } from "../../core/src/gateway-protocol.ts";
 import type { SnapshotBucket } from "./bindings.ts";
 import { GAP_MARKER, flushLine, takeLines } from "./logs.ts";
@@ -13,8 +14,8 @@ const UPLOAD_LIMIT = 5 * MINUTE;
 const SETUP_LIMIT = GATEWAY_SETUP_MINUTES * MINUTE;
 const DRAIN_LIMIT = MINUTE;
 
-/** A snapshot must outlive every phase before the upload ends. */
-export const SOURCE_MARGIN = CREATE_LIMIT + READY_LIMIT + UPLOAD_LIMIT;
+/** A snapshot must outlive every phase before the upload ends, with room for restarts and slow calls. */
+export const SOURCE_MARGIN = 2 * (CREATE_LIMIT + READY_LIMIT + UPLOAD_LIMIT);
 
 /** How long after the last create request an empty search proves that no sandbox appeared. */
 const CREATE_SETTLE = 3 * MINUTE;
@@ -212,14 +213,20 @@ export class Runner {
       step.startedAt = now;
       job = this.store.append(pending, `$ ${step.command}\n`, { steps: JSON.stringify(steps), phase_at: now, deadline });
       if (!job) return;
+    } else if (now >= (pending.deadline ?? now)) {
+      // An earlier request may have started it. Look for a result, but do not start anything this late.
+      this.store.commit(pending, { phase: "watch", due_at: now });
+      return;
     }
     const current = job;
     try {
-      await this.call((signal) => this.provider(current).start(sandboxOf(current), processOf(current), signal));
+      await this.call((signal) => this.provider(current).start(sandboxOf(current), processOf(current, now), signal));
       this.store.commit(current, { phase: "watch", due_at: this.nextPoll(current) });
     } catch (error) {
       if (await this.sandboxEnded(current)) this.retry(current, new ProviderError("rejected", "The sandbox ended early."));
-      else this.retry(current, error);
+      else if (kind(error) === "rejected") this.retry(current, error);
+      // Also past the deadline, because the command may have run. The next turn then looks for its result.
+      else this.later(current);
     }
   }
 
@@ -235,8 +242,9 @@ export class Runner {
 
   private async watch(job: JobRow): Promise<void> {
     try {
-      const process = await this.call((signal) => this.provider(job).inspect(sandboxOf(job), processOf(job).name, signal));
-      if (!process) return this.conclude(job, "unknown", "The provider no longer knows the process.");
+      const process = await this.call((signal) => this.provider(job).inspect(sandboxOf(job), processName(job.id, job.step), signal));
+      // Without a process there are no more logs to wait for.
+      if (!process) return this.settle({ ...job, outcome: "unknown", outcome_reason: "The provider no longer knows the process." });
       switch (process.state) {
         case "exited":
           return process.exitCode === 0
@@ -464,7 +472,7 @@ function specOf(job: JobRow): SandboxSpec {
     cpu,
     memoryGiB,
     network,
-    env: env ?? {},
+    env: { ...env, ...buildEnv(memoryGiB) },
     maxLifetimeSeconds: lifetimeMinutes(job) * 60,
   };
 }
@@ -473,8 +481,8 @@ function processName(jobId: string, step: number): string {
   return `${jobId}-${step < 0 ? "setup" : `step-${step}`}`;
 }
 
-/** Built only from saved values, so a repeated start sends the same request. */
-function processOf(job: JobRow): ProcessSpec {
+/** Providers know a process by its name, so a repeated start may carry a shorter timeout. */
+function processOf(job: JobRow, now: number): ProcessSpec {
   const name = processName(job.id, job.step);
   if (job.step < 0) {
     return {
@@ -486,11 +494,10 @@ function processOf(job: JobRow): ProcessSpec {
       timeoutSeconds: SETUP_LIMIT / SECOND,
     };
   }
-  const startedAt = stepsOf(job)[job.step]?.startedAt ?? job.phase_at;
   return {
     name,
     command: commandsOf(job)[job.step] ?? "",
     cwd: WORKSPACE,
-    timeoutSeconds: Math.max(1, Math.ceil(((job.deadline ?? startedAt) - startedAt) / SECOND)),
+    timeoutSeconds: Math.max(1, Math.ceil(((job.deadline ?? now) - now) / SECOND)),
   };
 }

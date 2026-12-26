@@ -3,7 +3,8 @@ import type { ModalClient } from "modal";
 import type { ComputePlan } from "../../core/src/compute.ts";
 import { redactSecrets } from "../../core/src/redact.ts";
 import { FarcastError } from "../../core/src/types.ts";
-import { createModalProvider, nodeHeapLimitMiB, streamLines } from "../src/index.ts";
+import { nodeHeapLimitMiB } from "../../core/src/compute-policy.ts";
+import { createModalProvider, streamLines } from "../src/index.ts";
 
 function streamOf(chunks: string[]): ReadableStream<string> {
   return new ReadableStream<string>({

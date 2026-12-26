@@ -20,11 +20,12 @@ const LIFETIME_MARGIN_MINUTES = 30;
 /** Append only. Shipped entries are never edited. */
 const MIGRATIONS = [
   `CREATE TABLE tokens (
-     label TEXT PRIMARY KEY, hash TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER, revoked_at INTEGER
+     label TEXT PRIMARY KEY, hash TEXT NOT NULL, created_at INTEGER NOT NULL, revoked_at INTEGER
    );
    CREATE TABLE images (
-     provider TEXT NOT NULL, alias TEXT NOT NULL, reference TEXT NOT NULL, image_id TEXT, status TEXT NOT NULL,
-     PRIMARY KEY (provider, alias, reference)
+     provider TEXT NOT NULL, provider_key TEXT NOT NULL, alias TEXT NOT NULL, reference TEXT NOT NULL,
+     image_id TEXT, status TEXT NOT NULL,
+     PRIMARY KEY (provider, provider_key, alias, reference)
    );
    CREATE TABLE uploads (
      id TEXT PRIMARY KEY, label TEXT NOT NULL, sha TEXT NOT NULL, object_key TEXT NOT NULL, size INTEGER NOT NULL,
@@ -121,7 +122,6 @@ export interface TokenRow {
   label: string;
   hash: string;
   created_at: number;
-  expires_at: number | null;
   revoked_at: number | null;
 }
 
@@ -222,16 +222,20 @@ export class Store {
     });
   }
 
-  /** Frees the slot and replaces the reserved minutes with the used ones. */
+  /**
+   * Frees the slot and replaces the reserved minutes with the used ones. A sandbox counts until its end is
+   * confirmed, because until then it may still cost money. Without one, nothing was used.
+   */
   release(job: JobRow): JobRow | null {
-    const used = Math.ceil((this.now() - (job.started_at ?? this.now())) / 60_000);
+    const existed = this.job(job.id)?.sandbox_id;
+    const used = existed ? Math.ceil((this.now() - (job.started_at ?? this.now())) / 60_000) : 0;
     return this.commit(job, { phase: "done", cleanup: "confirmed", due_at: null, minutes: Math.min(lifetimeMinutes(job), used) });
   }
 
   pruneResults(): void {
     const before = this.now() - RESULT_TTL_MS;
     this.transaction(() => {
-      this.rows("DELETE FROM logs WHERE job_id IN (SELECT id FROM jobs WHERE finished_at <= ?)", before);
+      this.rows("DELETE FROM logs WHERE job_id IN (SELECT id FROM jobs WHERE finished_at <= ? AND phase = 'done')", before);
       this.rows("DELETE FROM jobs WHERE finished_at <= ? AND phase = 'done'", before);
     });
   }

@@ -79,7 +79,8 @@ describe("a normal job", () => {
     config.images.node22 = "node:24";
     expect((await h.admin("PUT", "/admin/config", config)).status).toBe(204);
     await expectCleanPass(id);
-    expect(h.provider.sandboxes[0]?.spec).toMatchObject({ cpu: 2, imageId: "img-node:22-bookworm" });
+    // The fixed variables keep a test runner from writing a missing snapshot and passing.
+    expect(h.provider.sandboxes[0]?.spec).toMatchObject({ cpu: 2, imageId: "img-node:22-bookworm", env: { NODE_ENV: "test", CI: "true", NODE_OPTIONS: "--max-old-space-size=3072" } });
   });
 
   test("the setup command checks and unpacks a real archive", async () => {
@@ -164,6 +165,8 @@ describe("regressions", () => {
     const id = await h.submit();
     await h.until(id, (row) => row.cleanup === "unconfirmed");
     h.clock += 8 * DAY;
+    await h.scheduled();
+    expect(await h.logText(id)).toContain("$ install");
     expect((await h.admin("POST", `/admin/jobs/${id}/resolve`)).status).toBe(200);
   });
 
@@ -171,7 +174,7 @@ describe("regressions", () => {
     h.provider.scripts.setup = { duration: 60 * MINUTE };
     const id = await h.submit("adhoc", { commands: ["x"] });
     await h.done(id);
-    expect(h.row(id).state).toBe("provider_error");
+    expect((await h.job(id)).state).toBe("provider_error");
     expect(h.row(id).minutes).toBeGreaterThanOrEqual(5);
   });
 
@@ -257,6 +260,7 @@ describe("lost responses and outages", () => {
     const { create_attempt_at } = await h.until(id, (row) => row.state === "unknown");
     await h.done(id);
     expect(h.clock - (create_attempt_at ?? 0)).toBeGreaterThanOrEqual(3 * MINUTE);
+    expect(h.row(id).minutes).toBe(0);
   });
 
   test("a refused create ends at once and costs nothing", async () => {
@@ -347,6 +351,37 @@ describe("lost responses and outages", () => {
 });
 
 describe("deadlines", () => {
+  test("a command whose start was lost is not started after the time limit", async () => {
+    const config = testConfig();
+    config.jobs.test!.timeoutMinutes = 1;
+    await h.admin("PUT", "/admin/config", config);
+    // The lease of a crashed turn is longer than this job.
+    h.provider.inject("start", "before", h.crash, { skip: 1 });
+    const id = await h.submit();
+    await h.done(id);
+    expect([(await h.job(id)).state, h.provider.ran]).toEqual(["unknown", []]);
+    expect(await h.logText(id)).toBe("$ install\n");
+  });
+
+  test("a result that exists after the time limit is still read, and a late start gets only the time that is left", async () => {
+    const config = testConfig();
+    config.jobs.adhoc!.timeoutMinutes = 1;
+    await h.admin("PUT", "/admin/config", config);
+    h.provider.inject("start", "after", h.crash, { skip: 1 });
+    const finished = await h.submit("adhoc", { commands: ["x"] });
+    await h.done(finished);
+    expect((await h.job(finished)).state).toBe("passed");
+    // The answer to the start is lost just as the time runs out.
+    h.provider.inject("start", "after", () => { h.clock += MINUTE; throw new Error("connection lost"); }, { skip: 1 });
+    const lost = await h.submit("adhoc", { commands: ["x"] });
+    await h.done(lost);
+    expect((await h.job(lost)).state).toBe("passed");
+    h.provider.fail("start", { times: 3, skip: 1 });
+    const late = await h.submit("adhoc", { commands: ["y"] });
+    await h.done(late);
+    expect(h.provider.sandboxes[2]!.processes.get(`${late}-step-0`)!.spec.timeoutSeconds).toBe(45);
+  });
+
   test("a policy mismatch deletes the sandbox before anything is uploaded", async () => {
     h.provider.sandboxStatus = { status: "policy_mismatch", message: "The network is open." };
     const id = await h.submit();
@@ -377,13 +412,6 @@ describe("deadlines", () => {
     await h.done(id);
     expect((await h.job(id)).state).toBe("provider_error");
     expect(h.provider.ran).toEqual([]);
-  });
-
-  test("setup that hangs is a provider error", async () => {
-    h.provider.scripts.setup = { duration: HOUR };
-    const id = await h.submit();
-    await h.done(id);
-    expect((await h.job(id)).state).toBe("provider_error");
   });
 
   test("the time limit covers all commands together", async () => {
@@ -682,6 +710,17 @@ describe("uploads", () => {
     expect(h.bucket.objects.size).toBe(0);
   });
 
+  test("a commit whose answer is lost keeps the snapshot", async () => {
+    const connect = h.disk.setAlarmError;
+    h.bucket.duringPut = async () => { h.disk.setAlarmError = new Error("storage is busy"); };
+    expect((await h.upload()).status).toBe(503);
+    h.bucket.duringPut = null;
+    h.disk.setAlarmError = connect;
+    expect((await h.upload()).status).toBe(200);
+    expect(h.bucket.objects.size).toBe(1);
+    await expectCleanPass(await h.submit());
+  });
+
   test("snapshots expire after 24 hours, and a failed delete is retried", async () => {
     await h.upload();
     const stored = h.clock;
@@ -699,14 +738,13 @@ describe("uploads", () => {
 
 describe("access", () => {
   test("every unauthenticated request gets the same 401", async () => {
-    const expired = await h.issue("claude", h.clock + 1);
-    h.clock += 1;
     const old = h.tokens.claude;
+    await h.issue("claude");
     const unknown = await h.issue("nobody");
     await h.issue("codex");
     await h.admin("DELETE", "/admin/tokens/codex");
     const bodies = new Set<string>();
-    for (const token of [undefined, "", "fgw_wrong", ADMIN_TOKEN, expired, old, unknown, h.tokens.codex])
+    for (const token of [undefined, "", "fgw_wrong", ADMIN_TOKEN, old, unknown, h.tokens.codex])
       for (const path of ["/v1/jobs/x", "/v1/nothing"]) {
         const response = await h.request("GET", path, { token });
         expect(response.status).toBe(401);
@@ -775,10 +813,8 @@ describe("admin", () => {
       version: "test",
       configured: true,
       providers: { daytona: true, modal: false, sail: false },
-      images: { node22: "img-node:22-bookworm" },
       preparedImages: { daytona: { node22: "img-node:22-bookworm" }, modal: {}, sail: {} },
       activeJobs: 0,
-      activeJobsByProvider: { daytona: 0, modal: 0, sail: 0 },
       unconfirmedCleanups: [],
     });
     const fresh = new Harness();
@@ -787,8 +823,8 @@ describe("admin", () => {
 
   test("a passing outage while preparing images keeps the ready image", async () => {
     h.provider.fail("prepareImage");
-    expect(await (await h.admin("POST", "/admin/images/prepare")).json()).toMatchObject({ images: { node22: { status: "pending" } } });
-    expect((await status()).images.node22).toBeDefined();
+    expect(await (await h.admin("POST", "/admin/images/prepare")).json()).toMatchObject({ providers: { daytona: { node22: { status: "pending" } } } });
+    expect((await status()).preparedImages.daytona?.node22).toBeDefined();
     h.provider.images.node22 = { status: "failed", id: null, message: `no such image ${PROVIDER_KEY}` };
     const reply = await (await h.admin("POST", "/admin/images/prepare")).text();
     expect(reply).toContain("failed");
@@ -907,7 +943,6 @@ describe("two providers", () => {
     const modal = await h.submit("modal", { commands: ["x"] });
     expect(h.row(daytona)).toMatchObject({ provider: "daytona", image_id: "img-node:22-bookworm", provider_key: keyId(PROVIDER_KEY) });
     expect(h.row(modal)).toMatchObject({ provider: "modal", image_id: "im-modal", provider_key: keyId(MODAL_KEY) });
-    expect((await status()).activeJobsByProvider).toEqual({ daytona: 1, modal: 1, sail: 0 });
     await h.done(daytona);
     await h.done(modal);
     expect([(await h.job(daytona)).state, (await h.job(modal)).state]).toEqual(["passed", "passed"]);
@@ -940,6 +975,41 @@ describe("two providers", () => {
     expect(await h.job(modal)).toMatchObject({ state: "passed", cleanup: "confirmed" });
   });
 
+  test("no job starts while the operator replaces an idle provider's key", async () => {
+    const next = "ak-newkey:as-newkey";
+    const request = (key: string) => h.admin("POST", "/admin/providers/pause", { provider: "modal", keyId: keyId(key) });
+    const pause = async (key = next) => (await request(key)).json();
+    const post = async () => (await h.post({ job: "modal", source: sha256("source"), commands: ["x"] })).status;
+    await h.done(await h.submit("modal", { commands: ["x"] }));
+    expect(await pause()).toEqual({ activeJobs: 0 });
+    expect(await post()).toBe(503);
+    await h.done(await h.submit("test"));
+    // A repeated command goes on. Any other key has to wait, the current one too.
+    const statuses = [];
+    for (const key of [next, "ak-third:as-third", h.env.MODAL_TOKEN!]) statuses.push((await request(key)).status);
+    expect(statuses).toEqual([200, 409, 409]);
+    // A change that never comes does not block the provider for good.
+    h.clock += 6 * MINUTE;
+    await h.done(await h.submit("modal", { commands: ["x"] }));
+    expect(await pause()).toEqual({ activeJobs: 0 });
+    // Another key belongs to another account until its images are prepared there.
+    h.env.MODAL_TOKEN = next;
+    h.restart();
+    expect((await status()).preparedImages.modal).toEqual({});
+    expect(await post()).toBe(503);
+    await prepare();
+    expect(await post()).toBe(202);
+    // An active job is only reported.
+    expect(await pause("ak-third:as-third")).toEqual({ activeJobs: 1 });
+    expect(await post()).toBe(202);
+    // Storing the current key again blocks nothing.
+    await Promise.all(h.disk.db.query<{ id: string }, []>("SELECT id FROM jobs").all().map(({ id }) => h.cancel(id)));
+    while (h.disk.db.query("SELECT id FROM jobs WHERE phase != 'done'").get()) await h.alarm();
+    expect(await pause()).toEqual({ activeJobs: 0 });
+    expect(await post()).toBe(202);
+    expect((await h.admin("POST", "/admin/providers/pause", { provider: "nope" })).status).toBe(400);
+  });
+
   test("without a Modal key, Daytona keeps working and only Modal jobs are refused", async () => {
     delete h.env.MODAL_TOKEN;
     h.restart();
@@ -954,7 +1024,6 @@ describe("two providers", () => {
     await h.done(daytona);
     expect((await h.job(daytona)).state).toBe("passed");
     expect(await checks()).toMatchObject({ daytona: { ok: true }, modal: { keyId: null, ok: false } });
-    // Older CLIs report every listed provider, so a gateway without Modal jobs must not list it.
     await h.admin("PUT", "/admin/config", testConfig());
     expect(Object.keys(await checks())).toEqual(["daytona"]);
     expect(Object.keys((await prepare()).providers)).toEqual(["daytona"]);
@@ -977,13 +1046,9 @@ describe("two providers", () => {
       daytona: { node22: { status: "ready", id: "img-node:22-bookworm" }, extra: { status: "ready", id: "img-node:20-bookworm" } },
       modal: { node22: { status: "failed", id: null, message: "no such tag" } },
     });
-    expect(answer.images).toMatchObject({ node22: { status: "failed", message: "Modal: no such tag" }, extra: { status: "ready" } });
-    // An older CLI must not call the alias ready while one provider lacks it.
-    expect(await status()).toMatchObject({ images: { extra: "img-node:20-bookworm" }, preparedImages: { daytona: { node22: "img-node:22-bookworm" }, modal: {} } });
-    expect((await status()).images).not.toHaveProperty("node22");
+    expect((await status()).preparedImages).toMatchObject({ daytona: { node22: "img-node:22-bookworm" }, modal: {} });
     h.provider.images.node22 = { status: "pending", id: null };
     answer = await prepare();
-    expect(answer.images.node22?.status).toBe("pending");
     expect([answer.providers.daytona?.node22?.status, answer.providers.modal?.node22?.status]).toEqual(["pending", "failed"]);
   });
 
@@ -993,6 +1058,7 @@ describe("two providers", () => {
       h = await Harness.mixed();
       h.env.MODAL_TOKEN = key;
       h.restart();
+      await prepare();
       const parts = [key, ...key.split(":")];
       const text = parts.map((part) => `<${part}>\n`).join("");
       h.modal.scripts.x = { exitCode: 1, pages: [{ text }] };
@@ -1009,23 +1075,6 @@ describe("two providers", () => {
       for (const part of parts) expect(seen).not.toContain(part);
     }
   });
-});
-
-test("jobs and images stored before there was a second provider stay valid after the upgrade", async () => {
-  const active = await h.submit("test");
-  await h.until(active, (row) => row.phase === "watch");
-  const old = h.row(active);
-  // What the first version stored: the start of the key's own hash, without the provider's name.
-  expect(old.provider_key).toBe(sha256(PROVIDER_KEY).slice(0, 16));
-  expect(h.disk.db.query("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({ value: "1" });
-  h.env.MODAL_TOKEN = MODAL_KEY;
-  h.restart();
-  expect((await status()).images).toEqual({ node22: "img-node:22-bookworm" });
-  await expectCleanPass(active);
-  // The stored config and image still admit a job without another push or prepare.
-  const next = await h.submit("test");
-  await h.done(next);
-  expect((await h.job(next)).state).toBe("passed");
 });
 
 describe("an image that only the CLI can build", () => {
@@ -1055,11 +1104,8 @@ describe("an image that only the CLI can build", () => {
     await put();
   });
 
-  test("is not ready until it is handed over, and then stays ready for a CLI that sends nothing", async () => {
-    // What a CLI from before Sail sends. The other providers do not suffer.
-    const old = (await prepare()).body;
-    expect(old.providers).toMatchObject({ daytona: { node22: { status: "ready" } }, modal: { node22: { status: "ready" } }, sail: { node22: { status: "failed", message: "not built" } } });
-    expect(old.images.node22?.status).toBe("failed");
+  test("is not ready until it is handed over, and then stays ready without another hand-over", async () => {
+    expect((await prepare()).body.providers).toMatchObject({ daytona: { node22: { status: "ready" } }, modal: { node22: { status: "ready" } }, sail: { node22: { status: "failed", message: "not built" } } });
     expect((await h.post({ job: "sail", source: sha256("source"), commands: ["x"] })).status).toBe(503);
 
     expect(await stateOf({ sail: { node22: { reference, id: ID } } })).toEqual({ status: "ready", id: ID });
@@ -1067,7 +1113,7 @@ describe("an image that only the CLI can build", () => {
     // The Workers runtime turns a missing body into an empty stream.
     const empty = new ReadableStream<Uint8Array>({ start: (controller) => controller.close() });
     expect((await h.request("POST", "/admin/images/prepare", { token: ADMIN_TOKEN, body: empty })).status).toBe(200);
-    expect((await status()).preparedImages?.sail).toEqual({ node22: ID });
+    expect((await status()).preparedImages.sail).toEqual({ node22: ID });
   });
 
   test("runs beside the other providers with its own image and key", async () => {
@@ -1109,8 +1155,7 @@ describe("an image that only the CLI can build", () => {
   test("a refused one does not replace the stored one", async () => {
     await prepare({ sail: { node22: { reference, id: ID } } });
     expect(await stateOf({ sail: { node22: { reference, id: "org_2:x" } } })).toMatchObject({ status: "failed", message: "another Sail organization" });
-    h.sail.fail("prepareImage", { kind: "rejected" });
-    expect((await status()).preparedImages?.sail).toEqual({ node22: ID });
+    expect((await status()).preparedImages.sail).toEqual({ node22: ID });
   });
 
   test("a hand-over of another shape is refused as a whole", async () => {
@@ -1120,7 +1165,7 @@ describe("an image that only the CLI can build", () => {
     ]) {
       expect([built, (await prepare(built)).status]).toEqual([built, 400]);
     }
-    expect((await status()).preparedImages?.sail).toEqual({});
+    expect((await status()).preparedImages.sail).toEqual({});
     // An alias that no Sail job uses is ignored.
     expect((await prepare({ sail: { extra: { reference: "node:20-bookworm", id: ID } } })).body.providers.sail).not.toHaveProperty("extra");
   });

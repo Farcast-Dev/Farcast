@@ -35,6 +35,7 @@ const PREPARE_ATTEMPTS = 90;
 const PREPARE_INTERVAL_MS = 10_000;
 const PREPARE_MAX_FAILURES = 3;
 
+type Wrangler = (args: string[], stdin?: string) => Promise<CommandResult>;
 type Log = (line: string) => void;
 
 export interface GatewayDeployOptions {
@@ -71,7 +72,8 @@ export interface GatewayDoctorResult {
 
 export interface GatewayDestroyResult {
   dryRun: boolean;
-  worker: { name: string; deleted: boolean };
+  /** `foreign`: someone else created a Worker with this name, so it stays. */
+  worker: { name: string; deleted: boolean; foreign?: true };
   bucket: { name: string; deleted: boolean };
   /** What the operator still has to do, or null when nothing is left. */
   remaining: string | null;
@@ -102,7 +104,6 @@ export interface GatewayDependencies {
   secretStore: SecretStore;
   fetch?: FetchLike;
   sleep: (ms: number) => Promise<void>;
-  now: () => Date;
 }
 
 function fail(code: ConstructorParameters<typeof FarcastError>[0], message: string): never {
@@ -155,7 +156,7 @@ export class GatewayOperator implements GatewayApi {
   /** Runs the user's wrangler from an empty private directory, so no project config or .env is picked up. */
   private async withWrangler<T>(
     accountId: string | undefined,
-    use: (wrangler: (args: string[], stdin?: string) => Promise<CommandResult>, dir: string) => Promise<T>,
+    use: (wrangler: Wrangler, dir: string) => Promise<T>,
   ): Promise<T> {
     const binary = this.deps.runner.which("wrangler") ??
       fail("UNAVAILABLE", "wrangler is not installed. Install it with npm install -g wrangler, then run wrangler login.");
@@ -242,18 +243,14 @@ export class GatewayOperator implements GatewayApi {
 
     return this.withWrangler(accountId, async (wrangler, dir) => {
       let record: GatewayDeployment;
-      if (!previous || !claimed(previous)) {
-        const existing = await wrangler(["deployments", "list", "--name", name, "--json"]);
-        if (!existing.exitCode)
-          fail("USAGE_ERROR", `A Worker named ${name} already exists and Farcast did not create it. Choose another name with --name.`);
-        if (!workerMissing(existing)) this.wranglerError("check that the Worker name is free", existing);
-      }
       if (previous) {
         record = previous;
       } else {
         // The random bucket name means that a bucket found under it later can only be ours.
         record = { name, accountId, bucket: `${name}-snapshots-${crypto.randomBytes(4).toString("hex")}` };
       }
+      if (await this.findWorker(wrangler, record) === "foreign")
+        fail("USAGE_ERROR", `A Worker named ${name} already exists and Farcast did not create it. ${previous ? "Run farcast gateway destroy --yes, which leaves that Worker alone, then deploy" : "Deploy"} under another name with --name.`);
       // Both are saved before anything exists in Cloudflare, so an interrupted deploy can be repeated or destroyed.
       const token = await this.adminToken();
       if (!previous) this.save(record);
@@ -273,7 +270,6 @@ export class GatewayOperator implements GatewayApi {
       fs.writeFileSync(path.join(dir, "worker.js"), options.worker, { mode: 0o600 });
       const configPath = path.join(dir, "wrangler.json");
       fs.writeFileSync(configPath, JSON.stringify(gatewayWranglerConfig(record, options.version), null, 2), { mode: 0o600 });
-      if (!record.workerAttempted) this.save(record = { ...record, workerAttempted: true });
       const deployed = await wrangler(["deploy", "--config", configPath]);
       if (deployed.exitCode) this.wranglerError("deploy the Worker", deployed);
       const url = deployedUrl(name, path.join(dir, "output.ndjson"), deployed) ??
@@ -291,6 +287,26 @@ export class GatewayOperator implements GatewayApi {
         "The gateway is deployed but still reports another version. Run farcast gateway deploy again in a minute.");
       return { name, url, bucket: record.bucket, accountId, version: options.version, redeployed: Boolean(previous?.url) };
     });
+  }
+
+  /** Someone else can own this name after an interrupted deploy or a deletion. Only our Worker is bound to our randomly named bucket. */
+  private async findWorker(wrangler: Wrangler, { name, bucket }: GatewayDeployment): Promise<"missing" | "ours" | "foreign"> {
+    const listed = await wrangler(["deployments", "list", "--name", name, "--json"]);
+    if (listed.exitCode) return workerMissing(listed) ? "missing" : this.wranglerError("look up the Worker", listed);
+    let versions: string[];
+    try {
+      // wrangler lists the newest deployment last.
+      const deployments = JSON.parse(listed.stdout) as { versions: { version_id: string }[] }[];
+      versions = (deployments.at(-1)?.versions ?? []).map((version) => version.version_id);
+    } catch {
+      return this.wranglerError("read the Worker's deployments", listed);
+    }
+    for (const version of versions) {
+      const viewed = await wrangler(["versions", "view", version, "--name", name, "--json"]);
+      if (viewed.exitCode) this.wranglerError("read the Worker's bindings", viewed);
+      if (!viewed.stdout.includes(`"${bucket}"`)) return "foreign";
+    }
+    return versions.length ? "ours" : "foreign";
   }
 
   /** New deployments and secrets take a few seconds to reach every Cloudflare location. */
@@ -319,14 +335,14 @@ export class GatewayOperator implements GatewayApi {
     const client = await this.client();
     const status = await client.status();
     assertSupported(status, provider);
-    if (status.activeJobsByProvider[provider])
-      fail("UNAVAILABLE", `The gateway still has active jobs or unconfirmed cleanups on ${title}, and a new key may not see their sandboxes. Wait or cancel them. If the old key no longer works, delete the sandboxes in the ${title} dashboard and run farcast gateway jobs resolve <id>, then try again.`);
+    const keyId = crypto.createHash("sha256").update(key).digest("hex").slice(0, 16);
     await this.withWrangler(accountId, async (wrangler) => {
+      if (await client.pauseProvider(provider, keyId))
+        fail("UNAVAILABLE", `The gateway still has active jobs or unconfirmed cleanups on ${title}, and a new key may not see their sandboxes. Wait or cancel them. If the old key no longer works, delete the sandboxes in the ${title} dashboard and run farcast gateway jobs resolve <id>, then try again.`);
       const result = await wrangler(["secret", "put", secret, "--name", name], key);
       if (result.exitCode) this.wranglerError(`store the ${title} key`, result, secrets);
     });
     log("Waiting for the gateway to see the key");
-    const keyId = crypto.createHash("sha256").update(key).digest("hex").slice(0, 16);
     let check: GatewayProviderCheck | undefined;
     await this.verify(async () => {
       check = (await client.checkProviders())[provider];
@@ -466,8 +482,7 @@ export class GatewayOperator implements GatewayApi {
         add("images", !missing.length, missing.length
           ? `not ready: ${missing.join(", ")}. Run farcast gateway image prepare`
           : "ready");
-        const now = this.deps.now().getTime();
-        const live = tokens.filter((token) => token.revokedAt === null && (token.expiresAt === null || token.expiresAt > now)).map((token) => token.label);
+        const live = tokens.filter((token) => token.revokedAt === null).map((token) => token.label);
         const unlisted = live.filter((label) => !Object.hasOwn(config.tokens, label));
         add("tokens", live.length > 0 && !unlisted.length, !live.length
           ? "no active token. Run farcast gateway connect claude or connect codex"
@@ -499,26 +514,23 @@ export class GatewayOperator implements GatewayApi {
   async destroy(options: { yes?: boolean }, log: Log = () => {}): Promise<GatewayDestroyResult> {
     let record = this.record();
     const { name, bucket, accountId } = record;
+    let foreign = false;
     const result = (workerDeleted: boolean, bucketDeleted: boolean, remaining: string | null): GatewayDestroyResult => ({
       dryRun: !options.yes,
-      worker: { name, deleted: workerDeleted },
+      worker: foreign ? { name, deleted: false, foreign } : { name, deleted: workerDeleted },
       bucket: { name: bucket, deleted: bucketDeleted },
       remaining,
     });
 
     return this.withWrangler(accountId, async (wrangler) => {
       if (!record.workerDeleted) {
-        // A Worker that appeared before our first upload belongs to someone else.
-        let missing = !claimed(record);
-        if (!missing) {
-          const existing = await wrangler(["deployments", "list", "--name", name, "--json"]);
-          missing = existing.exitCode !== 0 && workerMissing(existing);
-          if (existing.exitCode && !missing) this.wranglerError("look up the Worker", existing);
-        }
+        const found = await this.findWorker(wrangler, record);
+        const missing = found !== "ours";
+        foreign = found === "foreign";
         // Without a URL the admin token was never set, so no agent token and no job can exist.
         const client = !missing && record.url ? await this.client() : undefined;
         if (client) await this.assertIdle(client);
-        if (!options.yes) return result(false, false, "Run farcast gateway destroy --yes to delete both.");
+        if (!options.yes) return result(false, false, `Run farcast gateway destroy --yes to delete ${foreign ? "the bucket" : "both"}.`);
         // Close the gateway to agents before the last check, so no job can start in between.
         const config = await client?.config();
         if (client && config) await client.putConfig({ ...config, tokens: {} });
@@ -535,7 +547,7 @@ export class GatewayOperator implements GatewayApi {
             log("Could not restore the token limits. Run farcast gateway config push if you keep the gateway."));
           throw error;
         }
-        this.save(record = { name, bucket, accountId, workerDeleted: true });
+        this.save(record = { name, bucket, accountId, ...(foreign ? {} : { workerDeleted: true }) });
       }
       if (!options.yes) return result(true, false, "Run farcast gateway destroy --yes to delete the bucket.");
       await this.deps.secretStore.delete(SECRET_KEYS.GATEWAY_ADMIN_TOKEN);
@@ -551,10 +563,6 @@ export class GatewayOperator implements GatewayApi {
       return result(true, true, null);
     });
   }
-}
-
-function claimed(record: GatewayDeployment): boolean {
-  return Boolean(record.workerAttempted || record.url);
 }
 
 export function gatewayWranglerConfig(record: GatewayDeployment, version: string) {

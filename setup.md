@@ -229,9 +229,9 @@ The gateway runs builds for remote Claude and Codex sessions. Jobs run in sandbo
 
 To run a job on Modal or Sail, set its `"provider"` to `"modal"` or `"sail"`. Jobs on different providers can use the same image name.
 
-A job can use 1 to 64 vCPUs, 1 to 128 GiB of memory and 1 to 60 minutes. Sail needs at least 2 GiB. `network` takes exact hostnames, and an empty list means no network. `env` is for values that are not secret. Farcast rejects values that look like credentials. Each name under `tokens` is a token label. A token without an entry there cannot do anything.
+A job can use 1 to 64 vCPUs, 1 to 128 GiB of memory and 1 to 60 minutes. Sail needs at least 2 GiB. `network` takes exact hostnames, and an empty list means no network. `env` is for values that are not secret. Farcast also sets `CI=true`, the usual telemetry opt-outs and a Node heap limit for every job, as `farcast exec` does. Farcast rejects values that look like credentials. Each name under `tokens` is a token label. A token without an entry there cannot do anything.
 
-6. Run `farcast gateway image prepare`. Each provider prepares only the images that its own jobs use. Run the command again after you change an image, move a job to another provider, or switch to a key from another provider account.
+6. Run `farcast gateway image prepare`. Each provider prepares only the images that its own jobs use. Run the command again after you change an image, move a job to another provider, or replace a key.
 7. Run `farcast gateway connect claude` or `connect codex` and follow the printed steps. For Claude, the token becomes a network secret for the gateway host. For Codex, it becomes the HTTP secret `FARCAST_GATEWAY_TOKEN` for the gateway domain, and you must publish the environment. Codex Cloud (Legacy) environments do not work. The command prints the token once and does not save it. To get another, run it again, which replaces the old token.
 
 Add the [agent instructions](packages/gateway/client/AGENTS-snippet.md) to your repo's `AGENTS.md`.
@@ -248,11 +248,11 @@ Sail accepts Debian and Ubuntu images only, so an Alpine image fails. Sail also 
 
 With at least one host in `network`, a Sail job can also reach Sail's own API. An empty list blocks that too. Inside the sandbox, `nproc` reports more CPUs than the job has, so set the number of parallel workers in your build yourself.
 
-Replacing a key affects only that provider's jobs. Farcast refuses the new key while that provider has active jobs, because it may not see their sandboxes.
+Replacing a key affects only that provider's jobs. Farcast refuses the new key while that provider has active jobs, because it may not see their sandboxes. While the key changes, the gateway refuses new jobs for that provider. Then run `farcast gateway image prepare` again.
 
-After you update Farcast, run `farcast gateway deploy` again. An older gateway keeps its keys, job file, tokens and jobs. It rejects keys and jobs for a provider that it does not know until you deploy. An older CLI cannot prepare Sail images, so update Farcast on the machine where you run `image prepare`. `farcast gateway doctor` reports a version difference and any sandbox that needs your attention.
+After you update Farcast, run `farcast gateway deploy` again. An older gateway keeps its keys, job file, tokens and jobs. It rejects keys and jobs for a provider that it does not know until you deploy. `farcast gateway doctor` reports a version difference and any sandbox that needs your attention.
 
-`farcast gateway destroy --yes` deletes the Worker, then the bucket. R2 cannot delete a bucket that still holds snapshots. In that case the command exits with 1 and leaves the bucket. Snapshots expire about a day after upload, so run it again two days later, or empty the bucket in the dashboard first. Then remove the token and script from your agent environments.
+`farcast gateway destroy --yes` deletes the Worker, then the bucket. If someone else has since created a Worker with that name, Farcast leaves it alone. R2 cannot delete a bucket that still holds snapshots. In that case the command exits with 1 and leaves the bucket. Snapshots expire about a day after upload, so run it again two days later, or empty the bucket in the dashboard first. Then remove the token and script from your agent environments.
 
 ### Verification profiles
 

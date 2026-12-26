@@ -56,7 +56,7 @@ describe("names the path of each problem", () => {
     [withJob({ provider: "sail", env: { SAILBOX_ID: "x" } }), "jobs.test.env"],
     [withJob({ provider: "sail", env: { TEXT: "a\nb" } }), "jobs.test.env: entry 1: Sail accepts"],
     [withJob({ provider: "sail", env: { TEXT: "a b ".repeat(1025) } }), "jobs.test.env: entry 1: Sail accepts"],
-    [withJob({ provider: "sail", env: Object.fromEntries(Array.from({ length: 101 }, (_, i) => [`V${i}`, "x"])) }), "Sail accepts at most 100"],
+    [withJob({ provider: "sail", env: Object.fromEntries(Array.from({ length: 94 }, (_, i) => [`V${i}`, "x"])) }), "Sail accepts at most 93"],
     [withJob({ env: { SAIL_API_KEY: "x" } }), "jobs.test.env"],
     [withJob({ provider: "toString" }), "jobs.test.provider"],
     [withJob({ image: "missing" }), "jobs.test.image"],

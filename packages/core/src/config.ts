@@ -12,8 +12,6 @@ export interface GatewayDeployment {
   accountId: string;
   /** Absent until the first deploy reported an address. */
   url?: string;
-  /** Set just before the first upload. Until then a Worker with this name is not ours. */
-  workerAttempted?: boolean;
   workerDeleted?: boolean;
   invalidReason?: string;
 }
@@ -199,7 +197,7 @@ export function readOptionalComputeConfig(value: unknown): ComputeConfig | undef
 function readOptionalGateway(value: unknown): GatewayDeployment | undefined {
   if (value === undefined) return undefined;
   const obj = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
-  const { name, bucket, accountId, url, workerAttempted, workerDeleted } = obj;
+  const { name, bucket, accountId, url, workerDeleted } = obj;
   const parsed = typeof url === "string" ? URL.parse(url) : undefined;
   // These reach wrangler's argv and receive the admin token, so a hand-edited value must fail closed.
   if (
@@ -207,7 +205,7 @@ function readOptionalGateway(value: unknown): GatewayDeployment | undefined {
     typeof bucket !== "string" || !/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(bucket) ||
     typeof accountId !== "string" || !/^[a-f0-9]{32}$/i.test(accountId) ||
     (url !== undefined && (!parsed || parsed.protocol !== "https:" || parsed.origin !== url)) ||
-    [workerAttempted, workerDeleted].some((flag) => flag !== undefined && typeof flag !== "boolean")
+    (workerDeleted !== undefined && typeof workerDeleted !== "boolean")
   ) {
     return { name: "", bucket: "", accountId: "", invalidReason: "Invalid gateway entry in config.json: expected name, bucket, accountId and an https url" };
   }
@@ -216,7 +214,6 @@ function readOptionalGateway(value: unknown): GatewayDeployment | undefined {
     bucket,
     accountId,
     ...(typeof url === "string" ? { url } : {}),
-    ...(workerAttempted ? { workerAttempted: true } : {}),
     ...(workerDeleted ? { workerDeleted: true } : {}),
   };
 }

@@ -509,8 +509,10 @@ describe("processes", () => {
     await start(id, "p", `while [ ! -s go ]; do sleep 0.05; done; cat go; exit 3`, seconds);
     let timer: number | undefined;
     while (!timer) {
-      const list = Bun.spawnSync(["ps", "-axo", "pid=,args="]).stdout.toString();
-      timer = Number(list.match(new RegExp(`^\\s*(\\d+) sleep ${seconds}$`, "m"))?.[1]) || undefined;
+      const list = Bun.spawnSync(["ps", "-axo", "pid=,ppid=,args="]).stdout.toString();
+      const rows = [...list.matchAll(/^\s*(\d+)\s+(\d+)\s+(.*)$/gm)].map(([, pid, parent, args]) => ({ pid: Number(pid), parent: Number(parent), args }));
+      const isOurs = (pid: number): boolean => pid === process.pid || rows.some((row) => row.pid === pid && isOurs(row.parent));
+      timer = rows.find((row) => row.args === `sleep ${seconds}` && isOurs(row.pid))?.pid;
       await Bun.sleep(20);
     }
     process.kill(timer);

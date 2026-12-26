@@ -210,6 +210,9 @@ test("exit codes and JSON follow the outcome", async () => {
   expect(preview.out).toContain("will be deleted");
   expect((await cli(["gateway", "destroy", "--yes"], { destroy: async () => result(false, false) })).exitCode).toBe(1);
   expect((await cli(["gateway", "destroy", "--yes"], { destroy: async () => result(false, true) })).exitCode).toBe(0);
+  const foreign = await cli(["gateway", "destroy", "--yes"], { destroy: async () => ({ ...result(false, true), worker: { name: "w", deleted: false, foreign: true } }) });
+  expect(foreign.exitCode).toBe(0);
+  expect(foreign.out).toContain("Worker w: not created by Farcast, so it stays");
 
   for (const [code, exit] of [["NOT_FOUND", 3], ["UNAVAILABLE", 4], ["AUTH_ERROR", 4], ["ADAPTER_ERROR", 1]] as const) {
     const error = await cli(["gateway", "jobs", "--json"], { jobs: async () => { throw new FarcastError(code, "x"); } });
